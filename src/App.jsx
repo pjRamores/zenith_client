@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { checkHealth, getDefaultApiBase, postChat } from "./api.js";
+import {
+  checkHealth,
+  createProject,
+  createSession,
+  getDefaultApiBase,
+  listProjects,
+  listSessions,
+  postChat,
+  renameProject,
+  renameSession,
+  streamChat,
+} from "./api.js";
 import "./App.css";
 
 function newConversationId() {
@@ -7,6 +18,42 @@ function newConversationId() {
     return crypto.randomUUID();
   }
   return `conv-${Date.now()}`;
+}
+
+/** Human-readable text for a streaming progress event. */
+function describeProgress(progress) {
+  if (!progress) return "Thinking…";
+  const detail = (progress.detail || "").trim();
+  if (progress.stage === "accepted") {
+    return detail || "Routing your message…";
+  }
+  if (progress.stage === "planned") {
+    if (!detail) return "Planning…";
+    if (detail.startsWith("DELEGATE")) {
+      const agent = detail.slice("DELEGATE".length).trim();
+      return agent ? `Plan: delegate to ${agent}` : "Plan: delegate";
+    }
+    const label = detail
+      .replace(/^REPLY_/, "")
+      .toLowerCase()
+      .replace(/_/g, " ");
+    return `Plan: ${label}`;
+  }
+  if (progress.stage === "running") {
+    if (!detail) return "Working…";
+    return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}…`;
+  }
+  return detail || "Working…";
+}
+
+/** True when the backend does not expose the streaming endpoint. */
+function isStreamUnavailable(error) {
+  return (
+    error.streamUnsupported === true ||
+    error.status === 404 ||
+    error.status === 405 ||
+    error.status === 501
+  );
 }
 
 function App() {
@@ -19,7 +66,28 @@ function App() {
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
   const [error, setError] = useState("");
+  const [libStatus, setLibStatus] = useState("unknown");
+  const [projects, setProjects] = useState([]);
+  const [sessionsByProject, setSessionsByProject] = useState({});
+  const [activeProjectId, setActiveProjectId] = useState(null);
+  const [activeSessionId, setActiveSessionId] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [progress, setProgress] = useState(null);
   const listRef = useRef(null);
+  const transcripts = useRef({});
+  const messagesRef = useRef([]);
+  const apiBaseRef = useRef(apiBase);
+  const activeSessionIdRef = useRef(activeSessionId);
+  const abortRef = useRef(null);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => {
+    apiBaseRef.current = apiBase;
+    activeSessionIdRef.current = activeSessionId;
+  });
 
   const refreshHealth = useCallback(async (base) => {
     setHealth({ state: "checking", agent: "" });
@@ -39,22 +107,207 @@ function App() {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [messages, sending]);
 
+  function stashTranscript(sessionId) {
+    if (sessionId) {
+      transcripts.current[sessionId] = messagesRef.current;
+    }
+  }
+
+  async function loadSessionsInto(projectId, base) {
+    const items = await listSessions(base, projectId);
+    setSessionsByProject((prev) => ({ ...prev, [projectId]: items }));
+    return items;
+  }
+
+  async function selectProject(projectId, base) {
+    stashTranscript(activeSessionId);
+    setActiveProjectId(projectId);
+    setActiveSessionId(null);
+    setMessages([]);
+    messagesRef.current = [];
+    setEditing(null);
+    setError("");
+    try {
+      const items = await loadSessionsInto(projectId, base);
+      const first = items[0];
+      if (first) {
+        setActiveSessionId(first.id);
+        const cached = transcripts.current[first.id] || [];
+        messagesRef.current = cached;
+        setMessages(cached);
+      }
+    } catch (err) {
+      setError(err.message || "Could not load sessions.");
+    }
+  }
+
+  function selectSession(projectId, sessionId) {
+    if (sessionId === activeSessionId) return;
+    stashTranscript(activeSessionId);
+    setActiveProjectId(projectId);
+    setActiveSessionId(sessionId);
+    setEditing(null);
+    const cached = transcripts.current[sessionId] || [];
+    messagesRef.current = cached;
+    setMessages(cached);
+  }
+
+  async function refreshLibrary(base, projectId) {
+    try {
+      setProjects(await listProjects(base));
+      if (projectId) {
+        await loadSessionsInto(projectId, base);
+      }
+    } catch {
+      // Keep the names we have; the next turn retries the refresh.
+    }
+  }
+
+  useEffect(() => {
+    // A new backend means a new library: drop everything cached.
+    setLibStatus("unknown");
+    setProjects([]);
+    setSessionsByProject({});
+    setActiveProjectId(null);
+    setActiveSessionId(null);
+    setEditing(null);
+    transcripts.current = {};
+  }, [apiBase]);
+
+  useEffect(() => {
+    if (health.state !== "ok") return;
+    let cancelled = false;
+    const base = apiBase;
+    (async () => {
+      try {
+        const items = await listProjects(base);
+        if (cancelled) return;
+        setProjects(items);
+        setLibStatus("ready");
+        if (items.length > 0) {
+          const firstProjectId = items[0].id;
+          const priorSession = activeSessionIdRef.current;
+          if (priorSession) {
+            transcripts.current[priorSession] = messagesRef.current;
+          }
+          setActiveProjectId(firstProjectId);
+          try {
+            const sessions = await listSessions(base, firstProjectId);
+            if (cancelled) return;
+            setSessionsByProject((prev) => ({ ...prev, [firstProjectId]: sessions }));
+            const first = sessions[0];
+            if (first) {
+              setActiveSessionId(first.id);
+              const cached = transcripts.current[first.id] || [];
+              messagesRef.current = cached;
+              setMessages(cached);
+            }
+          } catch (err) {
+            if (!cancelled) setError(err.message || "Could not load sessions.");
+          }
+        }
+      } catch {
+        if (!cancelled) setLibStatus("unavailable");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [health.state, apiBase]);
+
+  // Creates the project/session the next turn belongs to, activating it.
+  async function ensureTarget(base) {
+    let pid = activeProjectId;
+    let sid = activeSessionId;
+    if (!pid) {
+      const project = await createProject(base, "");
+      pid = project.id;
+      setProjects((prev) => [project, ...prev]);
+      setSessionsByProject((prev) => ({ ...prev, [pid]: [] }));
+      setActiveProjectId(pid);
+    }
+    if (!sid) {
+      const session = await createSession(base, pid, "");
+      sid = session.id;
+      setSessionsByProject((prev) => ({
+        ...prev,
+        [pid]: [...(prev[pid] || []), session],
+      }));
+      setActiveSessionId(sid);
+    }
+    stashTranscript(activeSessionId);
+    messagesRef.current = [];
+    setMessages([]);
+    return { projectId: pid, sessionId: sid };
+  }
+
+  function cancelSend() {
+    abortRef.current?.abort();
+  }
+
   async function send(e) {
     e.preventDefault();
     const text = input.trim();
     if (!text || sending) return;
     setError("");
-    const userMessage = { role: "user", content: text };
-    setMessages((prev) => [...prev, userMessage]);
     setInput("");
+    setProgress({ stage: "accepted", detail: "Sending…" });
     setSending(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const payload = { message: text, conversationId };
+      const base = apiBaseRef.current;
+      const payload = { message: text };
       if (provider.trim()) payload.provider = provider.trim();
       if (model.trim()) payload.model = model.trim();
-      const data = await postChat(apiBase, payload);
-      setMessages((prev) => [
-        ...prev,
+      let target = null;
+      if (libStatus === "ready") {
+        target = await ensureTarget(base);
+        payload.projectId = target.projectId;
+        payload.sessionId = target.sessionId;
+        payload.conversationId = target.sessionId;
+      } else {
+        payload.conversationId = conversationId;
+      }
+      const withUser = [...messagesRef.current, { role: "user", content: text }];
+      messagesRef.current = withUser;
+      setMessages(withUser);
+
+      let data;
+      try {
+        data = await streamChat(base, payload, {
+          signal: controller.signal,
+          onEvent: (event, eventData) => {
+            if (event === "status") {
+              setProgress({
+                stage: "accepted",
+                detail: eventData?.message || "",
+              });
+            } else if (event === "planned" || event === "running") {
+              setProgress({
+                stage: event,
+                detail: eventData?.detail || "",
+              });
+            } else if (event === "result") {
+              // The reply is about to render; drop the progress bubble.
+              setProgress(null);
+            }
+          },
+        });
+        if (!data) {
+          throw new Error("The chat stream ended without a reply.");
+        }
+      } catch (err) {
+        if (controller.signal.aborted) throw err;
+        // Older backends may not expose the streaming twin; the blocking
+        // endpoint returns the same payload, so keep the app usable there.
+        if (!isStreamUnavailable(err)) throw err;
+        data = await postChat(base, payload);
+      }
+      setProgress(null);
+
+      const withReply = [
+        ...withUser,
         {
           role: "assistant",
           content: data.reply || "(empty reply)",
@@ -62,131 +315,394 @@ function App() {
           provider: data.provider || "",
           model: data.model || "",
         },
-      ]);
+      ];
+      messagesRef.current = withReply;
+      setMessages(withReply);
+      if (target) {
+        transcripts.current[target.sessionId] = withReply;
+        // Picks up the agent's auto-naming and the bumped activity order.
+        await refreshLibrary(base, target.projectId);
+      }
     } catch (err) {
-      setError(err.message || "Chat failed.");
+      if (controller.signal.aborted) {
+        setError("Cancelled before the reply finished.");
+      } else {
+        setError(err.message || "Chat failed.");
+      }
     } finally {
+      abortRef.current = null;
+      setProgress(null);
       setSending(false);
     }
   }
 
-  function startNewChat() {
-    setMessages([]);
+  async function startNewChat() {
     setError("");
-    setConversationId(newConversationId());
+    if (libStatus !== "ready") {
+      setMessages([]);
+      messagesRef.current = [];
+      setConversationId(newConversationId());
+      return;
+    }
+    try {
+      const base = apiBaseRef.current;
+      let pid = activeProjectId;
+      if (!pid) {
+        const project = await createProject(base, "");
+        pid = project.id;
+        setProjects((prev) => [project, ...prev]);
+        setSessionsByProject((prev) => ({ ...prev, [pid]: [] }));
+      }
+      const session = await createSession(base, pid, "");
+      setSessionsByProject((prev) => ({
+        ...prev,
+        [pid]: [...(prev[pid] || []), session],
+      }));
+      stashTranscript(activeSessionId);
+      setActiveProjectId(pid);
+      setActiveSessionId(session.id);
+      setMessages([]);
+      messagesRef.current = [];
+      setEditing(null);
+    } catch (err) {
+      setError(err.message || "Could not start a chat.");
+    }
+  }
+
+  async function startNewProject() {
+    setError("");
+    try {
+      const base = apiBaseRef.current;
+      const project = await createProject(base, "");
+      const session = await createSession(base, project.id, "");
+      stashTranscript(activeSessionId);
+      setProjects((prev) => [project, ...prev]);
+      setSessionsByProject((prev) => ({ ...prev, [project.id]: [session] }));
+      setActiveProjectId(project.id);
+      setActiveSessionId(session.id);
+      setMessages([]);
+      messagesRef.current = [];
+      // Invite a real name right away; the id is only temporary.
+      setEditing({ kind: "project", id: project.id, value: project.name });
+    } catch (err) {
+      setError(err.message || "Could not create a project.");
+    }
+  }
+
+  function retryLibrary() {
+    setLibStatus("unknown");
+    refreshHealth(apiBaseRef.current);
+  }
+
+  async function commitRename() {
+    if (!editing) return;
+    if (!editing.value.trim()) {
+      setError("A name is required.");
+      return;
+    }
+    try {
+      const base = apiBaseRef.current;
+      if (editing.kind === "project") {
+        const updated = await renameProject(base, editing.id, editing.value.trim());
+        setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      } else {
+        const updated = await renameSession(base, editing.id, editing.value.trim());
+        setSessionsByProject((prev) => ({
+          ...prev,
+          [updated.projectId]: (prev[updated.projectId] || []).map((s) =>
+            s.id === updated.id ? updated : s,
+          ),
+        }));
+      }
+      setEditing(null);
+    } catch (err) {
+      setError(err.message || "Could not rename.");
+    }
+  }
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) || null;
+  const activeSessions = activeProjectId
+    ? sessionsByProject[activeProjectId] || []
+    : [];
+  const activeSession = activeSessions.find((s) => s.id === activeSessionId) || null;
+
+  function renameForm(kind, id, currentName) {
+    return (
+      <form
+        className="rename-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void commitRename();
+        }}
+      >
+        <input
+          autoFocus
+          value={editing.value}
+          onChange={(e) => setEditing({ kind, id, value: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setEditing(null);
+          }}
+          aria-label={`New name for ${currentName}`}
+          spellCheck={false}
+        />
+        <button type="submit">Save</button>
+        <button type="button" className="link" onClick={() => setEditing(null)}>
+          Cancel
+        </button>
+      </form>
+    );
+  }
+
+  function projectRow(project) {
+    const isActive = project.id === activeProjectId;
+    const isEditing = editing?.kind === "project" && editing.id === project.id;
+    return (
+      <li key={project.id} className={isActive ? "is-active" : ""}>
+        {isEditing ? (
+          renameForm("project", project.id, project.name)
+        ) : (
+          <div className="row">
+            <button
+              type="button"
+              className="row-name"
+              title={project.name}
+              onClick={() => void selectProject(project.id, apiBaseRef.current)}
+            >
+              {project.name}
+            </button>
+            <button
+              type="button"
+              className="row-edit"
+              aria-label={`Rename project ${project.name}`}
+              onClick={() =>
+                setEditing({ kind: "project", id: project.id, value: project.name })
+              }
+            >
+              Rename
+            </button>
+          </div>
+        )}
+        {isActive && (
+          <ul className="session-list">
+            {(sessionsByProject[project.id] || []).map((session) => {
+              const editingSession =
+                editing?.kind === "session" && editing.id === session.id;
+              return (
+                <li
+                  key={session.id}
+                  className={session.id === activeSessionId ? "is-active" : ""}
+                >
+                  {editingSession ? (
+                    renameForm("session", session.id, session.name)
+                  ) : (
+                    <div className="row">
+                      <button
+                        type="button"
+                        className="row-name"
+                        title={session.name}
+                        onClick={() => selectSession(project.id, session.id)}
+                      >
+                        {session.name}
+                      </button>
+                      <button
+                        type="button"
+                        className="row-edit"
+                        aria-label={`Rename session ${session.name}`}
+                        onClick={() =>
+                          setEditing({
+                            kind: "session",
+                            id: session.id,
+                            value: session.name,
+                          })
+                        }
+                      >
+                        Rename
+                      </button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </li>
+    );
   }
 
   return (
-    <div className="chat-shell">
-      <header className="chat-header">
-        <div>
-          <h1>Zenith Chat</h1>
-          <p className="subtitle">
-            <span
-              className={`dot dot-${health.state}`}
-              aria-label={`API ${health.state}`}
-            />
-            {health.state === "ok"
-              ? `Connected${health.agent ? ` · ${health.agent}` : ""}`
-              : health.state === "checking"
-                ? "Checking API…"
-                : "API unreachable"}
-          </p>
+    <div className="app-shell">
+      <aside className="sidebar" aria-label="Projects and sessions">
+        <div className="sidebar-head">
+          <h2>Library</h2>
+          {libStatus === "ready" && (
+            <button type="button" className="mini" onClick={startNewProject}>
+              New project
+            </button>
+          )}
         </div>
-        <button type="button" className="ghost" onClick={startNewChat}>
-          New chat
-        </button>
-      </header>
-
-      <section className="settings">
-        <label>
-          API base
-          <input
-            value={apiBase}
-            onChange={(e) => setApiBase(e.target.value)}
-            onBlur={(e) => refreshHealth(e.target.value)}
-            placeholder="http://localhost:8081"
-            spellCheck={false}
-          />
-        </label>
-        <details>
-          <summary>Model overrides (optional)</summary>
-          <div className="overrides">
-            <label>
-              Provider
-              <input
-                value={provider}
-                onChange={(e) => setProvider(e.target.value)}
-                placeholder="e.g. ollama"
-                spellCheck={false}
-              />
-            </label>
-            <label>
-              Model
-              <input
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="e.g. qwen3-coder:30b"
-                spellCheck={false}
-              />
-            </label>
+        {libStatus === "unknown" && (
+          <p className="side-note">Connect the API to load projects.</p>
+        )}
+        {libStatus === "unavailable" && (
+          <div className="side-note">
+            <p>Project library unavailable on this backend.</p>
+            <button type="button" className="mini" onClick={retryLibrary}>
+              Retry
+            </button>
           </div>
-        </details>
-      </section>
+        )}
+        {libStatus === "ready" && projects.length === 0 && (
+          <div className="side-note">
+            <p>No projects yet.</p>
+            <button type="button" className="mini" onClick={startNewProject}>
+              New project
+            </button>
+          </div>
+        )}
+        {libStatus === "ready" && projects.length > 0 && (
+          <ul className="project-list">{projects.map(projectRow)}</ul>
+        )}
+      </aside>
 
-      <main ref={listRef} className="messages" aria-live="polite">
-        {messages.length === 0 && (
-          <p className="empty">
-            Ask anything to start. Try <code>help</code> to see what Zenith can
-            do.
+      <div className="chat-shell">
+        <header className="chat-header">
+          <div>
+            <h1>Zenith Chat</h1>
+            <p className="subtitle">
+              <span
+                className={`dot dot-${health.state}`}
+                aria-label={`API ${health.state}`}
+              />
+              {health.state === "ok"
+                ? `Connected${health.agent ? ` · ${health.agent}` : ""}`
+                : health.state === "checking"
+                  ? "Checking API…"
+                  : "API unreachable"}
+            </p>
+            {libStatus === "ready" && activeProject && (
+              <p className="context" title="Current project and session">
+                {activeProject.name}
+                {activeSession ? ` / ${activeSession.name}` : " / no session yet"}
+              </p>
+            )}
+          </div>
+          <button type="button" className="ghost" onClick={startNewChat}>
+            New chat
+          </button>
+        </header>
+
+        <section className="settings">
+          <label>
+            API base
+            <input
+              value={apiBase}
+              onChange={(e) => setApiBase(e.target.value)}
+              onBlur={(e) => refreshHealth(e.target.value)}
+              placeholder="http://localhost:8081"
+              spellCheck={false}
+            />
+          </label>
+          <details>
+            <summary>Model overrides (optional)</summary>
+            <div className="overrides">
+              <label>
+                Provider
+                <input
+                  value={provider}
+                  onChange={(e) => setProvider(e.target.value)}
+                  placeholder="e.g. ollama"
+                  spellCheck={false}
+                />
+              </label>
+              <label>
+                Model
+                <input
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder="e.g. qwen3-coder:30b"
+                  spellCheck={false}
+                />
+              </label>
+            </div>
+          </details>
+        </section>
+
+        <main ref={listRef} className="messages" aria-live="polite">
+          {messages.length === 0 && (
+            <p className="empty">
+              {libStatus === "ready" && !activeProject ? (
+                "No projects yet — type below to start your first one."
+              ) : libStatus === "ready" && !activeSession ? (
+                "No sessions yet — type below to start one in this project."
+              ) : (
+                <>
+                  Ask anything to start. Try <code>help</code> to see what
+                  Zenith can do.
+                </>
+              )}
+            </p>
+          )}
+          {messages.map((m, i) => (
+            <article key={i} className={`msg msg-${m.role}`}>
+              <div className="bubble">
+                <p className="body">{m.content}</p>
+                {m.role === "assistant" && (m.provider || m.model) && (
+                  <p className="meta">
+                    {[m.provider, m.model].filter(Boolean).join(" · ")}
+                  </p>
+                )}
+                {m.actions && m.actions.length > 0 && (
+                  <ul className="actions">
+                    {m.actions.map((a, j) => (
+                      <li key={j}>
+                        <strong>{a.agent}</strong> — {a.status}
+                        {a.detail ? `: ${a.detail}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </article>
+          ))}
+          {sending && progress && (
+            <article className="msg msg-assistant">
+              <div className="bubble typing">
+                <span className="pulse-dot" aria-hidden="true" />
+                <span>{describeProgress(progress)}</span>
+              </div>
+            </article>
+          )}
+        </main>
+
+        {error && (
+          <p className="error" role="alert">
+            {error}
           </p>
         )}
-        {messages.map((m, i) => (
-          <article key={i} className={`msg msg-${m.role}`}>
-            <div className="bubble">
-              <p className="body">{m.content}</p>
-              {m.role === "assistant" && (m.provider || m.model) && (
-                <p className="meta">
-                  {[m.provider, m.model].filter(Boolean).join(" · ")}
-                </p>
-              )}
-              {m.actions && m.actions.length > 0 && (
-                <ul className="actions">
-                  {m.actions.map((a, j) => (
-                    <li key={j}>
-                      <strong>{a.agent}</strong> — {a.status}
-                      {a.detail ? `: ${a.detail}` : ""}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </article>
-        ))}
-        {sending && (
-          <article className="msg msg-assistant">
-            <div className="bubble typing">Thinking…</div>
-          </article>
-        )}
-      </main>
 
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-
-      <form className="composer" onSubmit={send}>
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Type a message…"
-          aria-label="Chat message"
-        />
-        <button type="submit" disabled={sending || !input.trim()}>
-          {sending ? "Sending…" : "Send"}
-        </button>
-      </form>
+        <form className="composer" onSubmit={send}>
+          <input
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Type a message…"
+            aria-label="Chat message"
+          />
+          {sending ? (
+            <button
+              type="button"
+              className="stop"
+              onClick={cancelSend}
+              title="Stop waiting for this reply"
+            >
+              Stop
+            </button>
+          ) : (
+            <button type="submit" disabled={!input.trim()}>
+              Send
+            </button>
+          )}
+        </form>
+      </div>
     </div>
   );
 }

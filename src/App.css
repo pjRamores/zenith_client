@@ -1,12 +1,192 @@
+.app-shell {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  min-height: 100svh;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #1a1a1a;
+  background: #fff;
+}
+
+.sidebar {
+  border-right: 1px solid #e3e3e0;
+  padding: 20px 12px 16px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  max-height: 100svh;
+  position: sticky;
+  top: 0;
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.sidebar-head h2 {
+  font-size: 14px;
+  font-weight: 650;
+  margin: 0;
+}
+
+.mini {
+  border: 1px solid #d4d4d0;
+  background: #fff;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mini:hover {
+  background: #f4f4f1;
+}
+
+.side-note {
+  font-size: 13px;
+  color: #666;
+}
+
+.side-note p {
+  margin: 0 0 8px;
+}
+
+.project-list,
+.session-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.session-list {
+  margin: 2px 0 6px 12px;
+  border-left: 1px solid #e3e3e0;
+  padding-left: 8px;
+}
+
+.project-list > li {
+  border-radius: 6px;
+  padding: 2px;
+}
+
+.project-list > li.is-active {
+  background: #f1f5f4;
+}
+
+.session-list > li.is-active > .row .row-name {
+  font-weight: 650;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.row-name {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-name:hover {
+  background: #e7efed;
+}
+
+.row-edit {
+  border: none;
+  background: none;
+  font-size: 11px;
+  color: #0f766e;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  opacity: 0;
+}
+
+.row:hover .row-edit,
+.row:focus-within .row-edit {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .row-edit {
+    opacity: 1;
+  }
+}
+
+.context {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #666;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 60vw;
+}
+
+.rename-form {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px;
+}
+
+.rename-form input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #0f766e;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.rename-form button[type="submit"] {
+  background: #0f766e;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rename-form .link {
+  border: none;
+  background: none;
+  color: #555;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 6px 4px;
+}
+
 .chat-shell {
   max-width: 760px;
+  width: 100%;
   margin: 0 auto;
   min-height: 100svh;
   display: flex;
   flex-direction: column;
   padding: 20px 16px 16px;
   box-sizing: border-box;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   color: #1a1a1a;
   background: #fff;
 }
@@ -172,6 +352,31 @@
 
 .typing {
   color: #666;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pulse-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #0f766e;
+  animation: pulse 1s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.85);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .error {
@@ -213,10 +418,27 @@
   cursor: default;
 }
 
+.composer button.stop {
+  background: #b91c1c;
+}
+
+.composer button.stop:hover {
+  background: #991b1b;
+}
+
 @media (prefers-color-scheme: dark) {
+  .app-shell {
+    background: #141412;
+    color: #e8e8e6;
+  }
+
   .chat-shell {
     background: #141412;
     color: #e8e8e6;
+  }
+
+  .sidebar {
+    border-color: #2e2e2b;
   }
 
   .chat-header,
@@ -228,7 +450,10 @@
   .subtitle,
   .settings label,
   .empty,
-  .typing {
+  .typing,
+  .side-note,
+  .context,
+  .rename-form .link {
     color: #a8a8a3;
   }
 
@@ -238,11 +463,29 @@
   }
 
   .ghost,
+  .mini,
   .settings input,
-  .composer input {
+  .composer input,
+  .rename-form input {
     background: #1d1d1a;
     border-color: #3a3a35;
     color: #e8e8e6;
+  }
+
+  .project-list > li.is-active {
+    background: #22221f;
+  }
+
+  .row-name:hover {
+    background: #2a2a26;
+  }
+
+  .row-edit {
+    color: #5ec4b8;
+  }
+
+  .session-list {
+    border-color: #2e2e2b;
   }
 
   .error {
@@ -252,8 +495,26 @@
   }
 }
 
+@media (max-width: 760px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    border-right: none;
+    border-bottom: 1px solid #e3e3e0;
+    max-height: 38vh;
+    position: static;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none;
+  }
+
+  .pulse-dot {
+    animation: none;
+    opacity: 1;
   }
 }
