@@ -5,6 +5,7 @@ import {
   createSession,
   getDefaultApiBase,
   listProjects,
+  listSessionTurns,
   listSessions,
   postChat,
   renameProject,
@@ -56,6 +57,34 @@ function isStreamUnavailable(error) {
   );
 }
 
+/** True when the backend lacks the turn-history endpoint. */
+function isHistoryUnavailable(error) {
+  return (
+    error.status === 404 || error.status === 405 || error.status === 501
+  );
+}
+
+/** Replays stored turns as alternating user/assistant chat bubbles. */
+function turnsToMessages(turns) {
+  const messages = [];
+  for (const turn of turns) {
+    if (!turn || typeof turn !== "object") continue;
+    if (typeof turn.message === "string") {
+      messages.push({ role: "user", content: turn.message });
+    }
+    messages.push({
+      role: "assistant",
+      content: turn.reply || "(empty reply)",
+      actions: Array.isArray(turn.actions)
+        ? turn.actions.filter((action) => action && typeof action === "object")
+        : [],
+      provider: turn.provider || "",
+      model: turn.model || "",
+    });
+  }
+  return messages;
+}
+
 function App() {
   const [apiBase, setApiBase] = useState(getDefaultApiBase());
   const [health, setHealth] = useState({ state: "checking", agent: "" });
@@ -73,12 +102,16 @@ function App() {
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [editing, setEditing] = useState(null);
   const [progress, setProgress] = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
   const transcripts = useRef({});
   const messagesRef = useRef([]);
   const apiBaseRef = useRef(apiBase);
+  const activeProjectIdRef = useRef(activeProjectId);
   const activeSessionIdRef = useRef(activeSessionId);
   const abortRef = useRef(null);
+  const historyRequestRef = useRef(0);
+  const selectionRef = useRef(0);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -86,6 +119,7 @@ function App() {
 
   useEffect(() => {
     apiBaseRef.current = apiBase;
+    activeProjectIdRef.current = activeProjectId;
     activeSessionIdRef.current = activeSessionId;
   });
 
@@ -119,37 +153,82 @@ function App() {
     return items;
   }
 
+  /**
+   * Reloads one session's turns from the server, replacing the in-memory
+   * copy. The cached transcript renders immediately while the request runs,
+   * and stays in place against backends that predate the history endpoint.
+   */
+  async function loadHistory(base, sessionId) {
+    const requestId = ++historyRequestRef.current;
+    if (!sessionId) {
+      messagesRef.current = [];
+      setMessages([]);
+      setHistoryLoading(false);
+      return;
+    }
+    const cached = transcripts.current[sessionId] || [];
+    messagesRef.current = cached;
+    setMessages(cached);
+    setHistoryLoading(true);
+    try {
+      const turns = await listSessionTurns(base, sessionId);
+      if (requestId !== historyRequestRef.current) return;
+      const history = turnsToMessages(Array.isArray(turns) ? turns : []);
+      transcripts.current[sessionId] = history;
+      messagesRef.current = history;
+      setMessages(history);
+    } catch (err) {
+      if (requestId !== historyRequestRef.current) return;
+      if (!isHistoryUnavailable(err)) {
+        setError(err.message || "Could not load this conversation's history.");
+      }
+    } finally {
+      if (requestId === historyRequestRef.current) {
+        setHistoryLoading(false);
+      }
+    }
+  }
+
   async function selectProject(projectId, base) {
+    const selectionId = ++selectionRef.current;
     stashTranscript(activeSessionId);
+    historyRequestRef.current += 1;
+    setHistoryLoading(false);
     setActiveProjectId(projectId);
     setActiveSessionId(null);
+    activeProjectIdRef.current = projectId;
+    activeSessionIdRef.current = null;
     setMessages([]);
     messagesRef.current = [];
     setEditing(null);
     setError("");
     try {
       const items = await loadSessionsInto(projectId, base);
+      if (selectionId !== selectionRef.current) return;
       const first = items[0];
       if (first) {
         setActiveSessionId(first.id);
-        const cached = transcripts.current[first.id] || [];
-        messagesRef.current = cached;
-        setMessages(cached);
+        activeSessionIdRef.current = first.id;
+        await loadHistory(base, first.id);
       }
     } catch (err) {
-      setError(err.message || "Could not load sessions.");
+      if (selectionId === selectionRef.current) {
+        setError(err.message || "Could not load sessions.");
+      }
     }
   }
 
   function selectSession(projectId, sessionId) {
     if (sessionId === activeSessionId) return;
+    selectionRef.current += 1;
     stashTranscript(activeSessionId);
     setActiveProjectId(projectId);
     setActiveSessionId(sessionId);
+    activeProjectIdRef.current = projectId;
+    activeSessionIdRef.current = sessionId;
     setEditing(null);
-    const cached = transcripts.current[sessionId] || [];
-    messagesRef.current = cached;
-    setMessages(cached);
+    setError("");
+    void loadHistory(apiBaseRef.current, sessionId);
   }
 
   async function refreshLibrary(base, projectId) {
@@ -165,12 +244,19 @@ function App() {
 
   useEffect(() => {
     // A new backend means a new library: drop everything cached.
+    selectionRef.current += 1;
+    historyRequestRef.current += 1;
+    setHistoryLoading(false);
     setLibStatus("unknown");
     setProjects([]);
     setSessionsByProject({});
     setActiveProjectId(null);
     setActiveSessionId(null);
+    activeProjectIdRef.current = null;
+    activeSessionIdRef.current = null;
     setEditing(null);
+    setMessages([]);
+    messagesRef.current = [];
     transcripts.current = {};
   }, [apiBase]);
 
@@ -178,36 +264,71 @@ function App() {
     if (health.state !== "ok") return;
     let cancelled = false;
     const base = apiBase;
+    const selectionId = ++selectionRef.current;
+    const stillWanted = () => !cancelled && selectionId === selectionRef.current;
     (async () => {
       try {
         const items = await listProjects(base);
-        if (cancelled) return;
+        if (!stillWanted()) return;
         setProjects(items);
         setLibStatus("ready");
-        if (items.length > 0) {
-          const firstProjectId = items[0].id;
-          const priorSession = activeSessionIdRef.current;
-          if (priorSession) {
-            transcripts.current[priorSession] = messagesRef.current;
-          }
-          setActiveProjectId(firstProjectId);
+        if (items.length === 0) {
+          historyRequestRef.current += 1;
+          setHistoryLoading(false);
+          setActiveProjectId(null);
+          setActiveSessionId(null);
+          activeProjectIdRef.current = null;
+          activeSessionIdRef.current = null;
+          messagesRef.current = [];
+          setMessages([]);
+          return;
+        }
+
+        // Reconnecting to the same backend: keep the user's selection and
+        // refresh its session list instead of jumping back to the first chat.
+        const priorProject = activeProjectIdRef.current;
+        const priorSession = activeSessionIdRef.current;
+        if (priorProject && priorSession) {
           try {
-            const sessions = await listSessions(base, firstProjectId);
-            if (cancelled) return;
-            setSessionsByProject((prev) => ({ ...prev, [firstProjectId]: sessions }));
-            const first = sessions[0];
-            if (first) {
-              setActiveSessionId(first.id);
-              const cached = transcripts.current[first.id] || [];
-              messagesRef.current = cached;
-              setMessages(cached);
-            }
-          } catch (err) {
-            if (!cancelled) setError(err.message || "Could not load sessions.");
+            const sessions = await listSessions(base, priorProject);
+            if (!stillWanted()) return;
+            setSessionsByProject((prev) => ({
+              ...prev,
+              [priorProject]: sessions,
+            }));
+          } catch {
+            // Keep the cached list; the session remains usable.
+          }
+          return;
+        }
+
+        const firstProjectId = items[0].id;
+        setActiveProjectId(firstProjectId);
+        activeProjectIdRef.current = firstProjectId;
+        try {
+          const sessions = await listSessions(base, firstProjectId);
+          if (!stillWanted()) return;
+          setSessionsByProject((prev) => ({ ...prev, [firstProjectId]: sessions }));
+          const first = sessions[0];
+          if (first) {
+            setActiveSessionId(first.id);
+            activeSessionIdRef.current = first.id;
+            await loadHistory(base, first.id);
+          } else {
+            historyRequestRef.current += 1;
+            setHistoryLoading(false);
+            setActiveSessionId(null);
+            activeSessionIdRef.current = null;
+            messagesRef.current = [];
+            setMessages([]);
+          }
+        } catch (err) {
+          if (stillWanted()) {
+            setError(err.message || "Could not load sessions.");
           }
         }
       } catch {
-        if (!cancelled) setLibStatus("unavailable");
+        if (stillWanted()) setLibStatus("unavailable");
       }
     })();
     return () => {
@@ -217,14 +338,18 @@ function App() {
 
   // Creates the project/session the next turn belongs to, activating it.
   async function ensureTarget(base) {
+    selectionRef.current += 1;
     let pid = activeProjectId;
     let sid = activeSessionId;
+    let created = false;
     if (!pid) {
       const project = await createProject(base, "");
       pid = project.id;
       setProjects((prev) => [project, ...prev]);
       setSessionsByProject((prev) => ({ ...prev, [pid]: [] }));
       setActiveProjectId(pid);
+      activeProjectIdRef.current = pid;
+      created = true;
     }
     if (!sid) {
       const session = await createSession(base, pid, "");
@@ -234,10 +359,17 @@ function App() {
         [pid]: [...(prev[pid] || []), session],
       }));
       setActiveSessionId(sid);
+      activeSessionIdRef.current = sid;
+      created = true;
     }
-    stashTranscript(activeSessionId);
-    messagesRef.current = [];
-    setMessages([]);
+    if (created) {
+      // A fresh conversation starts empty; an existing one keeps its history.
+      stashTranscript(activeSessionId);
+      historyRequestRef.current += 1;
+      setHistoryLoading(false);
+      messagesRef.current = [];
+      setMessages([]);
+    }
     return { projectId: pid, sessionId: sid };
   }
 
@@ -248,7 +380,7 @@ function App() {
   async function send(e) {
     e.preventDefault();
     const text = input.trim();
-    if (!text || sending) return;
+    if (!text || sending || historyLoading) return;
     setError("");
     setInput("");
     setProgress({ stage: "accepted", detail: "Sending…" });
@@ -316,12 +448,18 @@ function App() {
           model: data.model || "",
         },
       ];
-      messagesRef.current = withReply;
-      setMessages(withReply);
       if (target) {
         transcripts.current[target.sessionId] = withReply;
+        // Keep the reply off the screen if the user moved to another session.
+        if (activeSessionIdRef.current === target.sessionId) {
+          messagesRef.current = withReply;
+          setMessages(withReply);
+        }
         // Picks up the agent's auto-naming and the bumped activity order.
         await refreshLibrary(base, target.projectId);
+      } else {
+        messagesRef.current = withReply;
+        setMessages(withReply);
       }
     } catch (err) {
       if (controller.signal.aborted) {
@@ -338,7 +476,13 @@ function App() {
 
   async function startNewChat() {
     setError("");
+    selectionRef.current += 1;
     if (libStatus !== "ready") {
+      historyRequestRef.current += 1;
+      setHistoryLoading(false);
+      setActiveSessionId(null);
+      activeProjectIdRef.current = null;
+      activeSessionIdRef.current = null;
       setMessages([]);
       messagesRef.current = [];
       setConversationId(newConversationId());
@@ -359,8 +503,13 @@ function App() {
         [pid]: [...(prev[pid] || []), session],
       }));
       stashTranscript(activeSessionId);
+      historyRequestRef.current += 1;
+      setHistoryLoading(false);
       setActiveProjectId(pid);
       setActiveSessionId(session.id);
+      activeProjectIdRef.current = pid;
+      activeSessionIdRef.current = session.id;
+      transcripts.current[session.id] = [];
       setMessages([]);
       messagesRef.current = [];
       setEditing(null);
@@ -371,15 +520,21 @@ function App() {
 
   async function startNewProject() {
     setError("");
+    selectionRef.current += 1;
     try {
       const base = apiBaseRef.current;
       const project = await createProject(base, "");
       const session = await createSession(base, project.id, "");
       stashTranscript(activeSessionId);
+      historyRequestRef.current += 1;
+      setHistoryLoading(false);
       setProjects((prev) => [project, ...prev]);
       setSessionsByProject((prev) => ({ ...prev, [project.id]: [session] }));
       setActiveProjectId(project.id);
       setActiveSessionId(session.id);
+      activeProjectIdRef.current = project.id;
+      activeSessionIdRef.current = session.id;
+      transcripts.current[session.id] = [];
       setMessages([]);
       messagesRef.current = [];
       // Invite a real name right away; the id is only temporary.
@@ -628,7 +783,12 @@ function App() {
         </section>
 
         <main ref={listRef} className="messages" aria-live="polite">
-          {messages.length === 0 && (
+          {historyLoading && (
+            <p className="history-note" role="status">
+              Loading conversation history…
+            </p>
+          )}
+          {messages.length === 0 && !historyLoading && (
             <p className="empty">
               {libStatus === "ready" && !activeProject ? (
                 "No projects yet — type below to start your first one."
@@ -684,7 +844,7 @@ function App() {
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Type a message…"
+            placeholder={historyLoading ? "Loading history…" : "Type a message…"}
             aria-label="Chat message"
           />
           {sending ? (
@@ -697,7 +857,7 @@ function App() {
               Stop
             </button>
           ) : (
-            <button type="submit" disabled={!input.trim()}>
+            <button type="submit" disabled={!input.trim() || historyLoading}>
               Send
             </button>
           )}

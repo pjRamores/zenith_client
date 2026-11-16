@@ -304,6 +304,13 @@
   margin-top: 32px;
 }
 
+.history-note {
+  color: #666;
+  font-size: 12px;
+  text-align: center;
+  margin: 0;
+}
+
 .msg {
   display: flex;
 }
@@ -450,6 +457,7 @@
   .subtitle,
   .settings label,
   .empty,
+  .history-note,
   .typing,
   .side-note,
   .context,

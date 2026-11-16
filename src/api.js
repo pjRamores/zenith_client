@@ -251,6 +251,15 @@ export async function listSessions(base, projectId) {
   );
 }
 
+export async function listSessionTurns(base, sessionId, limit) {
+  const query =
+    Number.isInteger(limit) && limit > 0 ? `?limit=${encodeURIComponent(limit)}` : "";
+  return request(
+    base,
+    `/api/sessions/${encodeURIComponent(sessionId)}/turns${query}`,
+  );
+}
+
 export async function createSession(base, projectId, name) {
   return request(
     base,
