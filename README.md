@@ -20,6 +20,13 @@ Defaults to `http://localhost:8081` (run the backend with `--serve --port 8081`)
 - `GET`/`POST /api/projects`, `GET`/`PATCH /api/projects/{id}`,
   `GET`/`POST /api/projects/{id}/sessions`, `GET`/`PATCH /api/sessions/{id}` —
   project/session library with rename support.
+- `/api/v1/llm-admin/...` — LLM agent management API from
+  `../zenith/docs/llm_agent_management_system_design.md`:
+  `GET`/`POST /providers`, `PUT /providers/{id}`,
+  `POST /providers/{id}/accounts`, `PATCH /accounts/{id}`,
+  `GET`/`POST /models`, `GET`/`POST /instances`, `PATCH /instances/{id}`,
+  `GET /agents`, `PATCH /agents/{id}`, and
+  `PUT /agents/{id}/mappings` (atomic priority-chain replacement).
 
 Chats use the streaming endpoint so the bubble shows routing and progress
 instead of a silent wait, and the composer offers **Stop** to abort a turn.
@@ -35,6 +42,27 @@ as a fallback when the history endpoint is unavailable. The header shows the
 current project/session names, refreshed from every reply (the agent
 auto-names new conversations). Against a backend without the library API the
 sidebar hides itself and the app works as a single chat as before.
+
+## Pages
+
+The top navigation switches between two pages without losing the chat:
+
+- **Chat** — the project/session chat described above.
+- **Agents** — LLM agent management. It reads the whole admin graph
+  (providers with their accounts, models, instances, and agents with their
+  priority mappings) and lets operators:
+  - edit an agent's system prompt and active flag;
+  - add, remove, reorder, tag, and enable/disable priority LLM mappings
+    (saved atomically, priorities follow row order);
+  - register providers and their accounts, editing endpoints, rotating
+    credentials, and disabling accounts;
+  - register models, and create LLM instances, edit their parameter
+    overrides, or toggle availability.
+
+Credentials are write-only in the UI: the page never displays stored
+secrets. Changes are meant to be hot-reloaded by the backend, so no restart
+is needed after saving. Against a backend without `/api/v1/llm-admin` the
+page shows an unavailable notice with a retry button; the chat keeps working.
 
 ## Run
 

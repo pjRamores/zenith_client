@@ -12,6 +12,7 @@ import {
   renameSession,
   streamChat,
 } from "./api.js";
+import AgentsPage from "./AgentsPage.jsx";
 import "./App.css";
 
 function newConversationId() {
@@ -86,6 +87,7 @@ function turnsToMessages(turns) {
 }
 
 function App() {
+  const [view, setView] = useState("chat");
   const [apiBase, setApiBase] = useState(getDefaultApiBase());
   const [health, setHealth] = useState({ state: "checking", agent: "" });
   const [messages, setMessages] = useState([]);
@@ -685,184 +687,228 @@ function App() {
   }
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar" aria-label="Projects and sessions">
-        <div className="sidebar-head">
-          <h2>Library</h2>
-          {libStatus === "ready" && (
-            <button type="button" className="mini" onClick={startNewProject}>
-              New project
-            </button>
-          )}
-        </div>
-        {libStatus === "unknown" && (
-          <p className="side-note">Connect the API to load projects.</p>
-        )}
-        {libStatus === "unavailable" && (
-          <div className="side-note">
-            <p>Project library unavailable on this backend.</p>
-            <button type="button" className="mini" onClick={retryLibrary}>
-              Retry
-            </button>
-          </div>
-        )}
-        {libStatus === "ready" && projects.length === 0 && (
-          <div className="side-note">
-            <p>No projects yet.</p>
-            <button type="button" className="mini" onClick={startNewProject}>
-              New project
-            </button>
-          </div>
-        )}
-        {libStatus === "ready" && projects.length > 0 && (
-          <ul className="project-list">{projects.map(projectRow)}</ul>
-        )}
-      </aside>
-
-      <div className="chat-shell">
-        <header className="chat-header">
-          <div>
-            <h1>Zenith Chat</h1>
-            <p className="subtitle">
-              <span
-                className={`dot dot-${health.state}`}
-                aria-label={`API ${health.state}`}
-              />
-              {health.state === "ok"
-                ? `Connected${health.agent ? ` · ${health.agent}` : ""}`
-                : health.state === "checking"
-                  ? "Checking API…"
-                  : "API unreachable"}
-            </p>
-            {libStatus === "ready" && activeProject && (
-              <p className="context" title="Current project and session">
-                {activeProject.name}
-                {activeSession ? ` / ${activeSession.name}` : " / no session yet"}
-              </p>
-            )}
-          </div>
-          <button type="button" className="ghost" onClick={startNewChat}>
-            New chat
+    <div className="app-root">
+      <nav className="app-nav" aria-label="Sections">
+        <span className="app-brand">Zenith</span>
+        <div className="nav-tabs" aria-label="Pages">
+          <button
+            type="button"
+            aria-current={view === "chat" ? "page" : undefined}
+            className={`nav-tab ${view === "chat" ? "is-active" : ""}`}
+            onClick={() => setView("chat")}
+          >
+            Chat
           </button>
-        </header>
+          <button
+            type="button"
+            aria-current={view === "agents" ? "page" : undefined}
+            className={`nav-tab ${view === "agents" ? "is-active" : ""}`}
+            onClick={() => setView("agents")}
+          >
+            Agents
+          </button>
+        </div>
+        <span className="nav-status">
+          <span
+            className={`dot dot-${health.state}`}
+            aria-label={`API ${health.state}`}
+          />
+          {health.state === "ok"
+            ? "API connected"
+            : health.state === "checking"
+              ? "Checking API…"
+              : "API unreachable"}
+        </span>
+      </nav>
 
-        <section className="settings">
-          <label>
-            API base
-            <input
-              value={apiBase}
-              onChange={(e) => setApiBase(e.target.value)}
-              onBlur={(e) => refreshHealth(e.target.value)}
-              placeholder="http://localhost:8081"
-              spellCheck={false}
-            />
-          </label>
-          <details>
-            <summary>Model overrides (optional)</summary>
-            <div className="overrides">
-              <label>
-                Provider
-                <input
-                  value={provider}
-                  onChange={(e) => setProvider(e.target.value)}
-                  placeholder="e.g. ollama"
-                  spellCheck={false}
-                />
-              </label>
-              <label>
-                Model
-                <input
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder="e.g. qwen3-coder:30b"
-                  spellCheck={false}
-                />
-              </label>
-            </div>
-          </details>
-        </section>
-
-        <main ref={listRef} className="messages" aria-live="polite">
-          {historyLoading && (
-            <p className="history-note" role="status">
-              Loading conversation history…
-            </p>
-          )}
-          {messages.length === 0 && !historyLoading && (
-            <p className="empty">
-              {libStatus === "ready" && !activeProject ? (
-                "No projects yet — type below to start your first one."
-              ) : libStatus === "ready" && !activeSession ? (
-                "No sessions yet — type below to start one in this project."
-              ) : (
-                <>
-                  Ask anything to start. Try <code>help</code> to see what
-                  Zenith can do.
-                </>
+      {view === "agents" ? (
+        <AgentsPage
+          apiBase={apiBase}
+          onApiBaseChange={setApiBase}
+          onApiBaseCommit={refreshHealth}
+          health={health}
+        />
+      ) : (
+        <div className="app-shell">
+          <aside className="sidebar" aria-label="Projects and sessions">
+            <div className="sidebar-head">
+              <h2>Library</h2>
+              {libStatus === "ready" && (
+                <button type="button" className="mini" onClick={startNewProject}>
+                  New project
+                </button>
               )}
-            </p>
-          )}
-          {messages.map((m, i) => (
-            <article key={i} className={`msg msg-${m.role}`}>
-              <div className="bubble">
-                <p className="body">{m.content}</p>
-                {m.role === "assistant" && (m.provider || m.model) && (
-                  <p className="meta">
-                    {[m.provider, m.model].filter(Boolean).join(" · ")}
+            </div>
+            {libStatus === "unknown" && (
+              <p className="side-note">Connect the API to load projects.</p>
+            )}
+            {libStatus === "unavailable" && (
+              <div className="side-note">
+                <p>Project library unavailable on this backend.</p>
+                <button type="button" className="mini" onClick={retryLibrary}>
+                  Retry
+                </button>
+              </div>
+            )}
+            {libStatus === "ready" && projects.length === 0 && (
+              <div className="side-note">
+                <p>No projects yet.</p>
+                <button type="button" className="mini" onClick={startNewProject}>
+                  New project
+                </button>
+              </div>
+            )}
+            {libStatus === "ready" && projects.length > 0 && (
+              <ul className="project-list">{projects.map(projectRow)}</ul>
+            )}
+          </aside>
+    
+          <div className="chat-shell">
+            <header className="chat-header">
+              <div>
+                <h1>Zenith Chat</h1>
+                <p className="subtitle">
+                  <span
+                    className={`dot dot-${health.state}`}
+                    aria-label={`API ${health.state}`}
+                  />
+                  {health.state === "ok"
+                    ? `Connected${health.agent ? ` · ${health.agent}` : ""}`
+                    : health.state === "checking"
+                      ? "Checking API…"
+                      : "API unreachable"}
+                </p>
+                {libStatus === "ready" && activeProject && (
+                  <p className="context" title="Current project and session">
+                    {activeProject.name}
+                    {activeSession ? ` / ${activeSession.name}` : " / no session yet"}
                   </p>
                 )}
-                {m.actions && m.actions.length > 0 && (
-                  <ul className="actions">
-                    {m.actions.map((a, j) => (
-                      <li key={j}>
-                        <strong>{a.agent}</strong> — {a.status}
-                        {a.detail ? `: ${a.detail}` : ""}
-                      </li>
-                    ))}
-                  </ul>
-                )}
               </div>
-            </article>
-          ))}
-          {sending && progress && (
-            <article className="msg msg-assistant">
-              <div className="bubble typing">
-                <span className="pulse-dot" aria-hidden="true" />
-                <span>{describeProgress(progress)}</span>
-              </div>
-            </article>
-          )}
-        </main>
-
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
-
-        <form className="composer" onSubmit={send}>
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={historyLoading ? "Loading history…" : "Type a message…"}
-            aria-label="Chat message"
-          />
-          {sending ? (
-            <button
-              type="button"
-              className="stop"
-              onClick={cancelSend}
-              title="Stop waiting for this reply"
-            >
-              Stop
-            </button>
-          ) : (
-            <button type="submit" disabled={!input.trim() || historyLoading}>
-              Send
-            </button>
-          )}
-        </form>
-      </div>
+              <button type="button" className="ghost" onClick={startNewChat}>
+                New chat
+              </button>
+            </header>
+    
+            <section className="settings">
+              <label>
+                API base
+                <input
+                  value={apiBase}
+                  onChange={(e) => setApiBase(e.target.value)}
+                  onBlur={(e) => refreshHealth(e.target.value)}
+                  placeholder="http://localhost:8081"
+                  spellCheck={false}
+                />
+              </label>
+              <details>
+                <summary>Model overrides (optional)</summary>
+                <div className="overrides">
+                  <label>
+                    Provider
+                    <input
+                      value={provider}
+                      onChange={(e) => setProvider(e.target.value)}
+                      placeholder="e.g. ollama"
+                      spellCheck={false}
+                    />
+                  </label>
+                  <label>
+                    Model
+                    <input
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder="e.g. qwen3-coder:30b"
+                      spellCheck={false}
+                    />
+                  </label>
+                </div>
+              </details>
+            </section>
+    
+            <main ref={listRef} className="messages" aria-live="polite">
+              {historyLoading && (
+                <p className="history-note" role="status">
+                  Loading conversation history…
+                </p>
+              )}
+              {messages.length === 0 && !historyLoading && (
+                <p className="empty">
+                  {libStatus === "ready" && !activeProject ? (
+                    "No projects yet — type below to start your first one."
+                  ) : libStatus === "ready" && !activeSession ? (
+                    "No sessions yet — type below to start one in this project."
+                  ) : (
+                    <>
+                      Ask anything to start. Try <code>help</code> to see what
+                      Zenith can do.
+                    </>
+                  )}
+                </p>
+              )}
+              {messages.map((m, i) => (
+                <article key={i} className={`msg msg-${m.role}`}>
+                  <div className="bubble">
+                    <p className="body">{m.content}</p>
+                    {m.role === "assistant" && (m.provider || m.model) && (
+                      <p className="meta">
+                        {[m.provider, m.model].filter(Boolean).join(" · ")}
+                      </p>
+                    )}
+                    {m.actions && m.actions.length > 0 && (
+                      <ul className="actions">
+                        {m.actions.map((a, j) => (
+                          <li key={j}>
+                            <strong>{a.agent}</strong> — {a.status}
+                            {a.detail ? `: ${a.detail}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </article>
+              ))}
+              {sending && progress && (
+                <article className="msg msg-assistant">
+                  <div className="bubble typing">
+                    <span className="pulse-dot" aria-hidden="true" />
+                    <span>{describeProgress(progress)}</span>
+                  </div>
+                </article>
+              )}
+            </main>
+    
+            {error && (
+              <p className="error" role="alert">
+                {error}
+              </p>
+            )}
+    
+            <form className="composer" onSubmit={send}>
+              <input
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={historyLoading ? "Loading history…" : "Type a message…"}
+                aria-label="Chat message"
+              />
+              {sending ? (
+                <button
+                  type="button"
+                  className="stop"
+                  onClick={cancelSend}
+                  title="Stop waiting for this reply"
+                >
+                  Stop
+                </button>
+              ) : (
+                <button type="submit" disabled={!input.trim() || historyLoading}>
+                  Send
+                </button>
+              )}
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

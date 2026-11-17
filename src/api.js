@@ -274,3 +274,88 @@ export async function renameSession(base, id, name) {
     body: JSON.stringify({ name }),
   });
 }
+
+// --- LLM agent management (/api/v1/llm-admin) ---------------------------
+
+const LLM_ADMIN = "/api/v1/llm-admin";
+
+export async function listLlmProviders(base) {
+  return request(base, `${LLM_ADMIN}/providers`);
+}
+
+export async function createLlmProvider(base, payload) {
+  return request(base, `${LLM_ADMIN}/providers`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateLlmProvider(base, id, payload) {
+  return request(base, `${LLM_ADMIN}/providers/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createLlmAccount(base, providerId, payload) {
+  return request(
+    base,
+    `${LLM_ADMIN}/providers/${encodeURIComponent(providerId)}/accounts`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+}
+
+export async function updateLlmAccount(base, accountId, payload) {
+  return request(base, `${LLM_ADMIN}/accounts/${encodeURIComponent(accountId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listLlmModels(base) {
+  return request(base, `${LLM_ADMIN}/models`);
+}
+
+export async function createLlmModel(base, payload) {
+  return request(base, `${LLM_ADMIN}/models`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listLlmInstances(base) {
+  return request(base, `${LLM_ADMIN}/instances`);
+}
+
+export async function createLlmInstance(base, payload) {
+  return request(base, `${LLM_ADMIN}/instances`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateLlmInstance(base, id, payload) {
+  return request(base, `${LLM_ADMIN}/instances/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listManagedAgents(base) {
+  return request(base, `${LLM_ADMIN}/agents`);
+}
+
+export async function updateManagedAgent(base, id, payload) {
+  return request(base, `${LLM_ADMIN}/agents/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+/** Atomically replaces an agent's priority-ordered LLM mappings. */
+export async function replaceAgentMappings(base, id, mappings) {
+  return request(base, `${LLM_ADMIN}/agents/${encodeURIComponent(id)}/mappings`, {
+    method: "PUT",
+    body: JSON.stringify(mappings),
+  });
+}
