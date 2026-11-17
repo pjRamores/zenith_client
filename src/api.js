@@ -359,3 +359,29 @@ export async function replaceAgentMappings(base, id, mappings) {
     body: JSON.stringify(mappings),
   });
 }
+
+export async function listSkills(base) {
+  return request(base, `${LLM_ADMIN}/skills`);
+}
+
+export async function createSkill(base, payload) {
+  return request(base, `${LLM_ADMIN}/skills`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateSkill(base, id, payload) {
+  return request(base, `${LLM_ADMIN}/skills/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+/** Atomically replaces an agent's priority-ordered skill attachments. */
+export async function replaceAgentSkills(base, id, skills) {
+  return request(base, `${LLM_ADMIN}/agents/${encodeURIComponent(id)}/skills`, {
+    method: "PUT",
+    body: JSON.stringify(skills),
+  });
+}

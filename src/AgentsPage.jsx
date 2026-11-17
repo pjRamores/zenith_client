@@ -4,15 +4,19 @@ import {
   createLlmInstance,
   createLlmModel,
   createLlmProvider,
+  createSkill,
   listLlmInstances,
   listLlmModels,
   listLlmProviders,
   listManagedAgents,
+  listSkills,
   replaceAgentMappings,
+  replaceAgentSkills,
   updateLlmAccount,
   updateLlmInstance,
   updateLlmProvider,
   updateManagedAgent,
+  updateSkill,
 } from "./api.js";
 
 const IMPLEMENTATIONS = [
@@ -28,7 +32,14 @@ const SECTIONS = [
     label: "Agents",
     title: "Agents",
     description:
-      "Spring @Agent beans discovered at startup. Edit prompts, activation, and the priority LLM chain used at runtime.",
+      "Spring @Agent beans discovered at startup. Edit prompts, activation, the priority LLM chain, and attached skills used at runtime.",
+  },
+  {
+    id: "skills",
+    label: "Skills",
+    title: "Skills",
+    description:
+      "Reusable capability packs with category, content, and an active flag. Attach one or more skills to an agent from the Agents section.",
   },
   {
     id: "providers",
@@ -112,6 +123,17 @@ function agentMappings(agent) {
     .filter((mapping) => mapping && typeof mapping === "object")
     .slice()
     .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+}
+
+function agentSkills(agent) {
+  return asArray(agent?.skills ?? agent?.agentSkills)
+    .filter((link) => link && typeof link === "object")
+    .slice()
+    .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+}
+
+function skillLinkId(link) {
+  return link?.skillId ?? link?.skill?.id ?? null;
 }
 
 function mappingInstanceId(mapping) {
@@ -615,6 +637,318 @@ function InstanceEditForm({ instance, busy, onSave }) {
   );
 }
 
+function SkillForm({ busy, onCreate }) {
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [category, setCategory] = useState("");
+  const [subCategory, setSubCategory] = useState("");
+  const [content, setContent] = useState("");
+  const [formError, setFormError] = useState("");
+
+  async function submit() {
+    setFormError("");
+    if (!name.trim()) {
+      setFormError("A skill name is required.");
+      return;
+    }
+    const ok = await onCreate({
+      name: name.trim(),
+      description: description.trim() || null,
+      category: category.trim() || null,
+      subCategory: subCategory.trim() || null,
+      content: content.trim() || null,
+    });
+    if (ok) {
+      setName("");
+      setDescription("");
+      setCategory("");
+      setSubCategory("");
+      setContent("");
+    }
+  }
+
+  return (
+    <SectionForm
+      title="Register skill"
+      disabled={busy}
+      submitLabel="Add skill"
+      onSubmit={submit}
+    >
+      <div className="form-row">
+        <label>
+          Name
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="iosswiftui"
+            spellCheck={false}
+          />
+        </label>
+        <label>
+          Category
+          <input
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            placeholder="agent or language"
+            spellCheck={false}
+          />
+        </label>
+      </div>
+      <div className="form-row">
+        <label>
+          Sub-category
+          <input
+            value={subCategory}
+            onChange={(e) => setSubCategory(e.target.value)}
+            placeholder="ios"
+            spellCheck={false}
+          />
+        </label>
+        <label>
+          Description
+          <input
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Short summary of the skill"
+          />
+        </label>
+      </div>
+      <label>
+        Content
+        <textarea
+          className="prompt"
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          placeholder="Skill instructions or capability pack content…"
+        />
+      </label>
+      <FormError message={formError} />
+    </SectionForm>
+  );
+}
+
+function SkillEditForm({ skill, busy, onSave }) {
+  const [description, setDescription] = useState(skill.description || "");
+  const [category, setCategory] = useState(skill.category || "");
+  const [subCategory, setSubCategory] = useState(skill.subCategory || "");
+  const [content, setContent] = useState(skill.content || "");
+  const [formError, setFormError] = useState("");
+
+  async function submit() {
+    setFormError("");
+    await onSave({
+      description: description.trim() || null,
+      category: category.trim() || null,
+      subCategory: subCategory.trim() || null,
+      content: content.trim() || null,
+    });
+  }
+
+  return (
+    <details className="account-form">
+      <summary>Edit skill</summary>
+      <form
+        className="admin-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <div className="form-row">
+          <label>
+            Category
+            <input
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
+          <label>
+            Sub-category
+            <input
+              value={subCategory}
+              onChange={(e) => setSubCategory(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
+        </div>
+        <label>
+          Description
+          <input
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </label>
+        <label>
+          Content
+          <textarea
+            className="prompt"
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+          />
+        </label>
+        <FormError message={formError} />
+        <div className="form-actions">
+          <button type="submit" className="primary" disabled={busy}>
+            Save skill
+          </button>
+        </div>
+      </form>
+    </details>
+  );
+}
+
+function AgentSkillsEditor({ agent, skills, busy, onSave }) {
+  const rowKeyRef = useRef(0);
+  const [rows, setRows] = useState(() =>
+    agentSkills(agent).map((link, index) => ({
+      key: `initial-${index}`,
+      skillId: skillLinkId(link) == null ? "" : String(skillLinkId(link)),
+    })),
+  );
+  const [formError, setFormError] = useState("");
+
+  function updateRow(key, patch) {
+    setRows((prev) =>
+      prev.map((row) => (row.key === key ? { ...row, ...patch } : row)),
+    );
+  }
+
+  function moveRow(index, delta) {
+    setRows((prev) => {
+      const next = prev.slice();
+      const target = index + delta;
+      if (target < 0 || target >= next.length) return prev;
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }
+
+  function addRow() {
+    setRows((prev) => [
+      ...prev,
+      { key: rowKeyRef.current++, skillId: "" },
+    ]);
+  }
+
+  function removeRow(key) {
+    setRows((prev) => prev.filter((row) => row.key !== key));
+  }
+
+  async function save() {
+    setFormError("");
+    if (rows.length === 0) {
+      setFormError("Attach at least one skill before saving.");
+      return;
+    }
+    if (rows.some((row) => !row.skillId)) {
+      setFormError("Every skill row needs a skill.");
+      return;
+    }
+    await onSave(
+      rows.map((row, index) => ({
+        skillId: Number(row.skillId),
+        priority: index + 1,
+      })),
+    );
+  }
+
+  return (
+    <section className="mappings">
+      <div className="section-head">
+        <h4>Attached skills</h4>
+        <button
+          type="button"
+          className="mini"
+          onClick={addRow}
+          disabled={busy || skills.length === 0}
+        >
+          Attach skill
+        </button>
+      </div>
+      {skills.length === 0 ? (
+        <p className="muted">
+          Register a skill in the Skills section before attaching one.
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="muted">
+          No skills attached. Add at least one to save changes, because the
+          backend requires a non-empty skill list.
+        </p>
+      ) : (
+        <ol className="mapping-list">
+          {rows.map((row, index) => (
+            <li key={row.key} className="mapping-row skill-row">
+              <span className="priority" aria-label={`Priority ${index + 1}`}>
+                {index + 1}
+              </span>
+              <select
+                value={row.skillId}
+                onChange={(e) =>
+                  updateRow(row.key, { skillId: e.target.value })
+                }
+                aria-label={`Skill for priority ${index + 1}`}
+              >
+                <option value="">Select a skill…</option>
+                {skills.map((skill) => (
+                  <option key={skill.id} value={skill.id}>
+                    {skill.name}
+                    {skill.category ? ` · ${skill.category}` : ""}
+                    {skill.subCategory ? ` / ${skill.subCategory}` : ""}
+                  </option>
+                ))}
+              </select>
+              <div className="mapping-actions">
+                <button
+                  type="button"
+                  className="mini"
+                  onClick={() => moveRow(index, -1)}
+                  disabled={busy || index === 0}
+                  aria-label={`Move skill ${index + 1} up`}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  className="mini"
+                  onClick={() => moveRow(index, 1)}
+                  disabled={busy || index === rows.length - 1}
+                  aria-label={`Move skill ${index + 1} down`}
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  className="mini danger"
+                  onClick={() => removeRow(row.key)}
+                  disabled={busy}
+                  aria-label={`Remove skill ${index + 1}`}
+                >
+                  Remove
+                </button>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      <FormError message={formError} />
+      <div className="form-actions">
+        <button
+          type="button"
+          className="primary"
+          onClick={() => void save()}
+          disabled={busy || skills.length === 0}
+        >
+          Save skills
+        </button>
+        <span className="muted">
+          Saved atomically; priorities follow the listed order.
+        </span>
+      </div>
+    </section>
+  );
+}
+
 function ModelForm({ busy, onCreate }) {
   const [modelName, setModelName] = useState("");
   const [version, setVersion] = useState("");
@@ -809,9 +1143,11 @@ function AgentEditor({
   agent,
   instances,
   instanceLabel,
+  skills,
   busy,
   onSaveAgent,
   onSaveMappings,
+  onSaveSkills,
 }) {
   const [prompt, setPrompt] = useState(agent.systemPrompt || "");
   const [isActive, setIsActive] = useState(activeFlag(agent));
@@ -1042,6 +1378,13 @@ function AgentEditor({
           </span>
         </div>
       </section>
+
+      <AgentSkillsEditor
+        agent={agent}
+        skills={skills}
+        busy={busy}
+        onSave={(payload) => onSaveSkills(agent, payload)}
+      />
     </div>
   );
 }
@@ -1052,6 +1395,7 @@ export default function AgentsPage({ apiBase, health }) {
   const [models, setModels] = useState([]);
   const [instances, setInstances] = useState([]);
   const [agents, setAgents] = useState([]);
+  const [skills, setSkills] = useState([]);
   const [status, setStatus] = useState("loading");
   const [sectionErrors, setSectionErrors] = useState({});
   const [error, setError] = useState("");
@@ -1067,6 +1411,7 @@ export default function AgentsPage({ apiBase, health }) {
       listLlmModels(apiBase),
       listLlmInstances(apiBase),
       listManagedAgents(apiBase),
+      listSkills(apiBase),
     ]);
     if (requestId !== loadRef.current) return;
     const failures = results
@@ -1082,7 +1427,8 @@ export default function AgentsPage({ apiBase, health }) {
 
     setError("");
     const errors = {};
-    const [providerResult, modelResult, instanceResult, agentResult] = results;
+    const [providerResult, modelResult, instanceResult, agentResult, skillResult] =
+      results;
     if (providerResult.status === "fulfilled") {
       setProviders(asArray(providerResult.value));
     } else {
@@ -1109,6 +1455,11 @@ export default function AgentsPage({ apiBase, health }) {
       });
     } else {
       errors.agents = errorText(agentResult.reason);
+    }
+    if (skillResult.status === "fulfilled") {
+      setSkills(asArray(skillResult.value));
+    } else {
+      errors.skills = errorText(skillResult.reason);
     }
     setSectionErrors(errors);
     setStatus("ready");
@@ -1275,6 +1626,7 @@ export default function AgentsPage({ apiBase, health }) {
             agent={selectedAgent}
             instances={instances}
             instanceLabel={instanceLabel}
+            skills={skills}
             busy={busy}
             onSaveAgent={(agent, payload) =>
               runMutation(
@@ -1286,6 +1638,12 @@ export default function AgentsPage({ apiBase, health }) {
               runMutation(
                 () => replaceAgentMappings(apiBase, agent.id, payload),
                 "Mappings saved.",
+              )
+            }
+            onSaveSkills={(agent, payload) =>
+              runMutation(
+                () => replaceAgentSkills(apiBase, agent.id, payload),
+                "Skills saved.",
               )
             }
           />
@@ -1554,6 +1912,90 @@ export default function AgentsPage({ apiBase, health }) {
     );
   }
 
+  function renderSkills() {
+    if (sectionErrors.skills) {
+      return <p className="error">{sectionErrors.skills}</p>;
+    }
+    return (
+      <div className="admin-stack">
+        <SkillForm
+          busy={busy}
+          onCreate={(payload) =>
+            runMutation(
+              () => createSkill(apiBase, payload),
+              "Skill registered.",
+            )
+          }
+        />
+        {skills.length === 0 && <p className="muted">No skills registered yet.</p>}
+        {skills.length > 0 && (
+          <section className="admin-card">
+            <ul className="skill-list">
+              {skills.map((skill) => (
+                <li key={skill.id}>
+                  <div className="account-line">
+                    <span>
+                      <strong>{skill.name}</strong>
+                      <span className="muted">
+                        {" — "}
+                        {[skill.category, skill.subCategory]
+                          .filter(Boolean)
+                          .join(" / ") || "uncategorized"}
+                      </span>
+                    </span>
+                    <span
+                      className={`badge ${
+                        activeFlag(skill) ? "badge-on" : "badge-off"
+                      }`}
+                    >
+                      {activeFlag(skill) ? "active" : "inactive"}
+                    </span>
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={busy}
+                      onClick={() =>
+                        void runMutation(
+                          () =>
+                            updateSkill(apiBase, skill.id, {
+                              active: !activeFlag(skill),
+                            }),
+                          "Skill updated.",
+                        )
+                      }
+                    >
+                      {activeFlag(skill) ? "Disable" : "Enable"}
+                    </button>
+                  </div>
+                  {skill.description && (
+                    <p className="muted">{skill.description}</p>
+                  )}
+                  {skill.content && (
+                    <details className="json-details">
+                      <summary>Skill content</summary>
+                      <pre className="json prompt">{skill.content}</pre>
+                    </details>
+                  )}
+                  <SkillEditForm
+                    key={`${skill.id}-${skill.updatedAt || ""}`}
+                    skill={skill}
+                    busy={busy}
+                    onSave={(payload) =>
+                      runMutation(
+                        () => updateSkill(apiBase, skill.id, payload),
+                        "Skill updated.",
+                      )
+                    }
+                  />
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="admin-shell">
       <aside className="admin-sidebar" aria-label="Agent management sections">
@@ -1575,11 +2017,13 @@ export default function AgentsPage({ apiBase, health }) {
               <span className="count">
                 {item.id === "agents"
                   ? agents.length
-                  : item.id === "providers"
-                    ? providers.length
-                    : item.id === "models"
-                      ? models.length
-                      : instances.length}
+                  : item.id === "skills"
+                    ? skills.length
+                    : item.id === "providers"
+                      ? providers.length
+                      : item.id === "models"
+                        ? models.length
+                        : instances.length}
               </span>
             </button>
           ))}
@@ -1656,6 +2100,7 @@ export default function AgentsPage({ apiBase, health }) {
         {status === "ready" && (
           <>
             {section === "agents" && renderAgents()}
+            {section === "skills" && renderSkills()}
             {section === "providers" && renderProviders()}
             {section === "models" && renderModels()}
             {section === "instances" && renderInstances()}

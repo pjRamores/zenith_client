@@ -762,6 +762,10 @@
   align-items: center;
 }
 
+.skill-row {
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+}
+
 .mapping-row .priority {
   font-size: 12px;
   font-weight: 650;
@@ -933,7 +937,8 @@
 }
 
 .account-list,
-.instance-list {
+.instance-list,
+.skill-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -943,14 +948,16 @@
 }
 
 .account-list > li,
-.instance-list > li {
+.instance-list > li,
+.skill-list > li {
   border: 1px solid #ececea;
   border-radius: 6px;
   padding: 8px 10px;
 }
 
 .account-list p,
-.instance-list p {
+.instance-list p,
+.skill-list p {
   margin: 4px 0 0;
 }
 
@@ -1106,7 +1113,8 @@
   .admin-table th,
   .admin-table td,
   .account-list > li,
-  .instance-list > li {
+  .instance-list > li,
+  .skill-list > li {
     border-color: #2e2e2b;
   }
 
@@ -1166,7 +1174,8 @@
   }
 
   .account-list > li,
-  .instance-list > li {
+  .instance-list > li,
+  .skill-list > li {
     border-color: #2e2e2b;
   }
 
