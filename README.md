@@ -52,8 +52,9 @@ The top navigation switches between two pages without losing the chat:
   (providers with their accounts, models, instances, and agents with their
   priority mappings) and lets operators:
   - edit an agent's system prompt and active flag;
-  - add, remove, reorder, tag, and enable/disable priority LLM mappings
-    (saved atomically, priorities follow row order);
+  - add, remove, reorder, tag, override the system prompt, and
+    enable/disable priority LLM mappings (saved atomically, priorities follow
+    row order);
   - register providers and their accounts, editing endpoints, rotating
     credentials, and disabling accounts;
   - register models, and create LLM instances, edit their parameter
@@ -61,8 +62,10 @@ The top navigation switches between two pages without losing the chat:
 
 Credentials are write-only in the UI: the page never displays stored
 secrets. Changes are meant to be hot-reloaded by the backend, so no restart
-is needed after saving. Against a backend without `/api/v1/llm-admin` the
-page shows an unavailable notice with a retry button; the chat keeps working.
+is needed after saving. The backend API base is configured on the Chat page
+and shared with the Agents page. Against a backend without
+`/api/v1/llm-admin` the page shows an unavailable notice with a retry button;
+the chat keeps working.
 
 ## Run
 

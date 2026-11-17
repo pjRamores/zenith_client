@@ -722,12 +722,7 @@ function App() {
       </nav>
 
       {view === "agents" ? (
-        <AgentsPage
-          apiBase={apiBase}
-          onApiBaseChange={setApiBase}
-          onApiBaseCommit={refreshHealth}
-          health={health}
-        />
+        <AgentsPage apiBase={apiBase} health={health} />
       ) : (
         <div className="app-shell">
           <aside className="sidebar" aria-label="Projects and sessions">

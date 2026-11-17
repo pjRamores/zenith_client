@@ -73,6 +73,38 @@ function providerAccounts(provider) {
   );
 }
 
+function providerEndpoint(provider) {
+  return provider?.endpoint ?? provider?.apiEndpoint ?? "";
+}
+
+function providerParameters(provider) {
+  return provider?.parametersJson ?? provider?.providerParameters ?? null;
+}
+
+function accountName(account) {
+  return account?.name ?? account?.accountName ?? "";
+}
+
+function accountRateLimit(account) {
+  return account?.rateLimitConfig ?? account?.rateLimit ?? null;
+}
+
+function modelDefaults(model) {
+  return model?.defaultsJson ?? model?.defaultParameters ?? null;
+}
+
+function instanceOverrides(instance) {
+  return instance?.overridesJson ?? instance?.parameterOverrides ?? null;
+}
+
+function mappingTag(mapping) {
+  return mapping?.tag ?? mapping?.descriptionTag ?? "";
+}
+
+function mappingPrompt(mapping) {
+  return mapping?.systemPrompt ?? mapping?.prompt ?? "";
+}
+
 function agentMappings(agent) {
   return asArray(
     agent?.mappings ?? agent?.agentLlmMappings ?? agent?.llmMappings,
@@ -131,13 +163,37 @@ function parseJson(text, label) {
   }
 }
 
+/** Serializes a parsed JSON value for APIs that store JSON as text columns. */
+function jsonText(value) {
+  return value == null ? null : JSON.stringify(value);
+}
+
+/** One-line JSON for compact table cells. */
+function compactJson(value) {
+  if (value == null) return "";
+  if (typeof value === "string") {
+    try {
+      return JSON.stringify(JSON.parse(value));
+    } catch {
+      return value;
+    }
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
 function errorText(error) {
   return error?.message || "The request failed.";
 }
 
 function modelLabel(model) {
   if (!model) return "Unknown model";
-  return [model.modelName, model.version].filter(Boolean).join(":");
+  return [model.name ?? model.modelName, model.version]
+    .filter(Boolean)
+    .join(":");
 }
 
 function SectionForm({ title, children, disabled, submitLabel, onSubmit }) {
@@ -195,9 +251,9 @@ function ProviderForm({ busy, onCreate }) {
     }
     const ok = await onCreate({
       name: name.trim(),
-      apiEndpoint: endpoint.trim(),
+      endpoint: endpoint.trim(),
       implementationType,
-      providerParameters,
+      parameters: jsonText(providerParameters),
     });
     if (ok) {
       setName("");
@@ -284,11 +340,11 @@ function AccountForm({ busy, onCreate }) {
       return;
     }
     const ok = await onCreate({
-      accountName: accountName.trim(),
+      name: accountName.trim(),
       description: description.trim() || null,
-      credentials: parsedCredentials,
-      rateLimitConfig,
-      isActive: true,
+      credentials: jsonText(parsedCredentials),
+      rateLimit: jsonText(rateLimitConfig),
+      active: true,
     });
     if (ok) {
       setAccountName("");
@@ -357,12 +413,12 @@ function AccountForm({ busy, onCreate }) {
 }
 
 function ProviderEditForm({ provider, busy, onSave }) {
-  const [endpoint, setEndpoint] = useState(provider.apiEndpoint || "");
+  const [endpoint, setEndpoint] = useState(providerEndpoint(provider));
   const [implementationType, setImplementationType] = useState(
     provider.implementationType || IMPLEMENTATIONS[0],
   );
   const [parameters, setParameters] = useState(
-    prettyJson(provider.providerParameters),
+    prettyJson(providerParameters(provider)),
   );
   const [formError, setFormError] = useState("");
 
@@ -380,9 +436,9 @@ function ProviderEditForm({ provider, busy, onSave }) {
       return;
     }
     await onSave({
-      apiEndpoint: endpoint.trim(),
+      endpoint: endpoint.trim(),
       implementationType,
-      providerParameters,
+      parameters: jsonText(providerParameters),
     });
   }
 
@@ -440,7 +496,7 @@ function AccountEditForm({ account, busy, onSave }) {
   const [description, setDescription] = useState(account.description || "");
   const [credentials, setCredentials] = useState("");
   const [rateLimits, setRateLimits] = useState(
-    prettyJson(account.rateLimitConfig),
+    prettyJson(accountRateLimit(account)),
   );
   const [formError, setFormError] = useState("");
 
@@ -457,10 +513,10 @@ function AccountEditForm({ account, busy, onSave }) {
     }
     const payload = {
       description: description.trim() || null,
-      rateLimitConfig,
+      rateLimit: jsonText(rateLimitConfig),
     };
     // An empty credentials box leaves the stored secret untouched.
-    if (credentials.trim()) payload.credentials = parsedCredentials;
+    if (credentials.trim()) payload.credentials = jsonText(parsedCredentials);
     const ok = await onSave(payload);
     if (ok) setCredentials("");
   }
@@ -513,7 +569,7 @@ function AccountEditForm({ account, busy, onSave }) {
 
 function InstanceEditForm({ instance, busy, onSave }) {
   const [overrides, setOverrides] = useState(
-    prettyJson(instance.parameterOverrides),
+    prettyJson(instanceOverrides(instance)),
   );
   const [formError, setFormError] = useState("");
 
@@ -526,7 +582,7 @@ function InstanceEditForm({ instance, busy, onSave }) {
       setFormError(err.message);
       return;
     }
-    await onSave({ parameterOverrides });
+    await onSave({ overrides: jsonText(parameterOverrides) });
   }
 
   return (
@@ -559,7 +615,8 @@ function InstanceEditForm({ instance, busy, onSave }) {
   );
 }
 
-function ModelForm({ busy, onCreate }) {  const [modelName, setModelName] = useState("");
+function ModelForm({ busy, onCreate }) {
+  const [modelName, setModelName] = useState("");
   const [version, setVersion] = useState("");
   const [contextSize, setContextSize] = useState("8192");
   const [parameters, setParameters] = useState("");
@@ -584,10 +641,10 @@ function ModelForm({ busy, onCreate }) {  const [modelName, setModelName] = useS
       return;
     }
     const ok = await onCreate({
-      modelName: modelName.trim(),
+      name: modelName.trim(),
       version: version.trim(),
       contextSize: size,
-      defaultParameters,
+      defaults: jsonText(defaultParameters),
     });
     if (ok) {
       setModelName("");
@@ -671,8 +728,8 @@ function InstanceForm({ busy, accounts, models, onCreate }) {
       name: name.trim(),
       providerAccountId: Number(accountId),
       modelId: Number(modelId),
-      parameterOverrides,
-      isActive: true,
+      overrides: jsonText(parameterOverrides),
+      active: true,
     });
     if (ok) {
       setName("");
@@ -715,7 +772,7 @@ function InstanceForm({ busy, accounts, models, onCreate }) {
             <option value="">Select an account…</option>
             {accounts.map((account) => (
               <option key={account.id} value={account.id}>
-                {[account.providerName, account.accountName]
+                {[account.providerName, accountName(account)]
                   .filter(Boolean)
                   .join(" / ")}
               </option>
@@ -762,12 +819,13 @@ function AgentEditor({
   const [rows, setRows] = useState(() =>
     agentMappings(agent).map((mapping, index) => ({
       key: `initial-${index}`,
-      llmInstanceId:
+      instanceId:
         mappingInstanceId(mapping) == null
           ? ""
           : String(mappingInstanceId(mapping)),
-      descriptionTag: mapping.descriptionTag || "",
-      isActive: mapping.isActive !== false,
+      tag: mappingTag(mapping),
+      systemPrompt: mappingPrompt(mapping),
+      active: mapping.active !== false,
     })),
   );
   const [formError, setFormError] = useState("");
@@ -793,9 +851,10 @@ function AgentEditor({
       ...prev,
       {
         key: rowKeyRef.current++,
-        llmInstanceId: "",
-        descriptionTag: "",
-        isActive: true,
+        instanceId: "",
+        tag: "",
+        systemPrompt: "",
+        active: true,
       },
     ]);
   }
@@ -807,20 +866,25 @@ function AgentEditor({
   async function saveAgent(e) {
     e.preventDefault();
     setFormError("");
-    await onSaveAgent(agent, { systemPrompt: prompt, isActive });
+    await onSaveAgent(agent, { systemPrompt: prompt, active: isActive });
   }
 
   async function saveMappings() {
     setFormError("");
-    if (rows.some((row) => !row.llmInstanceId)) {
+    if (rows.length === 0) {
+      setFormError("At least one mapping is required.");
+      return;
+    }
+    if (rows.some((row) => !row.instanceId)) {
       setFormError("Every mapping row needs an LLM instance.");
       return;
     }
     const payload = rows.map((row, index) => ({
-      llmInstanceId: Number(row.llmInstanceId),
+      instanceId: Number(row.instanceId),
       priority: index + 1,
-      descriptionTag: row.descriptionTag.trim() || null,
-      isActive: row.isActive,
+      tag: row.tag.trim() || null,
+      systemPrompt: row.systemPrompt.trim() || null,
+      active: row.active,
     }));
     await onSaveMappings(agent, payload);
   }
@@ -889,9 +953,9 @@ function AgentEditor({
                   {index + 1}
                 </span>
                 <select
-                  value={row.llmInstanceId}
+                  value={row.instanceId}
                   onChange={(e) =>
-                    updateRow(row.key, { llmInstanceId: e.target.value })
+                    updateRow(row.key, { instanceId: e.target.value })
                   }
                   aria-label={`LLM instance for priority ${index + 1}`}
                 >
@@ -904,20 +968,28 @@ function AgentEditor({
                 </select>
                 <input
                   type="text"
-                  value={row.descriptionTag}
+                  value={row.tag}
+                  onChange={(e) => updateRow(row.key, { tag: e.target.value })}
+                  placeholder="tag"
+                  aria-label={`Tag for priority ${index + 1}`}
+                  spellCheck={false}
+                />
+                <input
+                  type="text"
+                  value={row.systemPrompt}
                   onChange={(e) =>
-                    updateRow(row.key, { descriptionTag: e.target.value })
+                    updateRow(row.key, { systemPrompt: e.target.value })
                   }
-                  placeholder="description tag"
-                  aria-label={`Description tag for priority ${index + 1}`}
+                  placeholder="prompt override (optional)"
+                  aria-label={`System prompt override for priority ${index + 1}`}
                   spellCheck={false}
                 />
                 <label className="check-row compact">
                   <input
                     type="checkbox"
-                    checked={row.isActive}
+                    checked={row.active}
                     onChange={(e) =>
-                      updateRow(row.key, { isActive: e.target.checked })
+                      updateRow(row.key, { active: e.target.checked })
                     }
                   />
                   active
@@ -974,12 +1046,7 @@ function AgentEditor({
   );
 }
 
-export default function AgentsPage({
-  apiBase,
-  onApiBaseChange,
-  onApiBaseCommit,
-  health,
-}) {
+export default function AgentsPage({ apiBase, health }) {
   const [section, setSection] = useState("agents");
   const [providers, setProviders] = useState([]);
   const [models, setModels] = useState([]);
@@ -1107,7 +1174,7 @@ export default function AgentsPage({
       instance.model ||
       null;
     return [
-      [provider?.name, account?.accountName].filter(Boolean).join(" / "),
+      [provider?.name, accountName(account)].filter(Boolean).join(" / "),
       modelLabel(model),
     ]
       .filter(Boolean)
@@ -1165,7 +1232,7 @@ export default function AgentsPage({
         <ul className="agent-list">
           {agents.map((agent) => {
             const chain = agentMappings(agent)
-              .filter((mapping) => mapping.isActive !== false)
+              .filter((mapping) => mapping.active !== false)
               .map((mapping) => {
                 const instance = instancesById.get(
                   String(mappingInstanceId(mapping) ?? ""),
@@ -1257,12 +1324,12 @@ export default function AgentsPage({
                   {provider.implementationType}
                 </span>
               </div>
-              <p className="muted mono">{provider.apiEndpoint}</p>
-              {provider.providerParameters != null && (
+              <p className="muted mono">{providerEndpoint(provider)}</p>
+              {providerParameters(provider) != null && (
                 <details className="json-details">
                   <summary>Provider parameters</summary>
                   <pre className="json">
-                    {prettyJson(provider.providerParameters)}
+                    {prettyJson(providerParameters(provider))}
                   </pre>
                 </details>
               )}
@@ -1286,7 +1353,7 @@ export default function AgentsPage({
                     <li key={account.id}>
                       <div className="account-line">
                         <span>
-                          <strong>{account.accountName}</strong>
+                          <strong>{accountName(account)}</strong>
                           {account.description && (
                             <span className="muted">
                               {" "}
@@ -1309,7 +1376,7 @@ export default function AgentsPage({
                             void runMutation(
                               () =>
                                 updateLlmAccount(apiBase, account.id, {
-                                  isActive: !activeFlag(account),
+                                  active: !activeFlag(account),
                                 }),
                               "Account updated.",
                             )
@@ -1318,9 +1385,9 @@ export default function AgentsPage({
                           {activeFlag(account) ? "Disable" : "Enable"}
                         </button>
                       </div>
-                      {account.rateLimitConfig != null && (
+                      {accountRateLimit(account) != null && (
                         <p className="muted mono">
-                          limits: {prettyJson(account.rateLimitConfig)}
+                          limits: {prettyJson(accountRateLimit(account))}
                         </p>
                       )}
                       <AccountEditForm
@@ -1384,7 +1451,7 @@ export default function AgentsPage({
               <tbody>
                 {models.map((model) => (
                   <tr key={model.id}>
-                    <td>{model.modelName}</td>
+                    <td>{model.name ?? model.modelName}</td>
                     <td>{model.version}</td>
                     <td>
                       {model.contextSize != null
@@ -1392,8 +1459,8 @@ export default function AgentsPage({
                         : "—"}
                     </td>
                     <td>
-                      {model.defaultParameters != null ? (
-                        <code>{JSON.stringify(model.defaultParameters)}</code>
+                      {modelDefaults(model) != null ? (
+                        <code>{compactJson(modelDefaults(model))}</code>
                       ) : (
                         "—"
                       )}
@@ -1453,7 +1520,7 @@ export default function AgentsPage({
                         void runMutation(
                           () =>
                             updateLlmInstance(apiBase, instance.id, {
-                              isActive: !activeFlag(instance),
+                              active: !activeFlag(instance),
                             }),
                           "Instance updated.",
                         )
@@ -1462,9 +1529,9 @@ export default function AgentsPage({
                       {activeFlag(instance) ? "Disable" : "Enable"}
                     </button>
                   </div>
-                  {instance.parameterOverrides != null && (
+                  {instanceOverrides(instance) != null && (
                     <p className="muted mono">
-                      overrides: {prettyJson(instance.parameterOverrides)}
+                      overrides: {prettyJson(instanceOverrides(instance))}
                     </p>
                   )}
                   <InstanceEditForm
@@ -1517,16 +1584,6 @@ export default function AgentsPage({
             </button>
           ))}
         </nav>
-        <label className="admin-base">
-          API base
-          <input
-            value={apiBase}
-            onChange={(e) => onApiBaseChange(e.target.value)}
-            onBlur={(e) => onApiBaseCommit(e.target.value)}
-            placeholder="http://localhost:8081"
-            spellCheck={false}
-          />
-        </label>
         <p className={`side-note admin-health health-${health.state}`}>
           <span
             className={`dot dot-${health.state}`}

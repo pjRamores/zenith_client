@@ -569,25 +569,6 @@
   padding: 1px 7px;
 }
 
-.admin-base {
-  display: grid;
-  gap: 4px;
-  font-size: 12px;
-  color: #555;
-  width: 100%;
-}
-
-.admin-base input {
-  border: 1px solid #d4d4d0;
-  border-radius: 6px;
-  padding: 7px 9px;
-  font-size: 13px;
-  width: 100%;
-  box-sizing: border-box;
-  background: #fff;
-  color: inherit;
-}
-
 .admin-health {
   display: flex;
   align-items: center;
@@ -775,7 +756,8 @@
 
 .mapping-row {
   display: grid;
-  grid-template-columns: 24px minmax(0, 2fr) minmax(0, 1fr) auto auto;
+  grid-template-columns:
+    24px minmax(0, 1.6fr) minmax(0, 0.8fr) minmax(0, 1.2fr) auto auto;
   gap: 6px;
   align-items: center;
 }
@@ -1148,7 +1130,6 @@
   .nav-tab,
   .nav-status,
   .admin-nav button,
-  .admin-base,
   .admin-form label,
   .muted,
   .agent-class,
@@ -1171,7 +1152,6 @@
   .admin-form input,
   .admin-form select,
   .admin-form textarea,
-  .admin-base input,
   .mapping-row select,
   .mapping-row input[type="text"] {
     background: #1d1d1a;
