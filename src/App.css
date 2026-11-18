@@ -421,16 +421,20 @@
   font-size: 12px;
 }
 
-.typing {
-  color: #666;
-  min-width: 220px;
-}
-
-.typing-head {
+.bubble.progress {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-weight: 600;
+  gap: 10px;
+  padding: 5px 10px;
+  font-size: 13px;
+  color: #555;
+  background: #f2f2ef;
+  border-style: dashed;
+}
+
+.bubble.progress.is-current {
+  color: #0f766e;
+  border-color: #0f766e;
 }
 
 .elapsed {
@@ -438,40 +442,6 @@
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   opacity: 0.8;
-}
-
-.progress-steps,
-.reply-steps ol {
-  list-style: decimal;
-  margin: 8px 0 0;
-  padding-left: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 12px;
-}
-
-.progress-steps li,
-.reply-steps li {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.step-time {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.7;
-}
-
-.reply-steps {
-  margin-top: 8px;
-  font-size: 12px;
-}
-
-.reply-steps > summary {
-  cursor: pointer;
-  color: #0f766e;
-  font-size: 12px;
 }
 
 .pulse-dot {
@@ -1098,7 +1068,7 @@
   .settings label,
   .empty,
   .history-note,
-  .typing,
+  .bubble.progress,
   .side-note,
   .context,
   .rename-form .link {
@@ -1108,6 +1078,15 @@
   .bubble {
     background: #22221f;
     border-color: #33332f;
+  }
+
+  .bubble.progress {
+    background: #1d1d1a;
+  }
+
+  .bubble.progress.is-current {
+    color: #5ec4b8;
+    border-color: #5ec4b8;
   }
 
   .ghost,

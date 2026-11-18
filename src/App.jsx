@@ -40,7 +40,6 @@ function stepLabel(event, data) {
     if (!detail) return "Working";
     return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
   }
-  if (event === "result") return "Final response";
   return "";
 }
 
@@ -61,6 +60,23 @@ function appendStep(steps, label, at) {
   const last = steps[steps.length - 1];
   if (last && last.label.toLowerCase() === label.toLowerCase()) return steps;
   return [...steps, { label, at }];
+}
+
+/** Time spent in one milestone: from its start to the next (or the end). */
+function stageElapsedMs(steps, index, totalMs) {
+  const start = steps[index]?.at ?? 0;
+  const end = steps[index + 1] ? steps[index + 1].at : totalMs;
+  return Math.max(0, end - start);
+}
+
+/** Turns a turn's milestones into standalone progress bubbles. */
+function progressMessages(steps, totalMs) {
+  return steps.map((step, index) => ({
+    role: "assistant",
+    progress: true,
+    content: step.label,
+    durationMs: stageElapsedMs(steps, index, totalMs),
+  }));
 }
 
 /** Label for a persisted progress row, whose body is the raw plan detail. */
@@ -130,9 +146,8 @@ function isProgressRow(row) {
 
 /**
  * Replays the flat message list the chat backend stores (author/body rows)
- * as alternating user/assistant chat bubbles. Progress rows persisted for a
- * turn are folded into the final reply's step trail, and the stored
- * {@code elapsedMs} becomes the bubble duration.
+ * as chat bubbles. Progress rows become their own bubbles, each showing the
+ * time spent in that stage; the final reply keeps the stored total duration.
  */
 function sessionMessagesToChat(rows) {
   const messages = [];
@@ -155,15 +170,13 @@ function sessionMessagesToChat(rows) {
       continue;
     }
 
-    let steps;
-    if (pendingSteps.length > 0 || elapsedMs != null) {
-      steps = appendStep([], "Analyzing", 0);
+    if (pendingSteps.length > 0) {
+      let steps = [{ label: "Analyzing", at: 0 }];
       for (const step of pendingSteps) {
         steps = appendStep(steps, step.label, step.at);
       }
-      if (elapsedMs != null) {
-        steps = appendStep(steps, "Final response", elapsedMs);
-      }
+      const totalMs = elapsedMs ?? steps[steps.length - 1]?.at ?? 0;
+      messages.push(...progressMessages(steps, totalMs));
     }
     messages.push({
       role: "assistant",
@@ -173,7 +186,6 @@ function sessionMessagesToChat(rows) {
         : [],
       provider: row.provider || "",
       model: row.model || "",
-      ...(steps && steps.length > 1 ? { steps } : {}),
       ...(elapsedMs != null ? { durationMs: elapsedMs } : {}),
     });
     pendingSteps = [];
@@ -598,16 +610,15 @@ function App() {
       setProgress(null);
 
       const durationMs = Date.now() - startedAt;
-      steps = appendStep(steps, "Final response", durationMs);
       const withReply = [
         ...withUser,
+        ...progressMessages(steps, durationMs),
         {
           role: "assistant",
           content: data.reply || "(empty reply)",
           actions: data.actions || [],
           provider: data.provider || "",
           model: data.model || "",
-          steps,
           durationMs,
         },
       ];
@@ -1003,76 +1014,79 @@ function App() {
                 </p>
               )}
               {messages.map((m, i) => (
-                <article key={i} className={`msg msg-${m.role}`}>
-                  <div className="bubble">
-                    <p className="body">{m.content}</p>
-                    {m.role === "assistant" &&
-                      (m.provider || m.model || m.durationMs != null) && (
-                        <p className="meta">
-                          {[
-                            m.durationMs != null
-                              ? elapsedLabel(m.durationMs)
-                              : null,
-                            m.provider,
-                            m.model,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </p>
+                <article
+                  key={i}
+                  className={`msg msg-${m.role}${m.progress ? " msg-progress" : ""}`}
+                >
+                  {m.progress ? (
+                    <div className="bubble progress">
+                      <span>{m.content}</span>
+                      {m.durationMs != null && (
+                        <span className="elapsed">
+                          {elapsedLabel(m.durationMs)}
+                        </span>
                       )}
-                    {m.role === "assistant" && m.steps?.length > 1 && (
-                      <details className="reply-steps" open>
-                        <summary>{m.steps.length} steps</summary>
-                        <ol>
-                          {m.steps.map((step, j) => (
+                    </div>
+                  ) : (
+                    <div className="bubble">
+                      <p className="body">{m.content}</p>
+                      {m.role === "assistant" &&
+                        (m.provider || m.model || m.durationMs != null) && (
+                          <p className="meta">
+                            {[
+                              m.durationMs != null
+                                ? elapsedLabel(m.durationMs)
+                                : null,
+                              m.provider,
+                              m.model,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
+                        )}
+                      {m.actions && m.actions.length > 0 && (
+                        <ul className="actions">
+                          {m.actions.map((a, j) => (
                             <li key={j}>
-                              <span>{step.label}</span>
-                              <span className="step-time">
-                                {elapsedLabel(step.at)}
-                              </span>
+                              <strong>{a.agent}</strong> — {a.status}
+                              {a.detail ? `: ${a.detail}` : ""}
                             </li>
                           ))}
-                        </ol>
-                      </details>
-                    )}
-                    {m.actions && m.actions.length > 0 && (
-                      <ul className="actions">
-                        {m.actions.map((a, j) => (
-                          <li key={j}>
-                            <strong>{a.agent}</strong> — {a.status}
-                            {a.detail ? `: ${a.detail}` : ""}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
+                        </ul>
+                      )}
+                    </div>
+                  )}
                 </article>
               ))}
-              {sending && progress && (
-                <article className="msg msg-assistant">
-                  <div className="bubble typing">
-                    <div className="typing-head">
-                      <span className="pulse-dot" aria-hidden="true" />
-                      <span>
-                        {progress.steps[progress.steps.length - 1]?.label}
-                      </span>
-                      <span className="elapsed" aria-live="off">
-                        {elapsedLabel(now - progress.startedAt)}
-                      </span>
-                    </div>
-                    <ol className="progress-steps">
-                      {progress.steps.map((step, j) => (
-                        <li key={j}>
-                          <span>{step.label}</span>
-                          <span className="step-time">
-                            {elapsedLabel(step.at)}
-                          </span>
-                        </li>
-                      ))}
-                    </ol>
-                  </div>
-                </article>
-              )}
+              {sending &&
+                progress &&
+                progress.steps.map((step, j) => {
+                  const isCurrent = j === progress.steps.length - 1;
+                  return (
+                    <article
+                      key={`progress-${j}`}
+                      className="msg msg-assistant msg-progress"
+                    >
+                      <div
+                        className={`bubble progress${isCurrent ? " is-current" : ""}`}
+                      >
+                        {isCurrent && (
+                          <span className="pulse-dot" aria-hidden="true" />
+                        )}
+                        <span>{step.label}</span>
+                        <span className="elapsed" aria-live="off">
+                          {elapsedLabel(
+                            stageElapsedMs(
+                              progress.steps,
+                              j,
+                              now - progress.startedAt,
+                            ),
+                          )}
+                        </span>
+                      </div>
+                    </article>
+                  );
+                })}
             </main>
     
             {error && (
