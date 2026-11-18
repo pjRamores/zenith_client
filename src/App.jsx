@@ -63,6 +63,19 @@ function appendStep(steps, label, at) {
   return [...steps, { label, at }];
 }
 
+/** Label for a persisted progress row, whose body is the raw plan detail. */
+function progressBodyLabel(body) {
+  const detail = (body || "").trim();
+  if (!detail) return "Working";
+  if (detail.startsWith("DELEGATE")) {
+    const agent = detail.slice("DELEGATE".length).trim();
+    return agent ? `Delegating to ${agent}` : "Delegating";
+  }
+  if (detail.startsWith("REPLY_")) return "Answering directly";
+  if (detail === "CONVERSE") return "Generating reply";
+  return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
+}
+
 /** True when the backend does not expose the streaming endpoint. */
 function isStreamUnavailable(error) {
   return (
@@ -101,26 +114,69 @@ function turnsToMessages(turns) {
   return messages;
 }
 
+/** True when a history row is a persisted progress milestone, not a reply. */
+function isProgressRow(row) {
+  if (row.provider || row.model) return false;
+  const body = (row.body || "").trim();
+  return (
+    /^DELEGATE(\s|$)/.test(body) ||
+    /^REPLY_[A-Z_]+$/.test(body) ||
+    /^delegating to \S+/i.test(body) ||
+    body === "CONVERSE" ||
+    body === "generating reply" ||
+    body === "answering directly"
+  );
+}
+
 /**
  * Replays the flat message list the chat backend stores (author/body rows)
- * as alternating user/assistant chat bubbles.
+ * as alternating user/assistant chat bubbles. Progress rows persisted for a
+ * turn are folded into the final reply's step trail, and the stored
+ * {@code elapsedMs} becomes the bubble duration.
  */
 function sessionMessagesToChat(rows) {
   const messages = [];
+  let pendingSteps = [];
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
-    const isUser = (row.author || "").toLowerCase() === "user";
     const body = typeof row.body === "string" ? row.body : "";
+    const elapsedMs = Number.isFinite(row.elapsedMs) ? row.elapsedMs : null;
+    if ((row.author || "").toLowerCase() === "user") {
+      messages.push({ role: "user", content: body || "(empty message)" });
+      continue;
+    }
+
+    if (isProgressRow(row)) {
+      pendingSteps = appendStep(
+        pendingSteps,
+        progressBodyLabel(body),
+        elapsedMs ?? 0,
+      );
+      continue;
+    }
+
+    let steps;
+    if (pendingSteps.length > 0 || elapsedMs != null) {
+      steps = appendStep([], "Analyzing", 0);
+      for (const step of pendingSteps) {
+        steps = appendStep(steps, step.label, step.at);
+      }
+      if (elapsedMs != null) {
+        steps = appendStep(steps, "Final response", elapsedMs);
+      }
+    }
     messages.push({
-      role: isUser ? "user" : "assistant",
-      content: body || (isUser ? "(empty message)" : "(empty reply)"),
-      actions:
-        !isUser && Array.isArray(row.actions)
-          ? row.actions.filter((action) => action && typeof action === "object")
-          : [],
-      provider: isUser ? "" : row.provider || "",
-      model: isUser ? "" : row.model || "",
+      role: "assistant",
+      content: body || "(empty reply)",
+      actions: Array.isArray(row.actions)
+        ? row.actions.filter((action) => action && typeof action === "object")
+        : [],
+      provider: row.provider || "",
+      model: row.model || "",
+      ...(steps && steps.length > 1 ? { steps } : {}),
+      ...(elapsedMs != null ? { durationMs: elapsedMs } : {}),
     });
+    pendingSteps = [];
   }
   return messages;
 }
@@ -184,6 +240,7 @@ function App() {
   const abortRef = useRef(null);
   const historyRequestRef = useRef(0);
   const selectionRef = useRef(0);
+  const loadedBaseRef = useRef(null);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -345,10 +402,13 @@ function App() {
     setMessages([]);
     messagesRef.current = [];
     transcripts.current = {};
+    loadedBaseRef.current = null;
   }, [apiBase]);
 
   // Remember the open conversation so a reload returns to the same one.
   useEffect(() => {
+    // Ignore the transient render while a new API base is still loading.
+    if (loadedBaseRef.current !== baseKey(apiBase)) return;
     if (activeProjectId && activeSessionId) {
       saveSelection(apiBase, activeProjectId, activeSessionId);
     }
@@ -365,6 +425,7 @@ function App() {
         const items = await listProjects(base);
         if (!stillWanted()) return;
         setProjects(items);
+        loadedBaseRef.current = baseKey(base);
         setLibStatus("ready");
         if (items.length === 0) {
           historyRequestRef.current += 1;
