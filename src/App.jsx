@@ -295,6 +295,24 @@ function App() {
     }
   }
 
+  /** True when this conversation owns the stream that is still running. */
+  function isStreamingSession(sessionId) {
+    return Boolean(sessionId && sending && progress?.sessionId === sessionId);
+  }
+
+  /**
+   * Shows a conversation that is still streaming without asking the server
+   * for history: the stored rows would not include the reply in flight, and
+   * replacing the list would hide the live progress bubbles.
+   */
+  function showStreamingTranscript(sessionId) {
+    historyRequestRef.current += 1;
+    setHistoryLoading(false);
+    const cached = transcripts.current[sessionId] || [];
+    messagesRef.current = cached;
+    setMessages(cached);
+  }
+
   async function loadSessionsInto(projectId, base) {
     const items = await listSessions(base, projectId);
     setSessionsByProject((prev) => ({ ...prev, [projectId]: items }));
@@ -365,7 +383,11 @@ function App() {
       if (first) {
         setActiveSessionId(first.id);
         activeSessionIdRef.current = first.id;
-        await loadHistory(base, first.id);
+        if (isStreamingSession(first.id)) {
+          showStreamingTranscript(first.id);
+        } else {
+          await loadHistory(base, first.id);
+        }
       }
     } catch (err) {
       if (selectionId === selectionRef.current) {
@@ -384,6 +406,10 @@ function App() {
     activeSessionIdRef.current = sessionId;
     setEditing(null);
     setError("");
+    if (isStreamingSession(sessionId)) {
+      showStreamingTranscript(sessionId);
+      return;
+    }
     void loadHistory(apiBaseRef.current, sessionId);
   }
 
@@ -560,8 +586,13 @@ function App() {
     setInput("");
     const startedAt = Date.now();
     let steps = appendStep([], "Analyzing", 0);
+    let streamSessionId = null;
     setNow(startedAt);
-    setProgress({ startedAt, steps });
+    setProgress({
+      startedAt,
+      steps,
+      sessionId: activeSessionIdRef.current ?? null,
+    });
     setSending(true);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -579,9 +610,24 @@ function App() {
       } else {
         payload.conversationId = conversationId;
       }
-      const withUser = [...messagesRef.current, { role: "user", content: text }];
-      messagesRef.current = withUser;
-      setMessages(withUser);
+      // Tag the in-flight stream with its session so live progress bubbles
+      // only show on that conversation, wherever the user navigates.
+      streamSessionId = target?.sessionId ?? null;
+      setProgress({ startedAt, steps, sessionId: streamSessionId });
+
+      // If the user moved elsewhere while the target was being created, keep
+      // the user bubble with its own session instead of the visible one.
+      const ownedByVisible =
+        !streamSessionId || activeSessionIdRef.current === streamSessionId;
+      const prior = ownedByVisible
+        ? messagesRef.current
+        : transcripts.current[streamSessionId] || [];
+      const withUser = [...prior, { role: "user", content: text }];
+      if (streamSessionId) transcripts.current[streamSessionId] = withUser;
+      if (ownedByVisible) {
+        messagesRef.current = withUser;
+        setMessages(withUser);
+      }
 
       let data;
       try {
@@ -594,7 +640,7 @@ function App() {
               stepLabel(event, eventData),
               Date.now() - startedAt,
             );
-            setProgress({ startedAt, steps });
+            setProgress({ startedAt, steps, sessionId: streamSessionId });
           },
         });
         if (!data) {
@@ -1060,6 +1106,8 @@ function App() {
               ))}
               {sending &&
                 progress &&
+                (progress.sessionId == null ||
+                  progress.sessionId === activeSessionId) &&
                 progress.steps.map((step, j) => {
                   const isCurrent = j === progress.steps.length - 1;
                   return (
