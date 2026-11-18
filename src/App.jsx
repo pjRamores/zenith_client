@@ -5,6 +5,7 @@ import {
   createSession,
   getDefaultApiBase,
   listProjects,
+  listSessionMessages,
   listSessionTurns,
   listSessions,
   postChat,
@@ -100,6 +101,60 @@ function turnsToMessages(turns) {
   return messages;
 }
 
+/**
+ * Replays the flat message list the chat backend stores (author/body rows)
+ * as alternating user/assistant chat bubbles.
+ */
+function sessionMessagesToChat(rows) {
+  const messages = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const isUser = (row.author || "").toLowerCase() === "user";
+    const body = typeof row.body === "string" ? row.body : "";
+    messages.push({
+      role: isUser ? "user" : "assistant",
+      content: body || (isUser ? "(empty message)" : "(empty reply)"),
+      actions:
+        !isUser && Array.isArray(row.actions)
+          ? row.actions.filter((action) => action && typeof action === "object")
+          : [],
+      provider: isUser ? "" : row.provider || "",
+      model: isUser ? "" : row.model || "",
+    });
+  }
+  return messages;
+}
+
+/** Remembers the open conversation so a page reload returns to it. */
+const SELECTION_KEY = "zenith:selection";
+
+function baseKey(base) {
+  return (base || "").trim().replace(/\/$/, "");
+}
+
+function readSavedSelection(base) {
+  try {
+    const raw = window.localStorage.getItem(SELECTION_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (!saved || saved.base !== baseKey(base)) return null;
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+function saveSelection(base, projectId, sessionId) {
+  try {
+    window.localStorage.setItem(
+      SELECTION_KEY,
+      JSON.stringify({ base: baseKey(base), projectId, sessionId }),
+    );
+  } catch {
+    // Private mode or a full quota: selection persistence is best-effort.
+  }
+}
+
 function App() {
   const [view, setView] = useState("chat");
   const [apiBase, setApiBase] = useState(getDefaultApiBase());
@@ -178,9 +233,10 @@ function App() {
   }
 
   /**
-   * Reloads one session's turns from the server, replacing the in-memory
-   * copy. The cached transcript renders immediately while the request runs,
-   * and stays in place against backends that predate the history endpoint.
+   * Reloads one session's history from the server, replacing the in-memory
+   * copy. The message list is the stored chat transcript; older backends that
+   * predate it fall back to the turn endpoint. The cached transcript renders
+   * immediately while the request runs.
    */
   async function loadHistory(base, sessionId) {
     const requestId = ++historyRequestRef.current;
@@ -195,9 +251,16 @@ function App() {
     setMessages(cached);
     setHistoryLoading(true);
     try {
-      const turns = await listSessionTurns(base, sessionId);
+      let history;
+      try {
+        const rows = await listSessionMessages(base, sessionId);
+        history = sessionMessagesToChat(Array.isArray(rows) ? rows : []);
+      } catch (err) {
+        if (!isHistoryUnavailable(err)) throw err;
+        const turns = await listSessionTurns(base, sessionId);
+        history = turnsToMessages(Array.isArray(turns) ? turns : []);
+      }
       if (requestId !== historyRequestRef.current) return;
-      const history = turnsToMessages(Array.isArray(turns) ? turns : []);
       transcripts.current[sessionId] = history;
       messagesRef.current = history;
       setMessages(history);
@@ -284,6 +347,13 @@ function App() {
     transcripts.current = {};
   }, [apiBase]);
 
+  // Remember the open conversation so a reload returns to the same one.
+  useEffect(() => {
+    if (activeProjectId && activeSessionId) {
+      saveSelection(apiBase, activeProjectId, activeSessionId);
+    }
+  }, [apiBase, activeProjectId, activeSessionId]);
+
   useEffect(() => {
     if (health.state !== "ok") return;
     let cancelled = false;
@@ -308,36 +378,44 @@ function App() {
           return;
         }
 
-        // Reconnecting to the same backend: keep the user's selection and
-        // refresh its session list instead of jumping back to the first chat.
-        const priorProject = activeProjectIdRef.current;
-        const priorSession = activeSessionIdRef.current;
-        if (priorProject && priorSession) {
-          try {
-            const sessions = await listSessions(base, priorProject);
-            if (!stillWanted()) return;
-            setSessionsByProject((prev) => ({
-              ...prev,
-              [priorProject]: sessions,
-            }));
-          } catch {
-            // Keep the cached list; the session remains usable.
-          }
-          return;
+        // Keep an in-memory selection, else restore the one saved across
+        // reloads; otherwise open the most recently updated conversation.
+        const saved = readSavedSelection(base);
+        let targetProjectId = activeProjectIdRef.current;
+        let targetSessionId = activeSessionIdRef.current;
+        if (
+          !targetProjectId &&
+          saved &&
+          items.some((item) => item.id === saved.projectId)
+        ) {
+          targetProjectId = saved.projectId;
+          targetSessionId = targetSessionId || saved.sessionId || null;
         }
-
-        const firstProjectId = items[0].id;
-        setActiveProjectId(firstProjectId);
-        activeProjectIdRef.current = firstProjectId;
+        const projectId =
+          targetProjectId && items.some((item) => item.id === targetProjectId)
+            ? targetProjectId
+            : items[0].id;
+        setActiveProjectId(projectId);
+        activeProjectIdRef.current = projectId;
         try {
-          const sessions = await listSessions(base, firstProjectId);
+          const sessions = await listSessions(base, projectId);
           if (!stillWanted()) return;
-          setSessionsByProject((prev) => ({ ...prev, [firstProjectId]: sessions }));
-          const first = sessions[0];
-          if (first) {
-            setActiveSessionId(first.id);
-            activeSessionIdRef.current = first.id;
-            await loadHistory(base, first.id);
+          setSessionsByProject((prev) => ({
+            ...prev,
+            [projectId]: sessions,
+          }));
+          const session =
+            (targetSessionId &&
+              sessions.find((item) => item.id === targetSessionId)) ||
+            sessions[0] ||
+            null;
+          if (session) {
+            setActiveSessionId(session.id);
+            activeSessionIdRef.current = session.id;
+            // Reconnecting with a live transcript keeps it; a reload reloads.
+            if (messagesRef.current.length === 0) {
+              await loadHistory(base, session.id);
+            }
           } else {
             historyRequestRef.current += 1;
             setHistoryLoading(false);
