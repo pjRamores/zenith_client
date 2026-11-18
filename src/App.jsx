@@ -22,30 +22,44 @@ function newConversationId() {
   return `conv-${Date.now()}`;
 }
 
-/** Human-readable text for a streaming progress event. */
-function describeProgress(progress) {
-  if (!progress) return "Thinking…";
-  const detail = (progress.detail || "").trim();
-  if (progress.stage === "accepted") {
-    return detail || "Routing your message…";
-  }
-  if (progress.stage === "planned") {
-    if (!detail) return "Planning…";
+/** Short label for one streaming milestone, kept in the reply timeline. */
+function stepLabel(event, data) {
+  const detail = (data?.detail || data?.message || "").trim();
+  if (event === "status") return "Analyzing";
+  if (event === "planned") {
     if (detail.startsWith("DELEGATE")) {
       const agent = detail.slice("DELEGATE".length).trim();
-      return agent ? `Plan: delegate to ${agent}` : "Plan: delegate";
+      return agent ? `Delegating to ${agent}` : "Delegating";
     }
-    const label = detail
-      .replace(/^REPLY_/, "")
-      .toLowerCase()
-      .replace(/_/g, " ");
-    return `Plan: ${label}`;
+    if (detail.startsWith("REPLY_")) return "Answering directly";
+    if (detail === "CONVERSE") return "Generating reply";
+    return "Planning";
   }
-  if (progress.stage === "running") {
-    if (!detail) return "Working…";
-    return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}…`;
+  if (event === "running") {
+    if (!detail) return "Working";
+    return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
   }
-  return detail || "Working…";
+  if (event === "result") return "Final response";
+  return "";
+}
+
+/** Compact duration, such as "0.8s", "12s", or "1m 5s". */
+function elapsedLabel(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const seconds = ms / 1000;
+  if (seconds < 10) return `${seconds.toFixed(1)}s`;
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return `${minutes}m ${rest}s`;
+}
+
+/** Appends a milestone unless it repeats the previous one. */
+function appendStep(steps, label, at) {
+  if (!label) return steps;
+  const last = steps[steps.length - 1];
+  if (last && last.label.toLowerCase() === label.toLowerCase()) return steps;
+  return [...steps, { label, at }];
 }
 
 /** True when the backend does not expose the streaming endpoint. */
@@ -104,6 +118,7 @@ function App() {
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [editing, setEditing] = useState(null);
   const [progress, setProgress] = useState(null);
+  const [now, setNow] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
   const transcripts = useRef({});
@@ -142,6 +157,13 @@ function App() {
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [messages, sending]);
+
+  // Keep the live elapsed timer ticking while a reply is in flight.
+  useEffect(() => {
+    if (!sending) return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [sending]);
 
   function stashTranscript(sessionId) {
     if (sessionId) {
@@ -385,7 +407,10 @@ function App() {
     if (!text || sending || historyLoading) return;
     setError("");
     setInput("");
-    setProgress({ stage: "accepted", detail: "Sending…" });
+    const startedAt = Date.now();
+    let steps = appendStep([], "Analyzing", 0);
+    setNow(startedAt);
+    setProgress({ startedAt, steps });
     setSending(true);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -412,20 +437,13 @@ function App() {
         data = await streamChat(base, payload, {
           signal: controller.signal,
           onEvent: (event, eventData) => {
-            if (event === "status") {
-              setProgress({
-                stage: "accepted",
-                detail: eventData?.message || "",
-              });
-            } else if (event === "planned" || event === "running") {
-              setProgress({
-                stage: event,
-                detail: eventData?.detail || "",
-              });
-            } else if (event === "result") {
-              // The reply is about to render; drop the progress bubble.
-              setProgress(null);
-            }
+            // Milestones accumulate so the final reply keeps the full trail.
+            steps = appendStep(
+              steps,
+              stepLabel(event, eventData),
+              Date.now() - startedAt,
+            );
+            setProgress({ startedAt, steps });
           },
         });
         if (!data) {
@@ -440,6 +458,8 @@ function App() {
       }
       setProgress(null);
 
+      const durationMs = Date.now() - startedAt;
+      steps = appendStep(steps, "Final response", durationMs);
       const withReply = [
         ...withUser,
         {
@@ -448,6 +468,8 @@ function App() {
           actions: data.actions || [],
           provider: data.provider || "",
           model: data.model || "",
+          steps,
+          durationMs,
         },
       ];
       if (target) {
@@ -845,10 +867,34 @@ function App() {
                 <article key={i} className={`msg msg-${m.role}`}>
                   <div className="bubble">
                     <p className="body">{m.content}</p>
-                    {m.role === "assistant" && (m.provider || m.model) && (
-                      <p className="meta">
-                        {[m.provider, m.model].filter(Boolean).join(" · ")}
-                      </p>
+                    {m.role === "assistant" &&
+                      (m.provider || m.model || m.durationMs != null) && (
+                        <p className="meta">
+                          {[
+                            m.durationMs != null
+                              ? elapsedLabel(m.durationMs)
+                              : null,
+                            m.provider,
+                            m.model,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      )}
+                    {m.role === "assistant" && m.steps?.length > 1 && (
+                      <details className="reply-steps" open>
+                        <summary>{m.steps.length} steps</summary>
+                        <ol>
+                          {m.steps.map((step, j) => (
+                            <li key={j}>
+                              <span>{step.label}</span>
+                              <span className="step-time">
+                                {elapsedLabel(step.at)}
+                              </span>
+                            </li>
+                          ))}
+                        </ol>
+                      </details>
                     )}
                     {m.actions && m.actions.length > 0 && (
                       <ul className="actions">
@@ -866,8 +912,25 @@ function App() {
               {sending && progress && (
                 <article className="msg msg-assistant">
                   <div className="bubble typing">
-                    <span className="pulse-dot" aria-hidden="true" />
-                    <span>{describeProgress(progress)}</span>
+                    <div className="typing-head">
+                      <span className="pulse-dot" aria-hidden="true" />
+                      <span>
+                        {progress.steps[progress.steps.length - 1]?.label}
+                      </span>
+                      <span className="elapsed" aria-live="off">
+                        {elapsedLabel(now - progress.startedAt)}
+                      </span>
+                    </div>
+                    <ol className="progress-steps">
+                      {progress.steps.map((step, j) => (
+                        <li key={j}>
+                          <span>{step.label}</span>
+                          <span className="step-time">
+                            {elapsedLabel(step.at)}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
                   </div>
                 </article>
               )}
