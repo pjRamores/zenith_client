@@ -24,9 +24,9 @@ function newConversationId() {
 }
 
 /**
- * Short label for one SSE stage, kept in the reply timeline. Covers the full
- * server vocabulary: accepted, planned, running, progress, done (result,
- * preview and failed are handled elsewhere).
+ * Short label for one SSE stage, kept in the reply timeline. Covers the
+ * additive vocabulary: accepted, planned, running, progress, done (completed,
+ * result, preview and failed are handled elsewhere).
  */
 function stepLabel(event, data) {
   const detail = (data?.detail || data?.message || "").trim();
@@ -92,6 +92,38 @@ function appendStep(steps, label, at) {
   const last = steps[steps.length - 1];
   if (last && last.label.toLowerCase() === label.toLowerCase()) return steps;
   return [...steps, { label, at }];
+}
+
+/** Marks the middle of a "<Agent> completed the task: …" progress line. */
+const COMPLETED_MARKER = "completed the task:";
+
+/** Agent named by a completed detail, or "" when the line has no marker. */
+function completedAgent(detail) {
+  const index = detail.indexOf(COMPLETED_MARKER);
+  return index > 0 ? detail.slice(0, index).trim() : "";
+}
+
+/**
+ * Applies a `completed` stage: rewrites the agent's most recent working line
+ * in place so its elapsed time keeps covering the work, or appends the line
+ * when nothing is waiting. The final reply is a separate message and is never
+ * touched here.
+ */
+function applyCompleted(steps, detail, at) {
+  const text = (detail || "").trim();
+  if (!text) return steps;
+  const agent = completedAgent(text);
+  if (agent) {
+    const prefix = `${agent} is working`;
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      const step = steps[i];
+      if (!step || step.final || !step.label.startsWith(prefix)) continue;
+      const next = steps.slice();
+      next[i] = { ...step, label: text };
+      return next;
+    }
+  }
+  return appendStep(steps, text, at);
 }
 
 /** Time spent in one milestone: from its start to the next (or the end). */
@@ -185,14 +217,50 @@ function isProgressRow(row) {
   );
 }
 
+/** Reply phases a reloaded row keeps as progress lines, like the live stream. */
+const PROGRESS_KINDS = new Set(["accepted", "planned", "running", "progress"]);
+
+/** Lower-cased reply phase of a history row, or "" when the server omits it. */
+function rowKind(row) {
+  return typeof row.kind === "string" ? row.kind.trim().toLowerCase() : "";
+}
+
+/** One Zenith history row as a reply bubble, with its stored timing. */
+function replyMessage(row, body, elapsedMs) {
+  return {
+    role: "assistant",
+    content: body || "(empty reply)",
+    actions: Array.isArray(row.actions)
+      ? row.actions.filter((action) => action && typeof action === "object")
+      : [],
+    provider: row.provider || "",
+    model: row.model || "",
+    ...(elapsedMs != null ? { durationMs: elapsedMs } : {}),
+  };
+}
+
 /**
  * Replays the flat message list the chat backend stores (author/body rows)
- * as chat bubbles. Progress rows become their own bubbles, each showing the
- * time spent in that stage; the final reply keeps the stored total duration.
+ * as chat bubbles. Progress phases become their own bubbles, each showing the
+ * time spent in that stage. Completed rows (a working line the backend
+ * rewrote when the agent finished) and any unknown kind render as plain
+ * Zenith replies, so newer phases keep showing their text.
  */
 function sessionMessagesToChat(rows) {
   const messages = [];
   let pendingSteps = [];
+
+  const flushSteps = (totalMs) => {
+    if (pendingSteps.length === 0) return;
+    let steps = [{ label: "Analyzing", at: 0 }];
+    for (const step of pendingSteps) {
+      steps = appendStep(steps, step.label, step.at);
+    }
+    const end = totalMs ?? steps[steps.length - 1]?.at ?? 0;
+    messages.push(...progressMessages(steps, end));
+    pendingSteps = [];
+  };
+
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
     const body = typeof row.body === "string" ? row.body : "";
@@ -202,35 +270,24 @@ function sessionMessagesToChat(rows) {
       continue;
     }
 
-    if (isProgressRow(row)) {
-      pendingSteps = appendStep(
-        pendingSteps,
-        progressBodyLabel(body),
-        elapsedMs ?? 0,
-      );
+    const kind = rowKind(row);
+    const progress = kind
+      ? PROGRESS_KINDS.has(kind)
+      : isProgressRow(row);
+    if (progress) {
+      // The accepted phase is the opening Analyzing bubble, as it is live.
+      const label = kind === "accepted" ? "Analyzing" : progressBodyLabel(body);
+      pendingSteps = appendStep(pendingSteps, label, elapsedMs ?? 0);
       continue;
     }
 
-    if (pendingSteps.length > 0) {
-      let steps = [{ label: "Analyzing", at: 0 }];
-      for (const step of pendingSteps) {
-        steps = appendStep(steps, step.label, step.at);
-      }
-      const totalMs = elapsedMs ?? steps[steps.length - 1]?.at ?? 0;
-      messages.push(...progressMessages(steps, totalMs));
-    }
-    messages.push({
-      role: "assistant",
-      content: body || "(empty reply)",
-      actions: Array.isArray(row.actions)
-        ? row.actions.filter((action) => action && typeof action === "object")
-        : [],
-      provider: row.provider || "",
-      model: row.model || "",
-      ...(elapsedMs != null ? { durationMs: elapsedMs } : {}),
-    });
-    pendingSteps = [];
+    // Final, completed, and unknown kinds are all plain Zenith replies.
+    // Only turn-ending rows know when the pending stage ended.
+    const endsTurn = kind === "" || kind === "final";
+    flushSteps(endsTurn ? elapsedMs : undefined);
+    messages.push(replyMessage(row, body, elapsedMs));
   }
+  flushSteps(undefined);
   return messages;
 }
 
@@ -699,6 +756,23 @@ function App() {
                 previewPaintedAt = nowMs;
                 setPreview({ text: previewText, sessionId: streamSessionId });
               }
+              return;
+            }
+            // A finished agent rewrites its own working line; the reply row
+            // is separate, so this can never remove it.
+            if (event === "completed") {
+              const detail =
+                typeof eventData?.detail === "string"
+                  ? eventData.detail
+                  : typeof eventData?.message === "string"
+                    ? eventData.message
+                    : "";
+              steps = applyCompleted(
+                steps,
+                detail,
+                Date.now() - startedAt,
+              );
+              setProgress({ startedAt, steps, sessionId: streamSessionId });
               return;
             }
             // Milestones accumulate so the final reply keeps the full trail.
