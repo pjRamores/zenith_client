@@ -79,6 +79,15 @@ function progressMessages(steps, totalMs) {
   }));
 }
 
+/** How much streamed model text the preview keeps before dropping the head. */
+const PREVIEW_LIMIT = 1200;
+
+/** Keeps only the tail of streamed text so the preview never grows unbounded. */
+function trimPreview(text) {
+  if (text.length <= PREVIEW_LIMIT) return text;
+  return `…${text.slice(text.length - PREVIEW_LIMIT)}`;
+}
+
 /** Label for a persisted progress row, whose body is the raw plan detail. */
 function progressBodyLabel(body) {
   const detail = (body || "").trim();
@@ -241,9 +250,11 @@ function App() {
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [editing, setEditing] = useState(null);
   const [progress, setProgress] = useState(null);
+  const [preview, setPreview] = useState(null);
   const [now, setNow] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
+  const previewRef = useRef(null);
   const transcripts = useRef({});
   const messagesRef = useRef([]);
   const apiBaseRef = useRef(apiBase);
@@ -288,6 +299,12 @@ function App() {
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
   }, [sending]);
+
+  // Follow the newest streamed text so the preview reads like a ticker.
+  useEffect(() => {
+    const el = previewRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [preview]);
 
   function stashTranscript(sessionId) {
     if (sessionId) {
@@ -587,7 +604,10 @@ function App() {
     const startedAt = Date.now();
     let steps = appendStep([], "Analyzing", 0);
     let streamSessionId = null;
+    let previewText = "";
+    let previewPaintedAt = 0;
     setNow(startedAt);
+    setPreview(null);
     setProgress({
       startedAt,
       steps,
@@ -634,6 +654,21 @@ function App() {
         data = await streamChat(base, payload, {
           signal: controller.signal,
           onEvent: (event, eventData) => {
+            // Model text arrives as deltas; a reset replaces the preview.
+            if (event === "preview" || event === "preview-reset") {
+              const chunk =
+                typeof eventData?.detail === "string" ? eventData.detail : "";
+              previewText = trimPreview(
+                event === "preview-reset" ? chunk : previewText + chunk,
+              );
+              // Tokens can arrive very fast; repaint at most every ~80ms.
+              const nowMs = Date.now();
+              if (event === "preview-reset" || nowMs - previewPaintedAt > 80) {
+                previewPaintedAt = nowMs;
+                setPreview({ text: previewText, sessionId: streamSessionId });
+              }
+              return;
+            }
             // Milestones accumulate so the final reply keeps the full trail.
             steps = appendStep(
               steps,
@@ -654,6 +689,7 @@ function App() {
         data = await postChat(base, payload);
       }
       setProgress(null);
+      setPreview(null);
 
       const durationMs = Date.now() - startedAt;
       const withReply = [
@@ -690,6 +726,7 @@ function App() {
     } finally {
       abortRef.current = null;
       setProgress(null);
+      setPreview(null);
       setSending(false);
     }
   }
@@ -1135,6 +1172,34 @@ function App() {
                     </article>
                   );
                 })}
+              {sending &&
+                preview?.text?.trim() &&
+                (preview.sessionId == null ||
+                  preview.sessionId === activeSessionId) && (
+                  <article className="msg msg-assistant msg-preview">
+                    <div className="bubble preview">
+                      <div className="preview-head">
+                        <span className="pulse-dot" aria-hidden="true" />
+                        <span>Model response</span>
+                        <span className="preview-hint">
+                          {preview.text.startsWith("…")
+                            ? "showing tail"
+                            : "live preview"}
+                        </span>
+                      </div>
+                      <pre
+                        className="preview-text"
+                        ref={previewRef}
+                        tabIndex={0}
+                        data-truncated={
+                          preview.text.startsWith("…") ? "true" : undefined
+                        }
+                      >
+                        {preview.text}
+                      </pre>
+                    </div>
+                  </article>
+                )}
             </main>
     
             {error && (

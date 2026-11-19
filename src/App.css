@@ -437,6 +437,56 @@
   border-color: #0f766e;
 }
 
+.bubble.preview {
+  padding: 8px 10px 10px;
+}
+
+.preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0f766e;
+}
+
+.preview-hint {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: #7a7a74;
+}
+
+.preview-text {
+  margin: 0;
+  max-height: 132px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 8px;
+  border: 1px solid #ecece8;
+  border-radius: 6px;
+  background: #fff;
+  color: #3f3f3a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
+/* The stored text is the tail of the response; fade its cut-off head. */
+.preview-text[data-truncated="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18px);
+  mask-image: linear-gradient(to bottom, transparent, #000 18px);
+}
+
+.preview-text:focus-visible {
+  outline: 2px solid #0f766e;
+  outline-offset: 1px;
+}
+
 .elapsed {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
@@ -1087,6 +1137,28 @@
   .bubble.progress.is-current {
     color: #5ec4b8;
     border-color: #5ec4b8;
+  }
+
+  .bubble.preview {
+    background: #1d1d1a;
+  }
+
+  .preview-head {
+    color: #5ec4b8;
+  }
+
+  .preview-hint {
+    color: #a8a8a3;
+  }
+
+  .preview-text {
+    background: #141412;
+    border-color: #2c2c28;
+    color: #d6d6d2;
+  }
+
+  .preview-text:focus-visible {
+    outline-color: #5ec4b8;
   }
 
   .ghost,
