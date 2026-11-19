@@ -145,8 +145,9 @@ function createSseParser(onEvent, onHeartbeat) {
 /**
  * Runs one chat turn over `POST /api/chat/stream` and resolves with the final
  * `result` payload (the same shape as `POST /api/chat`). `onEvent` receives
- * each event as `(name, data)` so the UI can show `status`, `planned`, and
- * `running` progress; an `error` event becomes a rejected promise.
+ * each event as `(name, data)` so the UI can show `accepted`, `planned`,
+ * `running`, `progress`, `preview`/`preview-reset` and `done`; `error` or
+ * `failed` events become a rejected promise.
  */
 export async function streamChat(base, payload, options = {}) {
   const { onEvent, onHeartbeat, signal } = options;
@@ -187,12 +188,23 @@ export async function streamChat(base, payload, options = {}) {
     (name, data) => {
       if (name === "result") {
         result = data;
-      } else if (name === "error") {
+      } else if (name === "done") {
+        // Servers that close the progress channel with the reply in hand.
+        if (!result && data && typeof data.reply === "string") {
+          result = data;
+        }
+      } else if (name === "error" || name === "failed") {
         const message =
-          data && typeof data === "object" && typeof data.message === "string"
-            ? data.message
-            : "The chat stream failed.";
-        streamError = new Error(message);
+          typeof data === "string"
+            ? data
+            : data && typeof data === "object"
+              ? data.message || data.detail || data.error
+              : null;
+        streamError = new Error(
+          typeof message === "string" && message.trim()
+            ? message
+            : "The chat stream failed.",
+        );
       }
       onEvent?.(name, data);
     },

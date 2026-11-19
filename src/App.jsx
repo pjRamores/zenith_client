@@ -23,24 +23,56 @@ function newConversationId() {
   return `conv-${Date.now()}`;
 }
 
-/** Short label for one streaming milestone, kept in the reply timeline. */
+/**
+ * Short label for one SSE stage, kept in the reply timeline. Covers the full
+ * server vocabulary: accepted, planned, running, progress, done (result,
+ * preview and failed are handled elsewhere).
+ */
 function stepLabel(event, data) {
   const detail = (data?.detail || data?.message || "").trim();
-  if (event === "status") return "Analyzing";
-  if (event === "planned") {
-    if (detail.startsWith("DELEGATE")) {
-      const agent = detail.slice("DELEGATE".length).trim();
-      return agent ? `Delegating to ${agent}` : "Delegating";
+  switch (event) {
+    // The first acknowledgement; the optimistic step already reads Analyzing.
+    case "accepted":
+    case "status":
+      return "Analyzing";
+    case "planned":
+      if (detail.startsWith("DELEGATE")) {
+        const agent = detail.slice("DELEGATE".length).trim();
+        return agent ? `Delegating to ${agent}` : "Delegating";
+      }
+      if (detail.startsWith("REPLY_")) return "Answering directly";
+      if (detail === "CONVERSE") return "Generating reply";
+      return "Planning";
+    case "running":
+      if (!detail) return "Working";
+      return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
+    // Per-agent lines such as "IosQaAgent is working".
+    case "progress": {
+      const line = (data?.detail || "").trim();
+      if (line) return line;
+      const working = agentName(data);
+      return working ? `${working} is working` : "Working";
     }
-    if (detail.startsWith("REPLY_")) return "Answering directly";
-    if (detail === "CONVERSE") return "Generating reply";
-    return "Planning";
+    case "done": {
+      const line = (data?.detail || "").trim();
+      if (line) return line;
+      const finished = agentName(data);
+      return finished ? `${finished} is done` : "Finishing";
+    }
+    default:
+      return "";
   }
-  if (event === "running") {
-    if (!detail) return "Working";
-    return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
-  }
-  return "";
+}
+
+/** Best-effort agent name on an event, for servers that send it separately. */
+function agentName(data) {
+  const name =
+    typeof data?.agent === "string"
+      ? data.agent
+      : typeof data?.agentName === "string"
+        ? data.agentName
+        : "";
+  return name.trim();
 }
 
 /** Compact duration, such as "0.8s", "12s", or "1m 5s". */
