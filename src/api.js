@@ -406,3 +406,62 @@ export async function replaceAgentSkills(base, id, skills) {
     body: JSON.stringify(skills),
   });
 }
+
+// --- Agentic loops (/api/v1/loops) ---------------------------------------
+
+const LOOPS = "/api/v1/loops";
+
+export async function listLoops(base) {
+  return request(base, LOOPS);
+}
+
+/** Creates a loop from snake_case fields: name, system_prompt, and friends. */
+export async function createLoop(base, payload) {
+  return request(base, LOOPS, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateLoop(base, name, payload) {
+  return request(base, `${LOOPS}/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteLoop(base, name) {
+  return request(base, `${LOOPS}/${encodeURIComponent(name)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listLoopSteps(base, name) {
+  return request(base, `${LOOPS}/${encodeURIComponent(name)}/steps`);
+}
+
+export async function addLoopStep(base, name, payload) {
+  return request(base, `${LOOPS}/${encodeURIComponent(name)}/steps`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateLoopStep(base, name, key, payload) {
+  return request(
+    base,
+    `${LOOPS}/${encodeURIComponent(name)}/steps/${encodeURIComponent(key)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function deleteLoopStep(base, name, key) {
+  return request(
+    base,
+    `${LOOPS}/${encodeURIComponent(name)}/steps/${encodeURIComponent(key)}`,
+    { method: "DELETE" },
+  );
+}

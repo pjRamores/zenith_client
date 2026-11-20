@@ -14,6 +14,7 @@ import {
   streamChat,
 } from "./api.js";
 import AgentsPage from "./AgentsPage.jsx";
+import LoopPage from "./LoopPage.jsx";
 import "./App.css";
 
 function newConversationId() {
@@ -1155,6 +1156,14 @@ function App() {
           >
             Agents
           </button>
+          <button
+            type="button"
+            aria-current={view === "loops" ? "page" : undefined}
+            className={`nav-tab ${view === "loops" ? "is-active" : ""}`}
+            onClick={() => setView("loops")}
+          >
+            Loops
+          </button>
         </div>
         <span className="nav-status">
           <span
@@ -1171,6 +1180,8 @@ function App() {
 
       {view === "agents" ? (
         <AgentsPage apiBase={apiBase} health={health} />
+      ) : view === "loops" ? (
+        <LoopPage apiBase={apiBase} health={health} />
       ) : (
         <div className="app-shell">
           <aside className="sidebar" aria-label="Projects and sessions">

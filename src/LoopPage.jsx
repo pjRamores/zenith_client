@@ -1,0 +1,1492 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  addLoopStep,
+  createLoop,
+  deleteLoop,
+  deleteLoopStep,
+  listLoopSteps,
+  listLoops,
+  listManagedAgents,
+  updateLoop,
+  updateLoopStep,
+} from "./api.js";
+
+/** Drag payloads: one carries a step to connect, the other a new agent. */
+const STEP_MIME = "application/x-zenith-loop-step";
+const AGENT_MIME = "application/x-zenith-loop-agent";
+const ORCHESTRATOR = "__orchestrator__";
+const LOOP_SELECTION_KEY = "zenith:loop-selection";
+
+const ROLE_LABELS = {
+  orchestrator: "Orchestrator",
+  agent: "Agent",
+  sub_agent: "Sub agent",
+};
+
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+function errorText(error) {
+  return error?.message || "Request failed.";
+}
+
+/** True when the backend simply does not expose the loop endpoints. */
+function isMissingApi(error) {
+  return error?.status === 404 || error?.status === 405 || error?.status === 501;
+}
+
+function baseKey(base) {
+  return (base || "").trim().replace(/\/$/, "");
+}
+
+function readSavedLoop(base) {
+  try {
+    const saved = JSON.parse(
+      window.localStorage.getItem(LOOP_SELECTION_KEY) || "null",
+    );
+    return saved && saved.base === baseKey(base) && typeof saved.name === "string"
+      ? saved.name
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function saveSavedLoop(base, name) {
+  try {
+    window.localStorage.setItem(
+      LOOP_SELECTION_KEY,
+      JSON.stringify({ base: baseKey(base), name }),
+    );
+  } catch {
+    // Private mode or a full quota: remembering the loop is best-effort.
+  }
+}
+
+function compareSteps(a, b) {
+  const order = (Number(a?.stepOrder) || 0) - (Number(b?.stepOrder) || 0);
+  if (order !== 0) return order;
+  return String(a?.stepKey || "").localeCompare(String(b?.stepKey || ""));
+}
+
+function orderedSteps(steps) {
+  return asArray(steps).slice().sort(compareSteps);
+}
+
+function roleValue(role) {
+  const value = String(role || "agent").toLowerCase();
+  return ROLE_LABELS[value] ? value : "agent";
+}
+
+function roleLabel(role) {
+  return ROLE_LABELS[roleValue(role)];
+}
+
+function stepTitle(step) {
+  return step?.name || step?.stepKey || step?.agentName || "Step";
+}
+
+/** Turns an agent bean name into a readable step name, such as "Ios Swift Ui". */
+function stepTitleFor(agentName) {
+  const base = String(agentName || "Step")
+    .replace(/Agent$/, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .trim();
+  return base || String(agentName || "Step");
+}
+
+/** A unique step key for an agent, such as "ios-swift-ui" or "ios-swift-ui-2". */
+function uniqueStepKey(agentName, steps) {
+  const base =
+    String(agentName || "")
+      .replace(/Agent$/, "")
+      .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "step";
+  const used = new Set(asArray(steps).map((step) => step.stepKey));
+  if (!used.has(base)) return base;
+  let suffix = 2;
+  while (used.has(`${base}-${suffix}`)) suffix += 1;
+  return `${base}-${suffix}`;
+}
+
+/** True when a drag carries the given payload type. */
+function hasType(event, type) {
+  return Array.from(event.dataTransfer?.types || []).includes(type);
+}
+
+/** Cubic path from the bottom of one node to the top of another. */
+function edgePath(from, to) {
+  if (!from || !to) return null;
+  if (from === to) {
+    const sx = from.x + from.w - 26;
+    const sy = from.y + 20;
+    const tx = from.x + from.w;
+    const ty = from.y + from.h / 2;
+    return `M ${sx} ${sy} C ${from.x + from.w + 80} ${sy - 40}, ${
+      from.x + from.w + 80
+    } ${ty + 40}, ${tx} ${ty}`;
+  }
+  // Steps in the same grid row flow sideways, so route them horizontally
+  // (right edge to left edge) instead of bending a vertical curve around.
+  if (Math.abs(to.y - from.y) < 40) {
+    const fromMid = from.y + from.h / 2;
+    const toMid = to.y + to.h / 2;
+    if (to.x > from.x) {
+      const sx = from.x + from.w;
+      const tx = to.x;
+      const bend = Math.max(20, (tx - sx) / 2);
+      return `M ${sx} ${fromMid} C ${sx + bend} ${fromMid}, ${
+        tx - bend
+      } ${toMid}, ${tx} ${toMid}`;
+    }
+    const sx = from.x;
+    const tx = to.x + to.w;
+    const bend = Math.max(20, (sx - tx) / 2);
+    return `M ${sx} ${fromMid} C ${sx - bend} ${fromMid}, ${
+      tx + bend
+    } ${toMid}, ${tx} ${toMid}`;
+  }
+  const sx = from.x + from.w / 2;
+  const sy = from.y + from.h;
+  const tx = to.x + to.w / 2;
+  const ty = to.y;
+  if (ty <= sy) {
+    // Back-edge: lift the curve above both cards so it stays readable.
+    const lift = Math.max(60, (sy - ty) / 2 + 40);
+    const midY = Math.min(sy, ty) - lift;
+    return `M ${sx} ${sy} C ${sx} ${midY}, ${tx} ${midY}, ${tx} ${ty}`;
+  }
+  const bend = Math.max(24, (ty - sy) / 2);
+  return `M ${sx} ${sy} C ${sx} ${sy + bend}, ${tx} ${ty - bend}, ${tx} ${ty}`;
+}
+
+function NewLoopForm({ busy, onCreate }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [systemPrompt, setSystemPrompt] = useState("");
+  const [orchestratorAgent, setOrchestratorAgent] = useState(
+    "TaskDelegatorAgent",
+  );
+  const [queue, setQueue] = useState("");
+  const [deadLetter, setDeadLetter] = useState("");
+  const [maxAttempts, setMaxAttempts] = useState("3");
+  const [formError, setFormError] = useState("");
+
+  async function submit(event) {
+    event.preventDefault();
+    setFormError("");
+    if (!name.trim()) {
+      setFormError("A loop name is required.");
+      return;
+    }
+    if (!systemPrompt.trim()) {
+      setFormError("A system prompt is required.");
+      return;
+    }
+    const created = await onCreate({
+      name: name.trim(),
+      description: description.trim() || null,
+      system_prompt: systemPrompt.trim(),
+      orchestrator_agent: orchestratorAgent.trim() || null,
+      queue: queue.trim() || null,
+      dead_letter_queue: deadLetter.trim() || null,
+      max_attempts: Math.max(1, Number(maxAttempts) || 1),
+    });
+    if (created) {
+      setName("");
+      setDescription("");
+      setSystemPrompt("");
+      setQueue("");
+      setDeadLetter("");
+      setMaxAttempts("3");
+      setOpen(false);
+    }
+  }
+
+  return (
+    <section className="loop-new">
+      <button
+        type="button"
+        className="mini"
+        onClick={() => setOpen((value) => !value)}
+        disabled={busy}
+      >
+        {open ? "Cancel" : "New loop"}
+      </button>
+      {open && (
+        <form className="admin-form" onSubmit={submit}>
+          <label>
+            Name
+            <input
+              type="text"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="ios-app"
+              spellCheck={false}
+            />
+          </label>
+          <label>
+            System prompt
+            <textarea
+              className="prompt"
+              value={systemPrompt}
+              onChange={(event) => setSystemPrompt(event.target.value)}
+              placeholder="How the orchestrator should run this loop…"
+            />
+          </label>
+          <label>
+            Orchestrator agent
+            <input
+              type="text"
+              value={orchestratorAgent}
+              onChange={(event) => setOrchestratorAgent(event.target.value)}
+              spellCheck={false}
+            />
+          </label>
+          <div className="form-row">
+            <label>
+              Queue
+              <input
+                type="text"
+                value={queue}
+                onChange={(event) => setQueue(event.target.value)}
+                placeholder="zenith.ios.loop"
+                spellCheck={false}
+              />
+            </label>
+            <label>
+              Dead-letter queue
+              <input
+                type="text"
+                value={deadLetter}
+                onChange={(event) => setDeadLetter(event.target.value)}
+                placeholder="zenith.ios.loop.dead"
+                spellCheck={false}
+              />
+            </label>
+          </div>
+          <div className="form-row">
+            <label>
+              Max attempts
+              <input
+                type="number"
+                min="1"
+                value={maxAttempts}
+                onChange={(event) => setMaxAttempts(event.target.value)}
+              />
+            </label>
+            <label>
+              Description
+              <input
+                type="text"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="What this loop builds"
+              />
+            </label>
+          </div>
+          <p className="form-error" role="alert">
+            {formError}
+          </p>
+          <div className="form-actions">
+            <button type="submit" className="primary" disabled={busy}>
+              Create loop
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
+function AgentPalette({ agents, busy, onAdd }) {
+  return (
+    <section className="loop-palette">
+      <div className="section-head">
+        <h4>Agents</h4>
+        <span className="muted">{agents.length}</span>
+      </div>
+      <p className="muted">
+        Drag an agent onto the canvas to add a step, or press Add.
+      </p>
+      {agents.length === 0 ? (
+        <p className="muted">
+          No agents discovered. The LLM admin API may be unavailable.
+        </p>
+      ) : (
+        <ul className="loop-agent-list">
+          {agents.map((agent) => (
+            <li key={agent.id ?? agent.beanName}>
+              <div
+                className="loop-agent-chip"
+                data-agent={agent.beanName}
+                draggable={!busy}
+                onDragStart={(event) => {
+                  event.dataTransfer.setData(AGENT_MIME, agent.beanName);
+                  event.dataTransfer.effectAllowed = "copy";
+                }}
+                title={`Drag ${agent.beanName} onto the canvas`}
+              >
+                <span className="loop-agent-grip" aria-hidden="true">
+                  ⠿
+                </span>
+                <span className="loop-agent-name">{agent.beanName}</span>
+                <button
+                  type="button"
+                  className="mini"
+                  disabled={busy}
+                  onClick={() => onAdd(agent.beanName)}
+                >
+                  Add
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function LoopGraph({
+  loop,
+  steps,
+  busy,
+  selectedStepKey,
+  onSelectStep,
+  onSelectLoop,
+  onConnect,
+  onClearConnection,
+  onAddAgent,
+}) {
+  const canvasRef = useRef(null);
+  const orchestratorRef = useRef(null);
+  const nodeRefs = useRef(new Map());
+  const [boxes, setBoxes] = useState({ orchestrator: null, steps: {} });
+  const [dragging, setDragging] = useState(null);
+  const [dropTarget, setDropTarget] = useState(null);
+
+  const measure = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const base = canvas.getBoundingClientRect();
+    const stepBoxes = {};
+    for (const [key, element] of nodeRefs.current) {
+      if (!element) continue;
+      const rect = element.getBoundingClientRect();
+      stepBoxes[key] = {
+        x: rect.left - base.left,
+        y: rect.top - base.top,
+        w: rect.width,
+        h: rect.height,
+      };
+    }
+    const orchestratorElement = orchestratorRef.current;
+    let orchestrator = null;
+    if (orchestratorElement) {
+      const rect = orchestratorElement.getBoundingClientRect();
+      orchestrator = {
+        x: rect.left - base.left,
+        y: rect.top - base.top,
+        w: rect.width,
+        h: rect.height,
+      };
+    }
+    setBoxes({ orchestrator, steps: stepBoxes });
+  }, []);
+
+  useEffect(() => {
+    let frame = 0;
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    };
+    schedule();
+    const observer = new ResizeObserver(schedule);
+    if (canvasRef.current) observer.observe(canvasRef.current);
+    window.addEventListener("resize", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+    };
+  }, [measure, steps, loop?.orchestratorAgent]);
+
+  const activeSteps = steps.filter((step) => step.active !== false);
+  const edges = [];
+  if (activeSteps.length > 0) {
+    edges.push({
+      id: "start",
+      from: ORCHESTRATOR,
+      to: activeSteps[0].stepKey,
+      kind: "order",
+    });
+  }
+  for (let index = 0; index < activeSteps.length; index += 1) {
+    const step = activeSteps[index];
+    const defaultNext =
+      index < activeSteps.length - 1 ? activeSteps[index + 1] : null;
+    if (step.nextStepKey) {
+      edges.push({
+        id: `${step.stepKey}->${step.nextStepKey}`,
+        from: step.stepKey,
+        to: step.nextStepKey,
+        kind: "next",
+      });
+    } else if (!step.finalStep && defaultNext) {
+      edges.push({
+        id: `${step.stepKey}->${defaultNext.stepKey}`,
+        from: step.stepKey,
+        to: defaultNext.stepKey,
+        kind: "order",
+      });
+    }
+  }
+
+  function startStepDrag(event, step) {
+    if (busy || step.active === false) {
+      event.preventDefault();
+      return;
+    }
+    event.dataTransfer.setData(STEP_MIME, step.stepKey);
+    event.dataTransfer.setData("text/plain", step.stepKey);
+    event.dataTransfer.effectAllowed = "move";
+    setDragging({ key: step.stepKey });
+  }
+
+  function overStep(event, step) {
+    if (!hasType(event, STEP_MIME) || step.active === false) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect =
+      dragging?.key === step.stepKey ? "none" : "link";
+    if (dragging?.key !== step.stepKey) setDropTarget(step.stepKey);
+  }
+
+  function leaveStep(event, step) {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    setDropTarget((previous) => (previous === step.stepKey ? null : previous));
+  }
+
+  function dropOnStep(event, step) {
+    if (!hasType(event, STEP_MIME)) return;
+    const source = event.dataTransfer.getData(STEP_MIME);
+    event.preventDefault();
+    event.stopPropagation();
+    setDropTarget(null);
+    if (!source || source === step.stepKey || step.active === false) return;
+    onConnect(source, step.stepKey);
+  }
+
+  function overOrchestrator(event) {
+    if (!hasType(event, STEP_MIME)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "link";
+    setDropTarget(ORCHESTRATOR);
+  }
+
+  function leaveOrchestrator(event) {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    setDropTarget((previous) =>
+      previous === ORCHESTRATOR ? null : previous,
+    );
+  }
+
+  function dropOnOrchestrator(event) {
+    if (!hasType(event, STEP_MIME)) return;
+    const source = event.dataTransfer.getData(STEP_MIME);
+    event.preventDefault();
+    event.stopPropagation();
+    setDropTarget(null);
+    if (source) onClearConnection(source);
+  }
+
+  function overCanvas(event) {
+    if (!hasType(event, AGENT_MIME)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  }
+
+  function dropOnCanvas(event) {
+    if (!hasType(event, AGENT_MIME)) return;
+    const agent = event.dataTransfer.getData(AGENT_MIME);
+    event.preventDefault();
+    if (agent) onAddAgent(agent);
+  }
+
+  return (
+    <div
+      className="loop-canvas"
+      ref={canvasRef}
+      onDragOver={overCanvas}
+      onDrop={dropOnCanvas}
+      aria-label="Agent flow canvas"
+    >
+      <svg className="loop-edges" aria-hidden="true">
+        <defs>
+          <marker
+            id="loop-arrow-next"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 0 L 10 5 L 0 10 z" className="loop-arrow-head next" />
+          </marker>
+          <marker
+            id="loop-arrow-order"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 0 L 10 5 L 0 10 z" className="loop-arrow-head order" />
+          </marker>
+        </defs>
+        {edges.map((edge) => {
+          const from =
+            edge.from === ORCHESTRATOR
+              ? boxes.orchestrator
+              : boxes.steps[edge.from];
+          const to = boxes.steps[edge.to];
+          const path = edgePath(from, to);
+          if (!path) return null;
+          return (
+            <path
+              key={edge.id}
+              className={`loop-edge ${edge.kind}`}
+              d={path}
+              markerEnd={`url(#loop-arrow-${edge.kind})`}
+            />
+          );
+        })}
+      </svg>
+
+      <div className="loop-grid">
+        <article
+          ref={orchestratorRef}
+          className={`loop-orchestrator ${
+            dropTarget === ORCHESTRATOR ? "is-drop-target" : ""
+          } ${selectedStepKey ? "" : "is-selected"}`}
+          onClick={onSelectLoop}
+          onDragOver={overOrchestrator}
+          onDragLeave={leaveOrchestrator}
+          onDrop={dropOnOrchestrator}
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              onSelectLoop();
+            }
+          }}
+          title="Click to edit the loop configuration"
+        >
+          <span className="loop-role role-orchestrator">Orchestrator</span>
+          <strong>{loop.orchestratorAgent || "No orchestrator agent"}</strong>
+          <span className="loop-orchestrator-note">
+            Advances through {activeSteps.length} active step
+            {activeSteps.length === 1 ? "" : "s"} in order. Drop a step card
+            here to return control to the orchestrator.
+          </span>
+          {dropTarget === ORCHESTRATOR && (
+            <span className="loop-drop-hint">
+              Drop to return control to the orchestrator
+            </span>
+          )}
+        </article>
+
+        {steps.map((step) => {
+          const key = step.stepKey;
+          const inactive = step.active === false;
+          return (
+            <article
+              key={key}
+              data-step-key={key}
+              ref={(element) => {
+                if (element) nodeRefs.current.set(key, element);
+                else nodeRefs.current.delete(key);
+              }}
+              className={[
+                "loop-node",
+                `role-${roleValue(step.role)}`,
+                selectedStepKey === key ? "is-selected" : "",
+                inactive ? "is-inactive" : "",
+                dropTarget === key ? "is-drop-target" : "",
+                dragging?.key === key ? "is-dragging" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              draggable={!busy && !inactive}
+              onDragStart={(event) => startStepDrag(event, step)}
+              onDragEnd={() => {
+                setDragging(null);
+                setDropTarget(null);
+              }}
+              onDragOver={(event) => overStep(event, step)}
+              onDragLeave={(event) => leaveStep(event, step)}
+              onDrop={(event) => dropOnStep(event, step)}
+              onClick={() => onSelectStep(key)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onSelectStep(key);
+                }
+              }}
+              tabIndex={0}
+              aria-label={`Step ${stepTitle(
+                step,
+              )}. Drag onto another step to set its handoff.`}
+            >
+              <header className="loop-node-head">
+                <span className={`loop-role role-${roleValue(step.role)}`}>
+                  {roleLabel(step.role)}
+                </span>
+                {step.finalStep && <span className="loop-flag">final</span>}
+                {inactive && <span className="loop-flag muted">inactive</span>}
+              </header>
+              <strong className="loop-node-title">{stepTitle(step)}</strong>
+              <span className="loop-node-agent mono">{step.agentName}</span>
+              <span
+                className={`loop-node-target mono ${
+                  step.targetFile ? "" : "muted"
+                }`}
+              >
+                {step.targetFile || "no target file"}
+              </span>
+              <footer className="loop-node-foot">
+                <span className="mono">
+                  #{step.stepKey} · order {step.stepOrder}
+                </span>
+                {step.nextStepKey ? (
+                  <span className="loop-handoff">→ {step.nextStepKey}</span>
+                ) : (
+                  <span className="loop-handoff muted">↩ orchestrator</span>
+                )}
+              </footer>
+            </article>
+          );
+        })}
+      </div>
+
+      {steps.length === 0 && (
+        <p className="loop-empty">
+          Drag an agent from the sidebar onto this canvas to add the first
+          step.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function LoopSettings({ loop, agents, busy, onSave, onDelete }) {
+  const [description, setDescription] = useState(loop.description || "");
+  const [systemPrompt, setSystemPrompt] = useState(loop.systemPrompt || "");
+  const [orchestratorAgent, setOrchestratorAgent] = useState(
+    loop.orchestratorAgent || "",
+  );
+  const [queue, setQueue] = useState(loop.queue || "");
+  const [deadLetter, setDeadLetter] = useState(loop.deadLetterQueue || "");
+  const [maxAttempts, setMaxAttempts] = useState(String(loop.maxAttempts ?? 3));
+  const [active, setActive] = useState(loop.active !== false);
+  const [formError, setFormError] = useState("");
+
+  async function submit(event) {
+    event.preventDefault();
+    setFormError("");
+    if (!systemPrompt.trim()) {
+      setFormError("The loop system prompt must not be blank.");
+      return;
+    }
+    await onSave({
+      description: description.trim(),
+      system_prompt: systemPrompt.trim(),
+      orchestrator_agent: orchestratorAgent.trim(),
+      queue: queue.trim(),
+      dead_letter_queue: deadLetter.trim(),
+      max_attempts: Math.max(1, Number(maxAttempts) || 1),
+      active,
+    });
+  }
+
+  return (
+    <section className="loop-inspector-card">
+      <div className="card-head">
+        <h3>Loop settings</h3>
+        <span
+          className={`badge ${active ? "badge-on" : "badge-off"}`}
+        >
+          {active ? "active" : "inactive"}
+        </span>
+      </div>
+      <p className="muted mono">{loop.name}</p>
+      <form className="admin-form" onSubmit={submit}>
+        <datalist id="loop-orchestrator-agents">
+          {agents.map((agent) => (
+            <option key={agent.id ?? agent.beanName} value={agent.beanName} />
+          ))}
+        </datalist>
+        <label>
+          Description
+          <textarea
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            placeholder="What this loop builds"
+          />
+        </label>
+        <label>
+          Orchestrator agent
+          <input
+            type="text"
+            list="loop-orchestrator-agents"
+            value={orchestratorAgent}
+            onChange={(event) => setOrchestratorAgent(event.target.value)}
+            spellCheck={false}
+          />
+        </label>
+        <label>
+          System prompt
+          <textarea
+            className="prompt"
+            value={systemPrompt}
+            onChange={(event) => setSystemPrompt(event.target.value)}
+          />
+        </label>
+        <div className="form-row">
+          <label>
+            Queue
+            <input
+              type="text"
+              value={queue}
+              onChange={(event) => setQueue(event.target.value)}
+              spellCheck={false}
+            />
+          </label>
+          <label>
+            Dead-letter queue
+            <input
+              type="text"
+              value={deadLetter}
+              onChange={(event) => setDeadLetter(event.target.value)}
+              spellCheck={false}
+            />
+          </label>
+        </div>
+        <div className="form-row">
+          <label>
+            Max attempts
+            <input
+              type="number"
+              min="1"
+              value={maxAttempts}
+              onChange={(event) => setMaxAttempts(event.target.value)}
+            />
+          </label>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={active}
+              onChange={(event) => setActive(event.target.checked)}
+            />
+            Loop active
+          </label>
+        </div>
+        <p className="form-error" role="alert">
+          {formError}
+        </p>
+        <div className="form-actions">
+          <button type="submit" className="primary" disabled={busy}>
+            Save loop
+          </button>
+          <button
+            type="button"
+            className="mini danger"
+            disabled={busy}
+            onClick={onDelete}
+          >
+            Delete loop
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function StepInspector({ step, steps, agents, busy, onSave, onDelete, onShowLoop }) {
+  const [name, setName] = useState(step.name || "");
+  const [agentName, setAgentName] = useState(step.agentName || "");
+  const [role, setRole] = useState(roleValue(step.role));
+  const [stepOrder, setStepOrder] = useState(String(step.stepOrder ?? 0));
+  const [instruction, setInstruction] = useState(step.instruction || "");
+  const [targetFile, setTargetFile] = useState(step.targetFile || "");
+  const [specFile, setSpecFile] = useState(step.specFile || "");
+  const [nextStepKey, setNextStepKey] = useState(step.nextStepKey || "");
+  const [finalStep, setFinalStep] = useState(Boolean(step.finalStep));
+  const [active, setActive] = useState(step.active !== false);
+  const [formError, setFormError] = useState("");
+
+  const nextOptions = steps.filter((candidate) => candidate.stepKey !== step.stepKey);
+  const knownNext = nextOptions.some(
+    (candidate) => candidate.stepKey === nextStepKey,
+  );
+
+  async function submit(event) {
+    event.preventDefault();
+    setFormError("");
+    if (!agentName.trim()) {
+      setFormError("An agent name is required.");
+      return;
+    }
+    const order = Number(stepOrder);
+    if (!Number.isInteger(order) || order < 0) {
+      setFormError("Step order must be a non-negative integer.");
+      return;
+    }
+    await onSave(step, {
+      name: name.trim(),
+      agent_name: agentName.trim(),
+      role,
+      step_order: order,
+      instruction: instruction.trim(),
+      target_file: targetFile.trim(),
+      spec_file: specFile.trim(),
+      next_step_key: nextStepKey,
+      final_step: finalStep,
+      active,
+    });
+  }
+
+  return (
+    <section className="loop-inspector-card">
+      <div className="card-head">
+        <h3>Step</h3>
+        <button type="button" className="mini" onClick={onShowLoop}>
+          Loop settings
+        </button>
+      </div>
+      <p className="muted mono">#{step.stepKey}</p>
+      <form className="admin-form" onSubmit={submit}>
+        <datalist id="loop-agent-names">
+          {agents.map((agent) => (
+            <option key={agent.id ?? agent.beanName} value={agent.beanName} />
+          ))}
+        </datalist>
+        <label>
+          Name
+          <input
+            type="text"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <label>
+          Agent
+          <input
+            type="text"
+            list="loop-agent-names"
+            value={agentName}
+            onChange={(event) => setAgentName(event.target.value)}
+            spellCheck={false}
+          />
+        </label>
+        <div className="form-row">
+          <label>
+            Role
+            <select
+              value={role}
+              onChange={(event) => setRole(event.target.value)}
+            >
+              <option value="orchestrator">Orchestrator</option>
+              <option value="agent">Agent</option>
+              <option value="sub_agent">Sub agent</option>
+            </select>
+          </label>
+          <label>
+            Step order
+            <input
+              type="number"
+              min="0"
+              value={stepOrder}
+              onChange={(event) => setStepOrder(event.target.value)}
+            />
+          </label>
+        </div>
+        <label>
+          Instruction
+          <textarea
+            value={instruction}
+            onChange={(event) => setInstruction(event.target.value)}
+            placeholder="What this agent should do in this step…"
+          />
+        </label>
+        <div className="form-row">
+          <label>
+            Target file
+            <input
+              type="text"
+              value={targetFile}
+              onChange={(event) => setTargetFile(event.target.value)}
+              spellCheck={false}
+            />
+          </label>
+          <label>
+            Spec file
+            <input
+              type="text"
+              value={specFile}
+              onChange={(event) => setSpecFile(event.target.value)}
+              spellCheck={false}
+            />
+          </label>
+        </div>
+        <label>
+          Next handoff
+          <select
+            value={nextStepKey}
+            onChange={(event) => setNextStepKey(event.target.value)}
+          >
+            <option value="">Orchestrator order (default)</option>
+            {nextOptions.map((candidate) => (
+              <option key={candidate.stepKey} value={candidate.stepKey}>
+                {candidate.stepKey} · {stepTitle(candidate)}
+              </option>
+            ))}
+            {nextStepKey && !knownNext && (
+              <option value={nextStepKey}>{nextStepKey} · missing step</option>
+            )}
+          </select>
+        </label>
+        <div className="form-row">
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={finalStep}
+              onChange={(event) => setFinalStep(event.target.checked)}
+            />
+            Final step
+          </label>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={active}
+              onChange={(event) => setActive(event.target.checked)}
+            />
+            Step active
+          </label>
+        </div>
+        <p className="form-error" role="alert">
+          {formError}
+        </p>
+        <div className="form-actions">
+          <button type="submit" className="primary" disabled={busy}>
+            Save step
+          </button>
+          <button
+            type="button"
+            className="mini danger"
+            disabled={busy}
+            onClick={onDelete}
+          >
+            Delete step
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+export default function LoopPage({ apiBase, health }) {
+  const [loops, setLoops] = useState([]);
+  const [agents, setAgents] = useState([]);
+  const [status, setStatus] = useState("loading");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [selectedName, setSelectedName] = useState("");
+  const [steps, setSteps] = useState([]);
+  const [stepsLoading, setStepsLoading] = useState(false);
+  const [selectedStepKey, setSelectedStepKey] = useState(null);
+  const loadRef = useRef(0);
+  const stepsRef = useRef(0);
+
+  const selectedLoop = loops.find((loop) => loop.name === selectedName) || null;
+  const selectedStep =
+    steps.find((step) => step.stepKey === selectedStepKey) || null;
+
+  const load = useCallback(async () => {
+    const requestId = ++loadRef.current;
+    const [loopResult, agentResult] = await Promise.allSettled([
+      listLoops(apiBase),
+      listManagedAgents(apiBase),
+    ]);
+    if (requestId !== loadRef.current) return;
+
+    if (agentResult.status === "fulfilled") {
+      setAgents(asArray(agentResult.value));
+    } else {
+      setAgents([]);
+    }
+
+    if (loopResult.status === "rejected") {
+      const missing = isMissingApi(loopResult.reason);
+      setStatus(missing ? "unavailable" : "unreachable");
+      setError(missing ? "" : errorText(loopResult.reason));
+      setLoops([]);
+      return;
+    }
+
+    const list = asArray(loopResult.value)
+      .slice()
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    setLoops(list);
+    setStatus("ready");
+    setError("");
+    setSelectedName((previous) => {
+      if (previous && list.some((loop) => loop.name === previous)) {
+        return previous;
+      }
+      const saved = readSavedLoop(apiBase);
+      if (saved && list.some((loop) => loop.name === saved)) return saved;
+      return list[0]?.name || "";
+    });
+  }, [apiBase]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      // Defer the fetch one tick so the effect's synchronous phase performs no
+      // state updates; loading is rendered from the initial status.
+      await Promise.resolve();
+      if (!cancelled) await load();
+    })();
+    return () => {
+      cancelled = true;
+      loadRef.current += 1;
+    };
+  }, [load]);
+
+  useEffect(() => {
+    const requestId = ++stepsRef.current;
+    let cancelled = false;
+    (async () => {
+      await Promise.resolve();
+      if (cancelled || requestId !== stepsRef.current) return;
+      if (!selectedName) {
+        setSteps([]);
+        setSelectedStepKey(null);
+        setStepsLoading(false);
+        return;
+      }
+      setStepsLoading(true);
+      try {
+        const rows = await listLoopSteps(apiBase, selectedName);
+        if (cancelled || requestId !== stepsRef.current) return;
+        const nextSteps = orderedSteps(rows);
+        setSteps(nextSteps);
+        setSelectedStepKey((previous) =>
+          nextSteps.some((step) => step.stepKey === previous) ? previous : null,
+        );
+      } catch (err) {
+        if (cancelled || requestId !== stepsRef.current) return;
+        setSteps([]);
+        if (!isMissingApi(err)) setError(errorText(err));
+      } finally {
+        if (!cancelled && requestId === stepsRef.current) {
+          setStepsLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      stepsRef.current += 1;
+    };
+  }, [apiBase, selectedName]);
+
+  function refresh() {
+    setStatus("loading");
+    setError("");
+    setNotice("");
+    void load();
+  }
+
+  function selectLoop(name) {
+    if (name === selectedName) return;
+    setSelectedStepKey(null);
+    setSelectedName(name);
+    setError("");
+    setNotice("");
+    saveSavedLoop(apiBase, name);
+  }
+
+  async function runMutation(action, message) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const value = await action();
+      setNotice(message);
+      return { ok: true, value };
+    } catch (err) {
+      setError(errorText(err));
+      return { ok: false, value: null };
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createNewLoop(payload) {
+    const result = await runMutation(
+      () => createLoop(apiBase, payload),
+      "Loop created.",
+    );
+    if (!result.ok || !result.value) return false;
+    const created = result.value;
+    setLoops((previous) =>
+      [...previous.filter((loop) => loop.name !== created.name), created].sort(
+        (a, b) => String(a.name).localeCompare(String(b.name)),
+      ),
+    );
+    setSelectedStepKey(null);
+    setSelectedName(created.name);
+    saveSavedLoop(apiBase, created.name);
+    return true;
+  }
+
+  async function saveLoop(payload) {
+    if (!selectedLoop) return false;
+    const result = await runMutation(
+      () => updateLoop(apiBase, selectedLoop.name, payload),
+      "Loop saved.",
+    );
+    if (!result.ok || !result.value) return false;
+    setLoops((previous) =>
+      previous.map((loop) =>
+        loop.name === result.value.name ? result.value : loop,
+      ),
+    );
+    return true;
+  }
+
+  async function removeLoop() {
+    if (!selectedLoop) return;
+    if (
+      !window.confirm(
+        `Delete loop "${selectedLoop.name}" and all of its steps? This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    const result = await runMutation(
+      () => deleteLoop(apiBase, selectedLoop.name),
+      "Loop deleted.",
+    );
+    if (!result.ok) return;
+    const remaining = loops.filter((loop) => loop.name !== selectedLoop.name);
+    setLoops(remaining);
+    setSteps([]);
+    setSelectedStepKey(null);
+    setSelectedName(remaining[0]?.name || "");
+    if (remaining[0]) saveSavedLoop(apiBase, remaining[0].name);
+  }
+
+  async function saveStep(step, payload) {
+    if (!selectedLoop) return false;
+    const result = await runMutation(
+      () => updateLoopStep(apiBase, selectedLoop.name, step.stepKey, payload),
+      "Step saved.",
+    );
+    if (!result.ok || !result.value) return false;
+    const updated = result.value;
+    setSteps((previous) =>
+      previous
+        .map((candidate) =>
+          candidate.stepKey === step.stepKey ? updated : candidate,
+        )
+        .sort(compareSteps),
+    );
+    return true;
+  }
+
+  async function removeStep(step) {
+    if (!selectedLoop) return;
+    if (
+      !window.confirm(
+        `Remove step "${stepTitle(step)}" from "${selectedLoop.name}"?`,
+      )
+    ) {
+      return;
+    }
+    const result = await runMutation(
+      () => deleteLoopStep(apiBase, selectedLoop.name, step.stepKey),
+      "Step removed.",
+    );
+    if (!result.ok) return;
+    setSteps((previous) =>
+      previous.filter((candidate) => candidate.stepKey !== step.stepKey),
+    );
+    setSelectedStepKey(null);
+  }
+
+  async function addStepFromAgent(agentName) {
+    if (!selectedLoop || busy) return;
+    const order =
+      steps.reduce(
+        (highest, step) => Math.max(highest, Number(step.stepOrder) || 0),
+        0,
+      ) + 1;
+    const result = await runMutation(
+      () =>
+        addLoopStep(apiBase, selectedLoop.name, {
+          step_key: uniqueStepKey(agentName, steps),
+          name: stepTitleFor(agentName),
+          agent_name: agentName,
+          role: "agent",
+          step_order: order,
+          next_step_key: null,
+          final_step: false,
+        }),
+      `${agentName} added to the loop.`,
+    );
+    if (!result.ok || !result.value) return;
+    const created = result.value;
+    setSteps((previous) => orderedSteps([...previous, created]));
+    setSelectedStepKey(created.stepKey);
+  }
+
+  async function connectSteps(sourceKey, targetKey) {
+    if (!selectedLoop || busy) return;
+    const source = steps.find((step) => step.stepKey === sourceKey);
+    if (!source || source.nextStepKey === targetKey) return;
+    const result = await runMutation(
+      () =>
+        updateLoopStep(apiBase, selectedLoop.name, sourceKey, {
+          next_step_key: targetKey,
+        }),
+      `${stepTitle(source)} now hands off to ${targetKey}.`,
+    );
+    if (!result.ok || !result.value) return;
+    const updated = result.value;
+    setSteps((previous) =>
+      previous.map((candidate) =>
+        candidate.stepKey === sourceKey ? updated : candidate,
+      ),
+    );
+  }
+
+  async function clearConnection(sourceKey) {
+    if (!selectedLoop || busy) return;
+    const source = steps.find((step) => step.stepKey === sourceKey);
+    if (!source || !source.nextStepKey) return;
+    const result = await runMutation(
+      () =>
+        updateLoopStep(apiBase, selectedLoop.name, sourceKey, {
+          next_step_key: "",
+        }),
+      `${stepTitle(source)} now returns control to the orchestrator.`,
+    );
+    if (!result.ok || !result.value) return;
+    if (result.value.nextStepKey) {
+      // An older backend treats a blank next_step_key as "keep the current
+      // one"; say so instead of silently leaving the old handoff in place.
+      setNotice("");
+      setError(
+        "The backend kept the previous handoff. Clearing a connection needs the updated loops API.",
+      );
+      setSteps((previous) =>
+        previous.map((candidate) =>
+          candidate.stepKey === sourceKey ? result.value : candidate,
+        ),
+      );
+      return;
+    }
+    setSteps((previous) =>
+      previous.map((candidate) =>
+        candidate.stepKey === sourceKey ? result.value : candidate,
+      ),
+    );
+  }
+
+  const activeStepCount = steps.filter((step) => step.active !== false).length;
+
+  return (
+    <div className="loop-shell">
+      <aside className="loop-sidebar" aria-label="Agentic loops and agents">
+        <h2>Agentic loops</h2>
+        <p className="side-note">
+          The orchestrator runs a loop's steps in order and follows explicit
+          handoffs when a step defines one.
+        </p>
+        {status === "ready" && loops.length > 0 && (
+          <label className="loop-picker-label">
+            Loop
+            <select
+              className="loop-picker"
+              value={selectedName}
+              onChange={(event) => selectLoop(event.target.value)}
+            >
+              {loops.map((loop) => (
+                <option key={loop.name} value={loop.name}>
+                  {loop.name}
+                  {loop.active === false ? " (inactive)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <NewLoopForm busy={busy} onCreate={createNewLoop} />
+        <AgentPalette
+          agents={agents}
+          busy={busy}
+          onAdd={(agentName) => void addStepFromAgent(agentName)}
+        />
+        <div className="side-note loop-legend">
+          <p>
+            <span className="legend-line solid" aria-hidden="true" /> explicit
+            handoff
+          </p>
+          <p>
+            <span className="legend-line dashed" aria-hidden="true" />{" "}
+            orchestrator order
+          </p>
+        </div>
+        <p className={`side-note admin-health health-${health.state}`}>
+          <span
+            className={`dot dot-${health.state}`}
+            aria-label={`API ${health.state}`}
+          />
+          {health.state === "ok"
+            ? "Connected"
+            : health.state === "checking"
+              ? "Checking API…"
+              : "API unreachable"}
+        </p>
+        <button
+          type="button"
+          className="mini"
+          onClick={refresh}
+          disabled={busy || status === "loading"}
+        >
+          Refresh
+        </button>
+      </aside>
+
+      <main className="loop-main">
+        <header className="admin-header">
+          <h1>{selectedLoop ? selectedLoop.name : "Agentic loops"}</h1>
+          <p className="subtitle">
+            {selectedLoop
+              ? selectedLoop.description ||
+                "Configure the orchestrator and drag between step cards to set handoffs."
+              : "Configured flows that the central orchestrator runs."}
+          </p>
+          {selectedLoop && (
+            <p className="context">
+              {activeStepCount} active step{activeStepCount === 1 ? "" : "s"} ·{" "}
+              {steps.length} total
+            </p>
+          )}
+        </header>
+
+        {notice && (
+          <p className="notice" role="status">
+            {notice}
+          </p>
+        )}
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+
+        {status === "loading" && <p className="muted">Loading loops…</p>}
+
+        {status === "unavailable" && (
+          <div className="admin-unavailable">
+            <h2>Agentic loop API unavailable</h2>
+            <p>
+              This backend does not expose <code>/api/v1/loops</code>. The page
+              is ready for a backend that implements the configured-loop API.
+            </p>
+            <button type="button" className="primary" onClick={refresh}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {status === "unreachable" && (
+          <div className="admin-unavailable">
+            <h2>Could not reach the API</h2>
+            <p>Check the API base and that the backend is running.</p>
+            <button type="button" className="primary" onClick={refresh}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {status === "ready" && loops.length === 0 && (
+          <div className="admin-unavailable">
+            <h2>No agentic loops yet</h2>
+            <p>
+              Create a loop in the sidebar, then drag agents onto the canvas to
+              map the steps the orchestrator should run.
+            </p>
+          </div>
+        )}
+
+        {status === "ready" && selectedLoop && stepsLoading && (
+          <p className="muted">Loading steps…</p>
+        )}
+
+        {status === "ready" && selectedLoop && !stepsLoading && (
+          <div className="loop-layout">
+            <LoopGraph
+              loop={selectedLoop}
+              steps={steps}
+              busy={busy}
+              selectedStepKey={selectedStepKey}
+              onSelectStep={setSelectedStepKey}
+              onSelectLoop={() => setSelectedStepKey(null)}
+              onConnect={(sourceKey, targetKey) =>
+                void connectSteps(sourceKey, targetKey)
+              }
+              onClearConnection={(sourceKey) =>
+                void clearConnection(sourceKey)
+              }
+              onAddAgent={(agentName) => void addStepFromAgent(agentName)}
+            />
+            <aside className="loop-inspector" aria-label="Loop inspector">
+              {selectedStep ? (
+                <StepInspector
+                  key={selectedStep.stepKey}
+                  step={selectedStep}
+                  steps={steps}
+                  agents={agents}
+                  busy={busy}
+                  onSave={saveStep}
+                  onDelete={() => void removeStep(selectedStep)}
+                  onShowLoop={() => setSelectedStepKey(null)}
+                />
+              ) : (
+                <LoopSettings
+                  key={`${selectedLoop.name}-${selectedLoop.updatedAt || ""}`}
+                  loop={selectedLoop}
+                  agents={agents}
+                  busy={busy}
+                  onSave={saveLoop}
+                  onDelete={() => void removeLoop()}
+                />
+              )}
+            </aside>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
