@@ -146,8 +146,8 @@ function createSseParser(onEvent, onHeartbeat) {
  * Runs one chat turn over `POST /api/chat/stream` and resolves with the final
  * `result` payload (the same shape as `POST /api/chat`). `onEvent` receives
  * each event as `(name, data)` so the UI can show `accepted`, `planned`,
- * `running`, `progress`, `preview`/`preview-reset` and `done`; `error` or
- * `failed` events become a rejected promise.
+ * `running`, `progress`, `completed`, `preview`/`preview-reset` and `done`;
+ * `error` or `failed` events become a rejected promise.
  */
 export async function streamChat(base, payload, options = {}) {
   const { onEvent, onHeartbeat, signal } = options;

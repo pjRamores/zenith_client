@@ -291,6 +291,71 @@ function sessionMessagesToChat(rows) {
   return messages;
 }
 
+/** True when a history row holds a turn's final Zenith reply. */
+function isFinalReplyRow(row) {
+  if (!row || (row.author || "").toLowerCase() !== "zenith") return false;
+  const kind = rowKind(row);
+  if (kind) return kind === "final";
+  // Rows written before `kind` existed: skip the milestone shapes.
+  if (isProgressRow(row)) return false;
+  const body = (row.body || "").trim();
+  return !body.endsWith(" is working") && !body.includes(COMPLETED_MARKER);
+}
+
+/** Waits `ms`, waking early when the turn is cancelled. */
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** How long a closed stream is given to produce its saved reply. */
+const RECOVER_MAX_MS = 30 * 60 * 1000;
+const RECOVER_POLL_MS = 5_000;
+
+/**
+ * Recovers a turn whose live stream closed before `result` arrived. The server
+ * emitter has a fixed lifetime that heartbeats do not extend, so a long turn
+ * can outlive its stream while the worker keeps running and persists the final
+ * reply. Polls the stored transcript until that reply lands and returns the
+ * rows through it, or null when the turn is cancelled or still unfinished.
+ */
+async function awaitStoredReply(base, sessionId, message, startedAt, signal) {
+  const deadline = startedAt + RECOVER_MAX_MS;
+  while (!signal?.aborted) {
+    const rows = await listSessionMessages(base, sessionId, 200);
+    const list = Array.isArray(rows) ? rows : [];
+    // The current turn is the latest user row with this exact text.
+    let userIndex = -1;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const row = list[i];
+      if ((row?.author || "").toLowerCase() === "user" && row.body === message) {
+        userIndex = i;
+        break;
+      }
+    }
+    if (userIndex >= 0) {
+      const replyIndex = list.findIndex(
+        (row, i) => i > userIndex && isFinalReplyRow(row),
+      );
+      if (replyIndex >= 0) return list.slice(0, replyIndex + 1);
+    }
+    if (Date.now() >= deadline) return null;
+    await sleep(RECOVER_POLL_MS, signal);
+  }
+  return null;
+}
+
 /** Remembers the open conversation so a page reload returns to it. */
 const SELECTION_KEY = "zenith:selection";
 
@@ -785,6 +850,28 @@ function App() {
           },
         });
         if (!data) {
+          // The stream outlived the server's emitter timeout (or was closed
+          // early) while the turn kept running. Recover the persisted reply
+          // instead of reporting a failure the backend never raised.
+          if (target) {
+            const rows = await awaitStoredReply(
+              base,
+              target.sessionId,
+              text,
+              startedAt,
+              controller.signal,
+            );
+            if (rows) {
+              const history = sessionMessagesToChat(rows);
+              transcripts.current[target.sessionId] = history;
+              if (activeSessionIdRef.current === target.sessionId) {
+                messagesRef.current = history;
+                setMessages(history);
+              }
+              await refreshLibrary(base, target.projectId);
+              return;
+            }
+          }
           throw new Error("The chat stream ended without a reply.");
         }
       } catch (err) {
