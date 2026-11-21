@@ -1402,6 +1402,7 @@ export default function AgentsPage({ apiBase, health }) {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState(null);
+  const [agentQuery, setAgentQuery] = useState("");
   const loadRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -1580,46 +1581,74 @@ export default function AgentsPage({ apiBase, health }) {
     }
     return (
       <div className="admin-split">
-        <ul className="agent-list">
-          {agents.map((agent) => {
-            const chain = agentMappings(agent)
-              .filter((mapping) => mapping.active !== false)
-              .map((mapping) => {
-                const instance = instancesById.get(
-                  String(mappingInstanceId(mapping) ?? ""),
-                );
-                return instance ? instance.name || instanceLabel(instance) : "?";
-              });
-            return (
-              <li key={agent.id}>
-                <button
-                  type="button"
-                  className={`agent-card ${
-                    agent.id === selectedAgentId ? "is-active" : ""
-                  }`}
-                  onClick={() => setSelectedAgentId(agent.id)}
-                >
-                  <span className="card-line">
-                    <span className="agent-name">{agent.beanName}</span>
-                    <span
-                      className={`badge ${
-                        activeFlag(agent) ? "badge-on" : "badge-off"
-                      }`}
-                    >
-                      {activeFlag(agent) ? "active" : "inactive"}
-                    </span>
-                  </span>
-                  <span className="agent-class">{agent.className}</span>
-                  <span className="agent-chain">
-                    {chain.length > 0
-                      ? chain.join(" → ")
-                      : "No active LLM mappings"}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        <div className="agent-picker">
+          <label>
+            Search agents
+            <input
+              type="search"
+              value={agentQuery}
+              onChange={(e) => setAgentQuery(e.target.value)}
+              placeholder="Filter by name or class…"
+              spellCheck={false}
+            />
+          </label>
+          <label>
+            Agent
+            <select
+              value={selectedAgentId == null ? "" : selectedAgentId}
+              onChange={(e) => {
+                const value = e.target.value;
+                setSelectedAgentId(value === "" ? null : Number(value));
+              }}
+            >
+              <option value="">Select an agent…</option>
+              {agents
+                .filter((agent) => {
+                  const query = agentQuery.trim().toLowerCase();
+                  if (!query) return true;
+                  return (
+                    (agent.beanName || "").toLowerCase().includes(query) ||
+                    (agent.className || "").toLowerCase().includes(query)
+                  );
+                })
+                .map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.beanName}
+                    {activeFlag(agent) ? "" : " (inactive)"}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <p className="muted">
+            {agents.filter((agent) => {
+              const query = agentQuery.trim().toLowerCase();
+              if (!query) return true;
+              return (
+                (agent.beanName || "").toLowerCase().includes(query) ||
+                (agent.className || "").toLowerCase().includes(query)
+              );
+            }).length}{" "}
+            of {agents.length} agents
+          </p>
+          {selectedAgent && (
+            <p className="muted mono agent-picker-summary">
+              {selectedAgent.className}
+            </p>
+          )}
+          {selectedAgent && (
+            <p className="muted agent-picker-chain">
+              {agentMappings(selectedAgent)
+                .filter((mapping) => mapping.active !== false)
+                .map((mapping) => {
+                  const instance = instancesById.get(
+                    String(mappingInstanceId(mapping) ?? ""),
+                  );
+                  return instance ? instance.name || instanceLabel(instance) : "?";
+                })
+                .join(" → ") || "No active LLM mappings"}
+            </p>
+          )}
+        </div>
         {selectedAgent ? (
           <AgentEditor
             key={selectedAgent.id}
