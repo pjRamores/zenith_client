@@ -452,27 +452,46 @@ function LoopGraph({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const base = canvas.getBoundingClientRect();
+    const scrollLeft = canvas.scrollLeft;
+    const scrollTop = canvas.scrollTop;
     const stepBoxes = {};
+    let maxX = 0;
+    let maxY = 0;
     for (const [key, element] of nodeRefs.current) {
       if (!element) continue;
       const rect = element.getBoundingClientRect();
+      const x = rect.left - base.left + scrollLeft;
+      const y = rect.top - base.top + scrollTop;
       stepBoxes[key] = {
-        x: rect.left - base.left,
-        y: rect.top - base.top,
+        x,
+        y,
         w: rect.width,
         h: rect.height,
       };
+      maxX = Math.max(maxX, x + rect.width);
+      maxY = Math.max(maxY, y + rect.height);
     }
     const orchestratorElement = orchestratorRef.current;
     let orchestrator = null;
     if (orchestratorElement) {
       const rect = orchestratorElement.getBoundingClientRect();
       orchestrator = {
-        x: rect.left - base.left,
-        y: rect.top - base.top,
+        x: rect.left - base.left + scrollLeft,
+        y: rect.top - base.top + scrollTop,
         w: rect.width,
         h: rect.height,
       };
+    }
+    // Ensure the canvas is large enough to contain all cards so connectors
+    // and scrolling work when cards are repositioned beyond the viewport.
+    const pad = 32;
+    const parentWidth = canvas.parentNode ? canvas.parentNode.clientWidth : 0;
+    canvas.style.minWidth = `${Math.max(maxX + pad, parentWidth, 320)}px`;
+    canvas.style.minHeight = `${Math.max(maxY + pad, 320)}px`;
+    const svg = canvas.querySelector(".loop-edges");
+    if (svg) {
+      svg.style.width = `${canvas.scrollWidth}px`;
+      svg.style.height = `${canvas.scrollHeight}px`;
     }
     setBoxes({ orchestrator, steps: stepBoxes });
   }, []);
@@ -484,13 +503,16 @@ function LoopGraph({
       frame = requestAnimationFrame(measure);
     };
     schedule();
+    const canvas = canvasRef.current;
     const observer = new ResizeObserver(schedule);
-    if (canvasRef.current) observer.observe(canvasRef.current);
+    if (canvas) observer.observe(canvas);
     window.addEventListener("resize", schedule);
+    canvas?.addEventListener("scroll", schedule);
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
       window.removeEventListener("resize", schedule);
+      canvas?.removeEventListener("scroll", schedule);
     };
   }, [measure, steps, loop?.name, layout]);
 
