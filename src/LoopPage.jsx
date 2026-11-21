@@ -397,8 +397,8 @@ function LoopGraph({
   busy,
   selectedStepKey,
   onSelectStep,
+  onEditStep,
   onSelectLoop,
-  onToggleLoopSettings,
   onConnect,
   onClearConnection,
   onAddAgent,
@@ -888,7 +888,7 @@ function LoopGraph({
                   lastClickRef.current.key === key &&
                   now - lastClickRef.current.time < 350
                 ) {
-                  onToggleLoopSettings?.();
+                  onEditStep(key);
                   lastClickRef.current = { key: null, time: 0 };
                 } else {
                   onSelectStep(key);
@@ -1370,6 +1370,7 @@ export default function LoopPage({ apiBase, health }) {
   const [stepsLoading, setStepsLoading] = useState(false);
   const [selectedStepKey, setSelectedStepKey] = useState(null);
   const [showLoopSettings, setShowLoopSettings] = useState(false);
+  const [showStepModal, setShowStepModal] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const loadRef = useRef(0);
   const stepsRef = useRef(0);
@@ -1831,38 +1832,31 @@ export default function LoopPage({ apiBase, health }) {
         )}
 
         {status === "ready" && selectedLoop && !stepsLoading && (
-          <div className="loop-layout">
-            <LoopGraph
-              loop={selectedLoop}
-              steps={steps}
-              busy={busy}
-              selectedStepKey={selectedStepKey}
-              onSelectStep={setSelectedStepKey}
-              onSelectLoop={() => setSelectedStepKey(null)}
-              onToggleLoopSettings={() => setShowLoopSettings((value) => !value)}
-              onConnect={(sourceKey, targetKey, route) =>
-                void connectSteps(sourceKey, targetKey, route)
-              }
-              onClearConnection={(sourceKey) =>
-                void clearConnection(sourceKey)
-              }
-              onAddAgent={(agentName) => void addStepFromAgent(agentName)}
-            />
-            <aside className="loop-inspector" aria-label="Loop inspector">
-              {selectedStep ? (
-                <StepInspector
-                  key={selectedStep.stepKey}
-                  step={selectedStep}
-                  steps={steps}
-                  agents={agents}
-                  busy={busy}
-                  onSave={saveStep}
-                  onDelete={() => void removeStep(selectedStep)}
-                />
-              ) : (
-                <p className="muted">Select a step to edit it.</p>
-              )}
-            </aside>
+          <>
+            <div className="loop-layout">
+              <LoopGraph
+                loop={selectedLoop}
+                steps={steps}
+                busy={busy}
+                selectedStepKey={selectedStepKey}
+                onSelectStep={setSelectedStepKey}
+                onEditStep={(key) => {
+                  setSelectedStepKey(key);
+                  setShowStepModal(true);
+                }}
+                onSelectLoop={() => setSelectedStepKey(null)}
+                onConnect={(sourceKey, targetKey, route) =>
+                  void connectSteps(sourceKey, targetKey, route)
+                }
+                onClearConnection={(sourceKey) =>
+                  void clearConnection(sourceKey)
+                }
+                onAddAgent={(agentName) => void addStepFromAgent(agentName)}
+              />
+              <aside className="loop-inspector" aria-label="Loop inspector">
+                <p className="muted">Double-click a step card to edit it.</p>
+              </aside>
+            </div>
             {showLoopSettings && selectedLoop && (
               <div
                 className="loop-modal-backdrop"
@@ -1901,7 +1895,49 @@ export default function LoopPage({ apiBase, health }) {
                 </div>
               </div>
             )}
-          </div>
+            {showStepModal && selectedStep && (
+              <div
+                className="loop-modal-backdrop"
+                onClick={() => setShowStepModal(false)}
+              >
+                <div
+                  className="loop-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`Step ${stepTitle(selectedStep)}`}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="loop-modal-head">
+                    <div>
+                      <h3>Step settings</h3>
+                      <p className="muted mono loop-modal-subtitle">
+                        #{selectedStep.stepKey} · {selectedStep.agentName}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="mini"
+                      onClick={() => setShowStepModal(false)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <StepInspector
+                    key={selectedStep.stepKey}
+                    step={selectedStep}
+                    steps={steps}
+                    agents={agents}
+                    busy={busy}
+                    onSave={saveStep}
+                    onDelete={() => {
+                      void removeStep(selectedStep);
+                      setShowStepModal(false);
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+          </>
         )}
       </main>
     </div>
