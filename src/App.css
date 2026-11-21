@@ -1199,6 +1199,7 @@
 /* --- Agentic loop configuration ------------------------------------------ */
 
 .loop-shell {
+  position: relative;
   display: grid;
   grid-template-columns: 250px minmax(0, 1fr);
   flex: 1;
@@ -1213,6 +1214,35 @@
 
 .loop-shell.is-sidebar-collapsed .loop-sidebar {
   display: none;
+}
+
+.loop-panel-toggle {
+  position: absolute;
+  top: 60px;
+  left: 236px;
+  z-index: 20;
+  width: 24px;
+  height: 32px;
+  border: 1px solid #d4d4d0;
+  border-radius: 0 6px 6px 0;
+  background: #fff;
+  color: #555;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  transition: left 0.15s ease, background 0.15s ease;
+}
+
+.loop-panel-toggle:hover {
+  background: #f1f5f4;
+  color: #0f766e;
+}
+
+.loop-shell.is-sidebar-collapsed .loop-panel-toggle {
+  left: 0;
+  border-radius: 0 6px 6px 0;
 }
 
 .loop-sidebar {

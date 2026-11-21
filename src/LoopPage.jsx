@@ -1677,6 +1677,14 @@ export default function LoopPage({ apiBase, health }) {
 
   return (
     <div className={`loop-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
+      <button
+        type="button"
+        className="loop-panel-toggle"
+        onClick={() => setSidebarCollapsed((value) => !value)}
+        aria-label={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
+      >
+        {sidebarCollapsed ? ">" : "<"}
+      </button>
       <aside className="loop-sidebar" aria-label="Agentic loops and agents">
         <h2>Agentic loops</h2>
         <p className="side-note">
@@ -1770,15 +1778,6 @@ export default function LoopPage({ apiBase, health }) {
               </button>
             </div>
           )}
-          <div className="loop-header-actions">
-            <button
-              type="button"
-              className="mini"
-              onClick={() => setSidebarCollapsed((value) => !value)}
-            >
-              {sidebarCollapsed ? "Show panel" : "Hide panel"}
-            </button>
-          </div>
         </header>
 
         {notice && (
