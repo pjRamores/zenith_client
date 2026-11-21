@@ -1356,6 +1356,7 @@ export default function LoopPage({ apiBase, health }) {
   const [steps, setSteps] = useState([]);
   const [stepsLoading, setStepsLoading] = useState(false);
   const [selectedStepKey, setSelectedStepKey] = useState(null);
+  const [showLoopSettings, setShowLoopSettings] = useState(false);
   const loadRef = useRef(0);
   const stepsRef = useRef(0);
 
@@ -1744,6 +1745,17 @@ export default function LoopPage({ apiBase, health }) {
               {steps.length} total
             </p>
           )}
+          {selectedLoop && (
+            <div className="loop-header-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => setShowLoopSettings(true)}
+              >
+                Loop settings
+              </button>
+            </div>
+          )}
         </header>
 
         {notice && (
@@ -1826,15 +1838,42 @@ export default function LoopPage({ apiBase, health }) {
                   onShowLoop={() => setSelectedStepKey(null)}
                 />
               ) : (
-                <LoopSettings
-                  key={`${selectedLoop.name}-${selectedLoop.updatedAt || ""}`}
-                  loop={selectedLoop}
-                  busy={busy}
-                  onSave={saveLoop}
-                  onDelete={() => void removeLoop()}
-                />
+                <p className="muted">Select a step to edit it.</p>
               )}
             </aside>
+            {showLoopSettings && selectedLoop && (
+              <div
+                className="loop-modal-backdrop"
+                onClick={() => setShowLoopSettings(false)}
+              >
+                <div
+                  className="loop-modal"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="loop-modal-head">
+                    <h3>Loop settings</h3>
+                    <button
+                      type="button"
+                      className="mini"
+                      onClick={() => setShowLoopSettings(false)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <LoopSettings
+                    key={`${selectedLoop.name}-${selectedLoop.updatedAt || ""}`}
+                    loop={selectedLoop}
+                    busy={busy}
+                    onSave={async (payload) => {
+                      const ok = await saveLoop(payload);
+                      if (ok) setShowLoopSettings(false);
+                      return ok;
+                    }}
+                    onDelete={() => void removeLoop()}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
       </main>
