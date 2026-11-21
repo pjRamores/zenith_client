@@ -1133,7 +1133,7 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
   );
 }
 
-function StepInspector({ step, steps, agents, busy, onSave, onDelete, onShowLoop }) {
+function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
   const [name, setName] = useState(step.name || "");
   const [agentName, setAgentName] = useState(step.agentName || "");
   const [role, setRole] = useState(roleValue(step.role));
@@ -1193,9 +1193,6 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, onShowLoop
     <section className="loop-inspector-card">
       <div className="card-head">
         <h3>Step</h3>
-        <button type="button" className="mini" onClick={onShowLoop}>
-          Loop settings
-        </button>
       </div>
       <p className="muted mono">#{step.stepKey}</p>
       <form className="admin-form" onSubmit={submit}>
@@ -1862,7 +1859,6 @@ export default function LoopPage({ apiBase, health }) {
                   busy={busy}
                   onSave={saveStep}
                   onDelete={() => void removeStep(selectedStep)}
-                  onShowLoop={() => setSelectedStepKey(null)}
                 />
               ) : (
                 <p className="muted">Select a step to edit it.</p>
