@@ -409,6 +409,44 @@ function LoopGraph({
   const [dragging, setDragging] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
   const [dropRoute, setDropRoute] = useState("success");
+  const [layout, setLayout] = useState({});
+  const [moving, setMoving] = useState(null);
+  const loadedLoopRef = useRef(null);
+  const layoutRef = useRef(layout);
+
+  useEffect(() => {
+    layoutRef.current = layout;
+  }, [layout]);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(
+        `zenith:loop-layout:${loop?.name || ""}`,
+      );
+      const parsed = raw ? JSON.parse(raw) : {};
+      layoutRef.current = parsed;
+      setLayout(parsed);
+    } catch {
+      layoutRef.current = {};
+      setLayout({});
+    }
+    loadedLoopRef.current = loop?.name || null;
+  }, [loop?.name]);
+
+  useEffect(() => {
+    if (loadedLoopRef.current !== (loop?.name || null)) return;
+    if (!loop?.name) return;
+    try {
+      window.localStorage.setItem(
+        `zenith:loop-layout:${loop.name}`,
+        JSON.stringify(layoutRef.current),
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [layout, loop?.name]);
+
+  const hasLayout = Object.keys(layout).length > 0;
 
   const measure = useCallback(() => {
     const canvas = canvasRef.current;
@@ -454,7 +492,35 @@ function LoopGraph({
       observer.disconnect();
       window.removeEventListener("resize", schedule);
     };
-  }, [measure, steps, loop?.name]);
+  }, [measure, steps, loop?.name, layout]);
+
+  useEffect(() => {
+    if (!moving) return;
+    function handleMove(event) {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const nextX = Math.max(0, event.clientX - rect.left - moving.offsetX);
+      const nextY = Math.max(0, event.clientY - rect.top - moving.offsetY);
+      setLayout((previous) => {
+        const next = {
+          ...previous,
+          [moving.key]: { x: nextX, y: nextY },
+        };
+        layoutRef.current = next;
+        return next;
+      });
+    }
+    function handleUp() {
+      setMoving(null);
+    }
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    return () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+    };
+  }, [moving]);
 
   const activeSteps = steps.filter((step) => step.active !== false);
   const activeKeys = new Set(activeSteps.map((step) => step.stepKey));
@@ -568,15 +634,68 @@ function LoopGraph({
   }
 
   function dropOnCanvas(event) {
-    if (!hasType(event, AGENT_MIME)) return;
-    const agent = event.dataTransfer.getData(AGENT_MIME);
+    if (hasType(event, AGENT_MIME)) {
+      const agent = event.dataTransfer.getData(AGENT_MIME);
+      event.preventDefault();
+      if (agent) onAddAgent(agent);
+      return;
+    }
+  }
+
+  function startMove(event, step) {
+    if (event.button !== 0) return;
+    const card = nodeRefs.current.get(step.stepKey);
+    const canvas = canvasRef.current;
+    if (!card || !canvas) return;
+    // Seed positions for all cards on first move so nothing collapses.
+    if (!hasLayout) {
+      loadedLoopRef.current = loop?.name || null;
+      const canvasRect = canvas.getBoundingClientRect();
+      const seeded = {};
+      for (const [key, element] of nodeRefs.current) {
+        const rect = element.getBoundingClientRect();
+        seeded[key] = {
+          x: rect.left - canvasRect.left,
+          y: rect.top - canvasRect.top,
+        };
+      }
+      layoutRef.current = seeded;
+      setLayout(seeded);
+    }
+    const cardRect = card.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    setMoving({
+      key: step.stepKey,
+      offsetX: event.clientX - cardRect.left,
+      offsetY: event.clientY - cardRect.top,
+    });
     event.preventDefault();
-    if (agent) onAddAgent(agent);
+    event.stopPropagation();
+  }
+
+  function resetLayout() {
+    loadedLoopRef.current = null;
+    layoutRef.current = {};
+    setLayout({});
+    try {
+      window.localStorage.removeItem(`zenith:loop-layout:${loop?.name || ""}`);
+    } catch {
+      // ignore
+    }
   }
 
   return (
-    <div
-      className="loop-canvas"
+    <>
+      {hasLayout && (
+        <div className="loop-toolbar">
+          <button type="button" className="mini" onClick={resetLayout}>
+            Reset layout
+          </button>
+          <span className="muted">Drag cards by the ⠿ handle to rearrange.</span>
+        </div>
+      )}
+      <div
+        className={`loop-canvas ${moving ? "is-moving" : ""}`}
       ref={canvasRef}
       onDragOver={overCanvas}
       onDrop={dropOnCanvas}
@@ -643,9 +762,8 @@ function LoopGraph({
         })}
       </svg>
 
-      <div className="loop-grid">
-        <article
-          ref={orchestratorRef}
+      <article
+        ref={orchestratorRef}
           className={`loop-orchestrator ${
             dropTarget === ORCHESTRATOR ? "is-drop-target" : ""
           } ${selectedStepKey ? "" : "is-selected"}`}
@@ -677,6 +795,7 @@ function LoopGraph({
           )}
         </article>
 
+        <div className={hasLayout ? "loop-steps-layer" : "loop-grid"}>
         {steps.map((step) => {
           const key = step.stepKey;
           const inactive = step.active === false;
@@ -703,9 +822,19 @@ function LoopGraph({
                     : "is-drop-target"
                   : "",
                 dragging?.key === key ? "is-dragging" : "",
+                moving?.key === key ? "is-moving" : "",
               ]
                 .filter(Boolean)
                 .join(" ")}
+              style={
+                hasLayout
+                  ? {
+                      position: "absolute",
+                      left: (layout[key]?.x ?? 0),
+                      top: (layout[key]?.y ?? 0),
+                    }
+                  : undefined
+              }
               draggable={!busy && !inactive}
               onDragStart={(event) => startStepDrag(event, step)}
               onDragEnd={() => {
@@ -728,6 +857,13 @@ function LoopGraph({
               )}. Drag onto another step to set its success route; hold Shift to set its error route.`}
             >
               <header className="loop-node-head">
+                <span
+                  className="loop-move-handle"
+                  onPointerDown={(event) => startMove(event, step)}
+                  title="Drag to reposition this card"
+                >
+                  ⠿
+                </span>
                 <span className={`loop-role role-${roleValue(step.role)}`}>
                   {roleLabel(step.role)}
                 </span>
@@ -785,6 +921,7 @@ function LoopGraph({
         </p>
       )}
     </div>
+  </>
   );
 }
 

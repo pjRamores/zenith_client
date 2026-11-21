@@ -1407,13 +1407,48 @@
   margin: 0;
 }
 
-.loop-canvas {
+.loop-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.loop-toolbar .muted {
+  font-size: 12px;
+}
+
+.loop-steps-layer {
   position: relative;
-  border: 1px solid #e3e3e0;
-  border-radius: 10px;
-  background: #fcfcfa;
-  padding: 16px;
-  min-height: 320px;
+  min-height: 260px;
+}
+
+.loop-move-handle {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  cursor: grab;
+  color: #999;
+  font-size: 14px;
+  line-height: 1;
+  user-select: none;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.loop-move-handle:hover {
+  background: #f1f5f4;
+  color: #0f766e;
+}
+
+.loop-node.is-moving {
+  cursor: grabbing;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  z-index: 5;
+}
+
+.loop-canvas.is-moving {
+  user-select: none;
 }
 
 .loop-edges {
