@@ -737,6 +737,80 @@
   background: #f1f5f4;
 }
 
+.agent-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-combobox {
+  position: relative;
+}
+
+.agent-combobox-input {
+  width: 100%;
+}
+
+.agent-combobox-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid #e3e3e0;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+
+.agent-combobox-list li {
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-combobox-list li:hover,
+.agent-combobox-list li.is-selected {
+  background: #f1f5f4;
+}
+
+.agent-combobox-list li.is-selected {
+  font-weight: 650;
+}
+
+.agent-combobox-empty {
+  color: #888;
+  cursor: default;
+}
+
+.agent-combobox-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-picker-summary {
+  margin: 0;
+}
+
+.agent-picker-chain {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
 .card-line,
 .account-line {
   display: flex;
@@ -1763,6 +1837,21 @@
   .nav-tab.is-active {
     background: #22221f;
     color: #5ec4b8;
+  }
+
+  .agent-combobox-list {
+    background: #191917;
+    border-color: #2e2e2b;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  }
+
+  .agent-combobox-list li:hover,
+  .agent-combobox-list li.is-selected {
+    background: #22221f;
+  }
+
+  .agent-combobox-empty {
+    color: #888;
   }
 
   .nav-tab,

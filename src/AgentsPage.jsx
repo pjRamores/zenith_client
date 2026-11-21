@@ -1403,6 +1403,8 @@ export default function AgentsPage({ apiBase, health }) {
   const [busy, setBusy] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState(null);
   const [agentQuery, setAgentQuery] = useState("");
+  const [agentOpen, setAgentOpen] = useState(false);
+  const agentPickerRef = useRef(null);
   const loadRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -1479,6 +1481,16 @@ export default function AgentsPage({ apiBase, health }) {
       loadRef.current += 1;
     };
   }, [load]);
+
+  useEffect(() => {
+    function handlePointer(event) {
+      if (agentPickerRef.current && !agentPickerRef.current.contains(event.target)) {
+        setAgentOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handlePointer);
+    return () => document.removeEventListener("mousedown", handlePointer);
+  }, []);
 
   const accounts = useMemo(
     () =>
@@ -1581,44 +1593,74 @@ export default function AgentsPage({ apiBase, health }) {
     }
     return (
       <div className="admin-split">
-        <div className="agent-picker">
-          <label>
-            Search agents
+        <div className="agent-picker" ref={agentPickerRef}>
+          <div className="agent-combobox">
             <input
-              type="search"
+              type="text"
+              className="agent-combobox-input"
               value={agentQuery}
-              onChange={(e) => setAgentQuery(e.target.value)}
-              placeholder="Filter by name or class…"
-              spellCheck={false}
-            />
-          </label>
-          <label>
-            Agent
-            <select
-              value={selectedAgentId == null ? "" : selectedAgentId}
               onChange={(e) => {
-                const value = e.target.value;
-                setSelectedAgentId(value === "" ? null : Number(value));
+                setAgentQuery(e.target.value);
+                setAgentOpen(true);
               }}
-            >
-              <option value="">Select an agent…</option>
-              {agents
-                .filter((agent) => {
+              onFocus={() => setAgentOpen(true)}
+              placeholder={
+                selectedAgent ? selectedAgent.beanName : "Search agents…"
+              }
+              spellCheck={false}
+              aria-expanded={agentOpen}
+              aria-haspopup="listbox"
+              role="combobox"
+            />
+            {agentOpen && (
+              <ul className="agent-combobox-list" role="listbox">
+                {agents
+                  .filter((agent) => {
+                    const query = agentQuery.trim().toLowerCase();
+                    if (!query) return true;
+                    return (
+                      (agent.beanName || "").toLowerCase().includes(query) ||
+                      (agent.className || "").toLowerCase().includes(query)
+                    );
+                  })
+                  .map((agent) => (
+                    <li
+                      key={agent.id}
+                      role="option"
+                      aria-selected={agent.id === selectedAgentId}
+                      className={
+                        agent.id === selectedAgentId
+                          ? "is-selected"
+                          : undefined
+                      }
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setSelectedAgentId(agent.id);
+                        setAgentQuery(agent.beanName);
+                        setAgentOpen(false);
+                      }}
+                    >
+                      <span className="agent-combobox-name">
+                        {agent.beanName}
+                      </span>
+                      {activeFlag(agent) ? null : (
+                        <span className="badge badge-off">inactive</span>
+                      )}
+                    </li>
+                  ))}
+                {agents.filter((agent) => {
                   const query = agentQuery.trim().toLowerCase();
                   if (!query) return true;
                   return (
                     (agent.beanName || "").toLowerCase().includes(query) ||
                     (agent.className || "").toLowerCase().includes(query)
                   );
-                })
-                .map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.beanName}
-                    {activeFlag(agent) ? "" : " (inactive)"}
-                  </option>
-                ))}
-            </select>
-          </label>
+                }).length === 0 && (
+                  <li className="agent-combobox-empty">No matching agents.</li>
+                )}
+              </ul>
+            )}
+          </div>
           <p className="muted">
             {agents.filter((agent) => {
               const query = agentQuery.trim().toLowerCase();
