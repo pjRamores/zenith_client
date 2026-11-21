@@ -408,7 +408,6 @@ function LoopGraph({
   const [boxes, setBoxes] = useState({ orchestrator: null, steps: {} });
   const [dragging, setDragging] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
-  const [dropRoute, setDropRoute] = useState("success");
   const [layout, setLayout] = useState({});
   const [moving, setMoving] = useState(null);
   const loadedLoopRef = useRef(null);
@@ -486,14 +485,28 @@ function LoopGraph({
     // and scrolling work when cards are repositioned beyond the viewport.
     const pad = 32;
     const parentWidth = canvas.parentNode ? canvas.parentNode.clientWidth : 0;
-    canvas.style.minWidth = `${Math.max(maxX + pad, parentWidth, 320)}px`;
-    canvas.style.minHeight = `${Math.max(maxY + pad, 320)}px`;
+    const minWidth = `${Math.max(maxX + pad, parentWidth, 320)}px`;
+    if (canvas.style.minWidth !== minWidth) canvas.style.minWidth = minWidth;
+    const minHeight = `${Math.max(maxY + pad, 320)}px`;
+    if (canvas.style.minHeight !== minHeight) canvas.style.minHeight = minHeight;
     const svg = canvas.querySelector(".loop-edges");
     if (svg) {
-      svg.style.width = `${canvas.scrollWidth}px`;
-      svg.style.height = `${canvas.scrollHeight}px`;
+      const sw = `${canvas.scrollWidth}px`;
+      const sh = `${canvas.scrollHeight}px`;
+      if (svg.style.width !== sw) svg.style.width = sw;
+      if (svg.style.height !== sh) svg.style.height = sh;
     }
-    setBoxes({ orchestrator, steps: stepBoxes });
+    setBoxes((previous) => {
+      const next = { orchestrator, steps: stepBoxes };
+      if (
+        previous &&
+        JSON.stringify(previous.orchestrator) === JSON.stringify(orchestrator) &&
+        JSON.stringify(previous.steps) === JSON.stringify(stepBoxes)
+      ) {
+        return previous;
+      }
+      return next;
+    });
   }, []);
 
   useEffect(() => {
