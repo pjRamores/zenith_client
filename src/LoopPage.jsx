@@ -79,6 +79,14 @@ function roleValue(role) {
   return ROLE_LABELS[value] ? value : "agent";
 }
 
+/** Parses an optional millisecond field; blank or invalid means "unset". */
+function numberOrNull(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  const number = Number(text);
+  return Number.isFinite(number) ? number : null;
+}
+
 function roleLabel(role) {
   return ROLE_LABELS[roleValue(role)];
 }
@@ -168,12 +176,12 @@ function NewLoopForm({ busy, onCreate }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
-  const [orchestratorAgent, setOrchestratorAgent] = useState(
-    "TaskDelegatorAgent",
-  );
   const [queue, setQueue] = useState("");
   const [deadLetter, setDeadLetter] = useState("");
   const [maxAttempts, setMaxAttempts] = useState("3");
+  const [drainSettle, setDrainSettle] = useState("");
+  const [drainTimeout, setDrainTimeout] = useState("");
+  const [startTaskConsumer, setStartTaskConsumer] = useState(false);
   const [formError, setFormError] = useState("");
 
   async function submit(event) {
@@ -191,10 +199,12 @@ function NewLoopForm({ busy, onCreate }) {
       name: name.trim(),
       description: description.trim() || null,
       system_prompt: systemPrompt.trim(),
-      orchestrator_agent: orchestratorAgent.trim() || null,
       queue: queue.trim() || null,
       dead_letter_queue: deadLetter.trim() || null,
       max_attempts: Math.max(1, Number(maxAttempts) || 1),
+      drain_settle_ms: numberOrNull(drainSettle),
+      drain_timeout_ms: numberOrNull(drainTimeout),
+      start_task_consumer: startTaskConsumer,
     });
     if (created) {
       setName("");
@@ -203,6 +213,9 @@ function NewLoopForm({ busy, onCreate }) {
       setQueue("");
       setDeadLetter("");
       setMaxAttempts("3");
+      setDrainSettle("");
+      setDrainTimeout("");
+      setStartTaskConsumer(false);
       setOpen(false);
     }
   }
@@ -236,15 +249,6 @@ function NewLoopForm({ busy, onCreate }) {
               value={systemPrompt}
               onChange={(event) => setSystemPrompt(event.target.value)}
               placeholder="How the orchestrator should run this loop…"
-            />
-          </label>
-          <label>
-            Orchestrator agent
-            <input
-              type="text"
-              value={orchestratorAgent}
-              onChange={(event) => setOrchestratorAgent(event.target.value)}
-              spellCheck={false}
             />
           </label>
           <div className="form-row">
@@ -289,6 +293,41 @@ function NewLoopForm({ busy, onCreate }) {
               />
             </label>
           </div>
+          <details className="loop-advanced">
+            <summary>Drain settings</summary>
+            <div className="form-row">
+              <label>
+                Drain settle (ms)
+                <input
+                  type="number"
+                  min="0"
+                  value={drainSettle}
+                  onChange={(event) => setDrainSettle(event.target.value)}
+                  placeholder="3 000"
+                />
+              </label>
+              <label>
+                Drain timeout (ms)
+                <input
+                  type="number"
+                  min="0"
+                  value={drainTimeout}
+                  onChange={(event) => setDrainTimeout(event.target.value)}
+                  placeholder="0 = wait indefinitely"
+                />
+              </label>
+            </div>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={startTaskConsumer}
+                onChange={(event) =>
+                  setStartTaskConsumer(event.target.checked)
+                }
+              />
+              Start in-process task consumer
+            </label>
+          </details>
           <p className="form-error" role="alert">
             {formError}
           </p>
@@ -369,6 +408,7 @@ function LoopGraph({
   const [boxes, setBoxes] = useState({ orchestrator: null, steps: {} });
   const [dragging, setDragging] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
+  const [dropRoute, setDropRoute] = useState("success");
 
   const measure = useCallback(() => {
     const canvas = canvasRef.current;
@@ -414,9 +454,10 @@ function LoopGraph({
       observer.disconnect();
       window.removeEventListener("resize", schedule);
     };
-  }, [measure, steps, loop?.orchestratorAgent]);
+  }, [measure, steps, loop?.name]);
 
   const activeSteps = steps.filter((step) => step.active !== false);
+  const activeKeys = new Set(activeSteps.map((step) => step.stepKey));
   const edges = [];
   if (activeSteps.length > 0) {
     edges.push({
@@ -430,19 +471,27 @@ function LoopGraph({
     const step = activeSteps[index];
     const defaultNext =
       index < activeSteps.length - 1 ? activeSteps[index + 1] : null;
-    if (step.nextStepKey) {
+    if (step.onSuccessNext && activeKeys.has(step.onSuccessNext)) {
       edges.push({
-        id: `${step.stepKey}->${step.nextStepKey}`,
+        id: `success:${step.stepKey}->${step.onSuccessNext}`,
         from: step.stepKey,
-        to: step.nextStepKey,
-        kind: "next",
+        to: step.onSuccessNext,
+        kind: "success",
       });
     } else if (!step.finalStep && defaultNext) {
       edges.push({
-        id: `${step.stepKey}->${defaultNext.stepKey}`,
+        id: `order:${step.stepKey}->${defaultNext.stepKey}`,
         from: step.stepKey,
         to: defaultNext.stepKey,
         kind: "order",
+      });
+    }
+    if (step.onErrorNext && activeKeys.has(step.onErrorNext)) {
+      edges.push({
+        id: `error:${step.stepKey}->${step.onErrorNext}`,
+        from: step.stepKey,
+        to: step.onErrorNext,
+        kind: "error",
       });
     }
   }
@@ -455,7 +504,10 @@ function LoopGraph({
     event.dataTransfer.setData(STEP_MIME, step.stepKey);
     event.dataTransfer.setData("text/plain", step.stepKey);
     event.dataTransfer.effectAllowed = "move";
-    setDragging({ key: step.stepKey });
+    setDragging({
+      key: step.stepKey,
+      route: event.shiftKey ? "error" : "success",
+    });
   }
 
   function overStep(event, step) {
@@ -464,7 +516,10 @@ function LoopGraph({
     event.stopPropagation();
     event.dataTransfer.dropEffect =
       dragging?.key === step.stepKey ? "none" : "link";
-    if (dragging?.key !== step.stepKey) setDropTarget(step.stepKey);
+    if (dragging?.key !== step.stepKey) {
+      setDropTarget(step.stepKey);
+      setDropRoute(event.shiftKey ? "error" : "success");
+    }
   }
 
   function leaveStep(event, step) {
@@ -475,11 +530,12 @@ function LoopGraph({
   function dropOnStep(event, step) {
     if (!hasType(event, STEP_MIME)) return;
     const source = event.dataTransfer.getData(STEP_MIME);
+    const route = event.shiftKey ? "error" : "success";
     event.preventDefault();
     event.stopPropagation();
     setDropTarget(null);
     if (!source || source === step.stepKey || step.active === false) return;
-    onConnect(source, step.stepKey);
+    onConnect(source, step.stepKey, route);
   }
 
   function overOrchestrator(event) {
@@ -529,7 +585,7 @@ function LoopGraph({
       <svg className="loop-edges" aria-hidden="true">
         <defs>
           <marker
-            id="loop-arrow-next"
+            id="loop-arrow-success"
             viewBox="0 0 10 10"
             refX="9"
             refY="5"
@@ -537,7 +593,10 @@ function LoopGraph({
             markerHeight="7"
             orient="auto-start-reverse"
           >
-            <path d="M 0 0 L 10 5 L 0 10 z" className="loop-arrow-head next" />
+            <path
+              d="M 0 0 L 10 5 L 0 10 z"
+              className="loop-arrow-head success"
+            />
           </marker>
           <marker
             id="loop-arrow-order"
@@ -549,6 +608,20 @@ function LoopGraph({
             orient="auto-start-reverse"
           >
             <path d="M 0 0 L 10 5 L 0 10 z" className="loop-arrow-head order" />
+          </marker>
+          <marker
+            id="loop-arrow-error"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path
+              d="M 0 0 L 10 5 L 0 10 z"
+              className="loop-arrow-head error"
+            />
           </marker>
         </defs>
         {edges.map((edge) => {
@@ -590,15 +663,16 @@ function LoopGraph({
           title="Click to edit the loop configuration"
         >
           <span className="loop-role role-orchestrator">Orchestrator</span>
-          <strong>{loop.orchestratorAgent || "No orchestrator agent"}</strong>
+          <strong>{loop.name}</strong>
           <span className="loop-orchestrator-note">
             Advances through {activeSteps.length} active step
-            {activeSteps.length === 1 ? "" : "s"} in order. Drop a step card
-            here to return control to the orchestrator.
+            {activeSteps.length === 1 ? "" : "s"} in order unless a step
+            defines a success route. Drop a step card here to reset its
+            success and error routes.
           </span>
           {dropTarget === ORCHESTRATOR && (
             <span className="loop-drop-hint">
-              Drop to return control to the orchestrator
+              Drop to reset this step&apos;s routing
             </span>
           )}
         </article>
@@ -606,6 +680,10 @@ function LoopGraph({
         {steps.map((step) => {
           const key = step.stepKey;
           const inactive = step.active === false;
+          const missingSuccess =
+            step.onSuccessNext && !activeKeys.has(step.onSuccessNext);
+          const missingError =
+            step.onErrorNext && !activeKeys.has(step.onErrorNext);
           return (
             <article
               key={key}
@@ -619,7 +697,11 @@ function LoopGraph({
                 `role-${roleValue(step.role)}`,
                 selectedStepKey === key ? "is-selected" : "",
                 inactive ? "is-inactive" : "",
-                dropTarget === key ? "is-drop-target" : "",
+                dropTarget === key
+                  ? dropRoute === "error"
+                    ? "is-drop-target is-drop-error"
+                    : "is-drop-target"
+                  : "",
                 dragging?.key === key ? "is-dragging" : "",
               ]
                 .filter(Boolean)
@@ -643,13 +725,16 @@ function LoopGraph({
               tabIndex={0}
               aria-label={`Step ${stepTitle(
                 step,
-              )}. Drag onto another step to set its handoff.`}
+              )}. Drag onto another step to set its success route; hold Shift to set its error route.`}
             >
               <header className="loop-node-head">
                 <span className={`loop-role role-${roleValue(step.role)}`}>
                   {roleLabel(step.role)}
                 </span>
                 {step.finalStep && <span className="loop-flag">final</span>}
+                {step.drainBefore && (
+                  <span className="loop-flag drain">drain</span>
+                )}
                 {inactive && <span className="loop-flag muted">inactive</span>}
               </header>
               <strong className="loop-node-title">{stepTitle(step)}</strong>
@@ -665,11 +750,28 @@ function LoopGraph({
                 <span className="mono">
                   #{step.stepKey} · order {step.stepOrder}
                 </span>
-                {step.nextStepKey ? (
-                  <span className="loop-handoff">→ {step.nextStepKey}</span>
-                ) : (
-                  <span className="loop-handoff muted">↩ orchestrator</span>
-                )}
+                <span className="loop-node-routes">
+                  <span
+                    className={`loop-handoff ${
+                      step.onSuccessNext ? "" : "muted"
+                    } ${missingSuccess ? "is-missing" : ""}`}
+                    title="Route after the step succeeds"
+                  >
+                    {step.onSuccessNext
+                      ? `ok → ${step.onSuccessNext}`
+                      : "ok ↩ order"}
+                  </span>
+                  <span
+                    className={`loop-handoff ${
+                      step.onErrorNext ? "error" : "muted"
+                    } ${missingError ? "is-missing" : ""}`}
+                    title="Route after the step fails"
+                  >
+                    {step.onErrorNext
+                      ? `err → ${step.onErrorNext}`
+                      : "err ⟲ retry"}
+                  </span>
+                </span>
               </footer>
             </article>
           );
@@ -686,15 +788,21 @@ function LoopGraph({
   );
 }
 
-function LoopSettings({ loop, agents, busy, onSave, onDelete }) {
+function LoopSettings({ loop, busy, onSave, onDelete }) {
   const [description, setDescription] = useState(loop.description || "");
   const [systemPrompt, setSystemPrompt] = useState(loop.systemPrompt || "");
-  const [orchestratorAgent, setOrchestratorAgent] = useState(
-    loop.orchestratorAgent || "",
-  );
   const [queue, setQueue] = useState(loop.queue || "");
   const [deadLetter, setDeadLetter] = useState(loop.deadLetterQueue || "");
   const [maxAttempts, setMaxAttempts] = useState(String(loop.maxAttempts ?? 3));
+  const [drainSettle, setDrainSettle] = useState(
+    loop.drainSettleMs == null ? "" : String(loop.drainSettleMs),
+  );
+  const [drainTimeout, setDrainTimeout] = useState(
+    loop.drainTimeoutMs == null ? "" : String(loop.drainTimeoutMs),
+  );
+  const [startTaskConsumer, setStartTaskConsumer] = useState(
+    Boolean(loop.startTaskConsumer),
+  );
   const [active, setActive] = useState(loop.active !== false);
   const [formError, setFormError] = useState("");
 
@@ -708,10 +816,12 @@ function LoopSettings({ loop, agents, busy, onSave, onDelete }) {
     await onSave({
       description: description.trim(),
       system_prompt: systemPrompt.trim(),
-      orchestrator_agent: orchestratorAgent.trim(),
       queue: queue.trim(),
       dead_letter_queue: deadLetter.trim(),
       max_attempts: Math.max(1, Number(maxAttempts) || 1),
+      drain_settle_ms: numberOrNull(drainSettle),
+      drain_timeout_ms: numberOrNull(drainTimeout),
+      start_task_consumer: startTaskConsumer,
       active,
     });
   }
@@ -728,27 +838,12 @@ function LoopSettings({ loop, agents, busy, onSave, onDelete }) {
       </div>
       <p className="muted mono">{loop.name}</p>
       <form className="admin-form" onSubmit={submit}>
-        <datalist id="loop-orchestrator-agents">
-          {agents.map((agent) => (
-            <option key={agent.id ?? agent.beanName} value={agent.beanName} />
-          ))}
-        </datalist>
         <label>
           Description
           <textarea
             value={description}
             onChange={(event) => setDescription(event.target.value)}
             placeholder="What this loop builds"
-          />
-        </label>
-        <label>
-          Orchestrator agent
-          <input
-            type="text"
-            list="loop-orchestrator-agents"
-            value={orchestratorAgent}
-            onChange={(event) => setOrchestratorAgent(event.target.value)}
-            spellCheck={false}
           />
         </label>
         <label>
@@ -798,6 +893,36 @@ function LoopSettings({ loop, agents, busy, onSave, onDelete }) {
             Loop active
           </label>
         </div>
+        <div className="form-row">
+          <label>
+            Drain settle (ms)
+            <input
+              type="number"
+              min="0"
+              value={drainSettle}
+              onChange={(event) => setDrainSettle(event.target.value)}
+              placeholder="Use loop default"
+            />
+          </label>
+          <label>
+            Drain timeout (ms)
+            <input
+              type="number"
+              min="0"
+              value={drainTimeout}
+              onChange={(event) => setDrainTimeout(event.target.value)}
+              placeholder="0 = wait indefinitely"
+            />
+          </label>
+        </div>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={startTaskConsumer}
+            onChange={(event) => setStartTaskConsumer(event.target.checked)}
+          />
+          Start in-process task consumer
+        </label>
         <p className="form-error" role="alert">
           {formError}
         </p>
@@ -827,14 +952,24 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, onShowLoop
   const [instruction, setInstruction] = useState(step.instruction || "");
   const [targetFile, setTargetFile] = useState(step.targetFile || "");
   const [specFile, setSpecFile] = useState(step.specFile || "");
-  const [nextStepKey, setNextStepKey] = useState(step.nextStepKey || "");
+  const [onSuccessNext, setOnSuccessNext] = useState(
+    step.onSuccessNext || "",
+  );
+  const [onErrorNext, setOnErrorNext] = useState(step.onErrorNext || "");
+  const [drainBefore, setDrainBefore] = useState(Boolean(step.drainBefore));
   const [finalStep, setFinalStep] = useState(Boolean(step.finalStep));
   const [active, setActive] = useState(step.active !== false);
   const [formError, setFormError] = useState("");
 
-  const nextOptions = steps.filter((candidate) => candidate.stepKey !== step.stepKey);
-  const knownNext = nextOptions.some(
-    (candidate) => candidate.stepKey === nextStepKey,
+  const linkOptions = steps.filter(
+    (candidate) =>
+      candidate.stepKey !== step.stepKey && candidate.active !== false,
+  );
+  const knownSuccess = linkOptions.some(
+    (candidate) => candidate.stepKey === onSuccessNext,
+  );
+  const knownError = linkOptions.some(
+    (candidate) => candidate.stepKey === onErrorNext,
   );
 
   async function submit(event) {
@@ -857,7 +992,9 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, onShowLoop
       instruction: instruction.trim(),
       target_file: targetFile.trim(),
       spec_file: specFile.trim(),
-      next_step_key: nextStepKey,
+      on_success_next: onSuccessNext,
+      on_error_next: onErrorNext,
+      drain_before: drainBefore,
       final_step: finalStep,
       active,
     });
@@ -947,22 +1084,47 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, onShowLoop
           </label>
         </div>
         <label>
-          Next handoff
+          On success
           <select
-            value={nextStepKey}
-            onChange={(event) => setNextStepKey(event.target.value)}
+            value={onSuccessNext}
+            onChange={(event) => setOnSuccessNext(event.target.value)}
           >
-            <option value="">Orchestrator order (default)</option>
-            {nextOptions.map((candidate) => (
+            <option value="">Next step in order (default)</option>
+            {linkOptions.map((candidate) => (
               <option key={candidate.stepKey} value={candidate.stepKey}>
                 {candidate.stepKey} · {stepTitle(candidate)}
               </option>
             ))}
-            {nextStepKey && !knownNext && (
-              <option value={nextStepKey}>{nextStepKey} · missing step</option>
+            {onSuccessNext && !knownSuccess && (
+              <option value={onSuccessNext}>
+                {onSuccessNext} · inactive or missing step
+              </option>
             )}
           </select>
         </label>
+        <label>
+          On failure
+          <select
+            value={onErrorNext}
+            onChange={(event) => setOnErrorNext(event.target.value)}
+          >
+            <option value="">Retry this step (default)</option>
+            {linkOptions.map((candidate) => (
+              <option key={candidate.stepKey} value={candidate.stepKey}>
+                {candidate.stepKey} · {stepTitle(candidate)}
+              </option>
+            ))}
+            {onErrorNext && !knownError && (
+              <option value={onErrorNext}>
+                {onErrorNext} · inactive or missing step
+              </option>
+            )}
+          </select>
+        </label>
+        <p className="muted loop-hint">
+          A success route wins over “final”; a failure route skips the
+          automatic retry.
+        </p>
         <div className="form-row">
           <label className="check-row">
             <input
@@ -981,6 +1143,14 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, onShowLoop
             Step active
           </label>
         </div>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={drainBefore}
+            onChange={(event) => setDrainBefore(event.target.checked)}
+          />
+          Drain task queue before running
+        </label>
         <p className="form-error" role="alert">
           {formError}
         </p>
@@ -1249,7 +1419,9 @@ export default function LoopPage({ apiBase, health }) {
           agent_name: agentName,
           role: "agent",
           step_order: order,
-          next_step_key: null,
+          on_success_next: null,
+          on_error_next: null,
+          drain_before: false,
           final_step: false,
         }),
       `${agentName} added to the loop.`,
@@ -1260,16 +1432,20 @@ export default function LoopPage({ apiBase, health }) {
     setSelectedStepKey(created.stepKey);
   }
 
-  async function connectSteps(sourceKey, targetKey) {
+  async function connectSteps(sourceKey, targetKey, route) {
     if (!selectedLoop || busy) return;
     const source = steps.find((step) => step.stepKey === sourceKey);
-    if (!source || source.nextStepKey === targetKey) return;
+    const field = route === "error" ? "onErrorNext" : "onSuccessNext";
+    const payloadKey = route === "error" ? "on_error_next" : "on_success_next";
+    if (!source || source[field] === targetKey) return;
     const result = await runMutation(
       () =>
         updateLoopStep(apiBase, selectedLoop.name, sourceKey, {
-          next_step_key: targetKey,
+          [payloadKey]: targetKey,
         }),
-      `${stepTitle(source)} now hands off to ${targetKey}.`,
+      `${stepTitle(source)} now hands off to ${targetKey} ${
+        route === "error" ? "after a failure" : "on success"
+      }.`,
     );
     if (!result.ok || !result.value) return;
     const updated = result.value;
@@ -1283,34 +1459,30 @@ export default function LoopPage({ apiBase, health }) {
   async function clearConnection(sourceKey) {
     if (!selectedLoop || busy) return;
     const source = steps.find((step) => step.stepKey === sourceKey);
-    if (!source || !source.nextStepKey) return;
+    if (!source || (!source.onSuccessNext && !source.onErrorNext)) return;
     const result = await runMutation(
       () =>
         updateLoopStep(apiBase, selectedLoop.name, sourceKey, {
-          next_step_key: "",
+          on_success_next: "",
+          on_error_next: "",
         }),
-      `${stepTitle(source)} now returns control to the orchestrator.`,
+      `${stepTitle(source)} now uses the default routing.`,
     );
     if (!result.ok || !result.value) return;
-    if (result.value.nextStepKey) {
-      // An older backend treats a blank next_step_key as "keep the current
-      // one"; say so instead of silently leaving the old handoff in place.
-      setNotice("");
-      setError(
-        "The backend kept the previous handoff. Clearing a connection needs the updated loops API.",
-      );
-      setSteps((previous) =>
-        previous.map((candidate) =>
-          candidate.stepKey === sourceKey ? result.value : candidate,
-        ),
-      );
-      return;
-    }
+    const updated = result.value;
     setSteps((previous) =>
       previous.map((candidate) =>
-        candidate.stepKey === sourceKey ? result.value : candidate,
+        candidate.stepKey === sourceKey ? updated : candidate,
       ),
     );
+    if (updated.onSuccessNext || updated.onErrorNext) {
+      // An older backend treats blank links as "keep the current one"; say so
+      // instead of silently leaving the old routes in place.
+      setNotice("");
+      setError(
+        "The backend kept the previous routes. Clearing connections needs the success/error route API.",
+      );
+    }
   }
 
   const activeStepCount = steps.filter((step) => step.active !== false).length;
@@ -1320,8 +1492,8 @@ export default function LoopPage({ apiBase, health }) {
       <aside className="loop-sidebar" aria-label="Agentic loops and agents">
         <h2>Agentic loops</h2>
         <p className="side-note">
-          The orchestrator runs a loop's steps in order and follows explicit
-          handoffs when a step defines one.
+          The orchestrator runs steps in order unless a step defines a success
+          or error route.
         </p>
         {status === "ready" && loops.length > 0 && (
           <label className="loop-picker-label">
@@ -1348,12 +1520,19 @@ export default function LoopPage({ apiBase, health }) {
         />
         <div className="side-note loop-legend">
           <p>
-            <span className="legend-line solid" aria-hidden="true" /> explicit
-            handoff
+            <span className="legend-line success" aria-hidden="true" /> success
+            route
+          </p>
+          <p>
+            <span className="legend-line error" aria-hidden="true" /> error route
           </p>
           <p>
             <span className="legend-line dashed" aria-hidden="true" />{" "}
             orchestrator order
+          </p>
+          <p className="loop-legend-hint">
+            Drag to set success · Shift-drag for error · drop on the
+            orchestrator to reset
           </p>
         </div>
         <p className={`side-note admin-health health-${health.state}`}>
@@ -1383,7 +1562,7 @@ export default function LoopPage({ apiBase, health }) {
           <p className="subtitle">
             {selectedLoop
               ? selectedLoop.description ||
-                "Configure the orchestrator and drag between step cards to set handoffs."
+                "Drag between step cards to set success routes; hold Shift for error routes."
               : "Configured flows that the central orchestrator runs."}
           </p>
           {selectedLoop && (
@@ -1453,8 +1632,8 @@ export default function LoopPage({ apiBase, health }) {
               selectedStepKey={selectedStepKey}
               onSelectStep={setSelectedStepKey}
               onSelectLoop={() => setSelectedStepKey(null)}
-              onConnect={(sourceKey, targetKey) =>
-                void connectSteps(sourceKey, targetKey)
+              onConnect={(sourceKey, targetKey, route) =>
+                void connectSteps(sourceKey, targetKey, route)
               }
               onClearConnection={(sourceKey) =>
                 void clearConnection(sourceKey)
@@ -1477,7 +1656,6 @@ export default function LoopPage({ apiBase, health }) {
                 <LoopSettings
                   key={`${selectedLoop.name}-${selectedLoop.updatedAt || ""}`}
                   loop={selectedLoop}
-                  agents={agents}
                   busy={busy}
                   onSave={saveLoop}
                   onDelete={() => void removeLoop()}
