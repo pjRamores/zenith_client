@@ -408,6 +408,10 @@ function LoopGraph({
   const [boxes, setBoxes] = useState({ orchestrator: null, steps: {} });
   const [dragging, setDragging] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
+  const renderCountRef = useRef(0);
+  renderCountRef.current += 1;
+  if (renderCountRef.current % 200 === 0)
+    console.log("LoopGraph renders", renderCountRef.current);
   const [layout, setLayout] = useState({});
   const [moving, setMoving] = useState(null);
   const loadedLoopRef = useRef(null);
@@ -485,9 +489,9 @@ function LoopGraph({
     // and scrolling work when cards are repositioned beyond the viewport.
     const pad = 32;
     const parentWidth = canvas.parentNode ? canvas.parentNode.clientWidth : 0;
-    const minWidth = `${Math.max(maxX + pad, parentWidth, 320)}px`;
+    const minWidth = `${Math.max(Math.ceil(maxX + pad), parentWidth, 320)}px`;
     if (canvas.style.minWidth !== minWidth) canvas.style.minWidth = minWidth;
-    const minHeight = `${Math.max(maxY + pad, 320)}px`;
+    const minHeight = `${Math.max(Math.ceil(maxY + pad), 320)}px`;
     if (canvas.style.minHeight !== minHeight) canvas.style.minHeight = minHeight;
     const svg = canvas.querySelector(".loop-edges");
     if (svg) {
@@ -517,13 +521,10 @@ function LoopGraph({
     };
     schedule();
     const canvas = canvasRef.current;
-    const observer = new ResizeObserver(schedule);
-    if (canvas) observer.observe(canvas);
     window.addEventListener("resize", schedule);
     canvas?.addEventListener("scroll", schedule);
     return () => {
       cancelAnimationFrame(frame);
-      observer.disconnect();
       window.removeEventListener("resize", schedule);
       canvas?.removeEventListener("scroll", schedule);
     };
