@@ -620,9 +620,14 @@ function LoopGraph({
   const [boxes, setBoxes] = useState({
     orchestrator: null,
     steps: {},
+    maxRight: 720,
+    maxBottom: 480,
+  });
+  const [viewportSize, setViewportSize] = useState({
     width: 720,
     height: 480,
   });
+  const [zoom, setZoom] = useState(1);
   const [dragging, setDragging] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
   const [dropRoute, setDropRoute] = useState("success");
@@ -641,6 +646,11 @@ function LoopGraph({
   const [moving, setMoving] = useState(null);
 
   const layoutRef = useRef(layout);
+
+  function updateZoom(next) {
+    const clamped = Math.min(1.5, Math.max(0.5, next));
+    setZoom(Math.round(clamped * 10) / 10);
+  }
 
   useEffect(() => {
     layoutRef.current = layout;
@@ -672,8 +682,8 @@ function LoopGraph({
           if (!element || key === stepKey) continue;
           const rect = element.getBoundingClientRect();
           seeded[key] = {
-            x: Math.max(16, Math.round(rect.left - canvasRect.left)),
-            y: Math.max(16, Math.round(rect.top - canvasRect.top)),
+            x: Math.max(16, Math.round((rect.left - canvasRect.left) / zoom)),
+            y: Math.max(16, Math.round((rect.top - canvasRect.top) / zoom)),
           };
         }
       }
@@ -692,87 +702,89 @@ function LoopGraph({
       setLayout(seeded);
     }
     onClearPendingPlacement?.();
-  }, [pendingPlacement, steps, boxes, onClearPendingPlacement]);
+  }, [pendingPlacement, steps, boxes, zoom, onClearPendingPlacement]);
 
   const measure = useCallback(() => {
     const canvas = canvasRef.current;
-    const viewport = viewportRef.current;
     if (!canvas) return;
     const base = canvas.getBoundingClientRect();
     const stepBoxes = {};
-    let maxX = viewport ? viewport.clientWidth : 720;
-    let maxY = viewport ? viewport.clientHeight : 480;
+    let maxRight = 0;
+    let maxBottom = 0;
 
     const orchestratorElement = orchestratorRef.current;
     let orchestrator = null;
     if (orchestratorElement) {
       const rect = orchestratorElement.getBoundingClientRect();
       orchestrator = {
-        x: rect.left - base.left,
-        y: rect.top - base.top,
-        w: rect.width,
-        h: rect.height,
+        x: (rect.left - base.left) / zoom,
+        y: (rect.top - base.top) / zoom,
+        w: rect.width / zoom,
+        h: rect.height / zoom,
       };
-      maxX = Math.max(maxX, orchestrator.x + orchestrator.w + 32);
-      maxY = Math.max(maxY, orchestrator.y + orchestrator.h + 48);
+      maxRight = Math.max(maxRight, orchestrator.x + orchestrator.w + 20);
+      maxBottom = Math.max(maxBottom, orchestrator.y + orchestrator.h + 24);
     }
 
     for (const [key, element] of nodeRefs.current) {
       if (!element) continue;
       const rect = element.getBoundingClientRect();
-      const x = rect.left - base.left;
-      const y = rect.top - base.top;
-      stepBoxes[key] = {
-        x,
-        y,
-        w: rect.width,
-        h: rect.height,
-      };
-      maxX = Math.max(maxX, x + rect.width + 48);
-      maxY = Math.max(maxY, y + rect.height + 64);
+      const x = (rect.left - base.left) / zoom;
+      const y = (rect.top - base.top) / zoom;
+      const w = rect.width / zoom;
+      const h = rect.height / zoom;
+      stepBoxes[key] = { x, y, w, h };
+      maxRight = Math.max(maxRight, x + w + 28);
+      maxBottom = Math.max(maxBottom, y + h + 36);
     }
-
-    const width = Math.ceil(maxX);
-    const height = Math.ceil(maxY);
 
     setBoxes((previous) => {
       if (
         previous &&
-        previous.width === width &&
-        previous.height === height &&
+        Math.round(previous.maxRight) === Math.round(maxRight) &&
+        Math.round(previous.maxBottom) === Math.round(maxBottom) &&
         JSON.stringify(previous.orchestrator) === JSON.stringify(orchestrator) &&
         JSON.stringify(previous.steps) === JSON.stringify(stepBoxes)
       ) {
         return previous;
       }
-      return { orchestrator, steps: stepBoxes, width, height };
+      return { orchestrator, steps: stepBoxes, maxRight, maxBottom };
     });
-  }, []);
+  }, [zoom]);
 
   useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return undefined;
     let frame = 0;
-    const schedule = () => {
+
+    const syncViewportAndMeasure = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(measure);
+      frame = requestAnimationFrame(() => {
+        const w = viewport.clientWidth;
+        const h = viewport.clientHeight;
+        if (w > 0 && h > 0) {
+          setViewportSize((prev) =>
+            prev.width === w && prev.height === h ? prev : { width: w, height: h },
+          );
+        }
+        measure();
+      });
     };
-    schedule();
-    window.addEventListener("resize", schedule);
+
+    syncViewportAndMeasure();
+    window.addEventListener("resize", syncViewportAndMeasure);
     const observer =
       typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(schedule)
+        ? new ResizeObserver(syncViewportAndMeasure)
         : null;
-    if (observer && viewportRef.current) {
-      observer.observe(viewportRef.current);
-    }
-    if (observer && orchestratorRef.current) {
-      observer.observe(orchestratorRef.current);
-    }
+    observer?.observe(viewport);
+
     return () => {
       cancelAnimationFrame(frame);
-      window.removeEventListener("resize", schedule);
+      window.removeEventListener("resize", syncViewportAndMeasure);
       observer?.disconnect();
     };
-  }, [measure, steps, loop?.name, layout]);
+  }, [measure, steps, loop?.name, layout, zoom]);
 
   // Card position dragging (Pointer Events via the ⠿ move handle).
   useEffect(() => {
@@ -783,11 +795,11 @@ function LoopGraph({
       const rect = canvas.getBoundingClientRect();
       const nextX = Math.max(
         16,
-        Math.round(event.clientX - rect.left - moving.offsetX),
+        Math.round((event.clientX - rect.left) / zoom - moving.offsetX),
       );
       const nextY = Math.max(
         16,
-        Math.round(event.clientY - rect.top - moving.offsetY),
+        Math.round((event.clientY - rect.top) / zoom - moving.offsetY),
       );
       setLayout((previous) => {
         const next = {
@@ -810,7 +822,7 @@ function LoopGraph({
       window.removeEventListener("pointerup", handleUp);
       window.removeEventListener("pointercancel", handleUp);
     };
-  }, [moving]);
+  }, [moving, zoom]);
 
   // Port-to-card connection dragging (Pointer Events from ok / err ports).
   useEffect(() => {
@@ -838,8 +850,8 @@ function LoopGraph({
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      const x = event.clientX - rect.left;
-      const y = event.clientY - rect.top;
+      const x = (event.clientX - rect.left) / zoom;
+      const y = (event.clientY - rect.top) / zoom;
       const target = resolveTarget(event.clientX, event.clientY);
       setDropTarget(target);
       setDropRoute(connecting.route);
@@ -869,7 +881,7 @@ function LoopGraph({
       window.removeEventListener("pointerup", handleUp);
       window.removeEventListener("pointercancel", handleUp);
     };
-  }, [connecting, onConnect, onClearSingleConnection]);
+  }, [connecting, zoom, onConnect, onClearSingleConnection]);
 
   const activeSteps = steps.filter((step) => step.active !== false);
   const activeKeys = new Set(activeSteps.map((step) => step.stepKey));
@@ -1070,8 +1082,8 @@ function LoopGraph({
     if (canvas) {
       const rect = canvas.getBoundingClientRect();
       position = {
-        x: Math.max(16, Math.round(event.clientX - rect.left - 115)),
-        y: Math.max(16, Math.round(event.clientY - rect.top - 55)),
+        x: Math.max(16, Math.round((event.clientX - rect.left) / zoom - 115)),
+        y: Math.max(16, Math.round((event.clientY - rect.top) / zoom - 55)),
       };
     }
     onAddAgent(agent, position);
@@ -1090,8 +1102,8 @@ function LoopGraph({
       for (const [key, element] of nodeRefs.current) {
         const rect = element.getBoundingClientRect();
         seeded[key] = {
-          x: Math.max(16, Math.round(rect.left - canvasRect.left)),
-          y: Math.max(16, Math.round(rect.top - canvasRect.top)),
+          x: Math.max(16, Math.round((rect.left - canvasRect.left) / zoom)),
+          y: Math.max(16, Math.round((rect.top - canvasRect.top) / zoom)),
         };
       }
       layoutRef.current = seeded;
@@ -1101,8 +1113,8 @@ function LoopGraph({
     const cardRect = card.getBoundingClientRect();
     setMoving({
       key: step.stepKey,
-      offsetX: event.clientX - cardRect.left,
-      offsetY: event.clientY - cardRect.top,
+      offsetX: (event.clientX - cardRect.left) / zoom,
+      offsetY: (event.clientY - cardRect.top) / zoom,
     });
     event.preventDefault();
     event.stopPropagation();
@@ -1117,8 +1129,8 @@ function LoopGraph({
       sourceKey: step.stepKey,
       route,
       cursor: {
-        x: event.clientX - rect.left,
-        y: event.clientY - rect.top,
+        x: (event.clientX - rect.left) / zoom,
+        y: (event.clientY - rect.top) / zoom,
       },
       moved: false,
     });
@@ -1135,6 +1147,19 @@ function LoopGraph({
       // ignore
     }
   }
+
+  const baseViewportW = Math.max(480, Math.floor(viewportSize.width / zoom));
+  const baseViewportH = Math.max(420, Math.floor(viewportSize.height / zoom));
+  const maxLayoutRight = hasLayout
+    ? steps.reduce((max, step) => {
+        const pos = layout[step.stepKey];
+        return pos ? Math.max(max, pos.x + 280) : max;
+      }, 0)
+    : 0;
+  const stageWidth = Math.max(baseViewportW, maxLayoutRight);
+  const svgWidth = Math.max(stageWidth, Math.ceil(boxes.maxRight || 0));
+  const svgHeight = Math.max(baseViewportH, Math.ceil(boxes.maxBottom || 0));
+  const zoomPercent = Math.round(zoom * 100);
 
   const edgeGeometries = edges.map((edge) => {
     const from =
@@ -1162,37 +1187,83 @@ function LoopGraph({
           <span className="loop-sep" aria-hidden="true">·</span>
           <span>Drag <strong>⠿</strong> to reposition cards</span>
         </div>
-        {hasLayout && (
-          <button type="button" className="mini" onClick={resetLayout}>
-            Auto-arrange
-          </button>
-        )}
+        <div className="loop-toolbar-actions">
+          <div className="loop-zoom-controls" role="group" aria-label="Canvas zoom">
+            <button
+              type="button"
+              className="loop-zoom-btn"
+              onClick={() => updateZoom(zoom - 0.1)}
+              disabled={zoom <= 0.5}
+              title="Zoom out"
+              aria-label="Zoom out"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="loop-zoom-reset tabular"
+              onClick={() => updateZoom(1)}
+              disabled={zoom === 1}
+              title="Reset zoom to 100%"
+              aria-label={`Reset zoom from ${zoomPercent}% to 100%`}
+            >
+              {zoomPercent}%
+            </button>
+            <button
+              type="button"
+              className="loop-zoom-btn"
+              onClick={() => updateZoom(zoom + 0.1)}
+              disabled={zoom >= 1.5}
+              title="Zoom in"
+              aria-label="Zoom in"
+            >
+              +
+            </button>
+          </div>
+          {hasLayout && (
+            <button type="button" className="mini" onClick={resetLayout}>
+              Auto-arrange
+            </button>
+          )}
+        </div>
       </div>
 
       <div
         ref={viewportRef}
         className={`loop-canvas-viewport ${agentDropActive ? "is-agent-drop-active" : ""}`}
+        style={{
+          backgroundSize: `${Math.round(20 * zoom)}px ${Math.round(20 * zoom)}px`,
+        }}
         onDragOver={overCanvas}
         onDragLeave={leaveCanvas}
         onDrop={dropOnCanvas}
       >
         <div
-          ref={canvasRef}
-          className={`loop-canvas ${moving ? "is-moving" : ""} ${
-            connecting ? "is-connecting" : ""
-          }`}
+          className="loop-canvas-stage"
           style={{
-            minWidth: `${boxes.width}px`,
-            minHeight: `${boxes.height}px`,
+            width: `${Math.ceil(svgWidth * zoom)}px`,
+            height: `${Math.ceil(svgHeight * zoom)}px`,
           }}
-          aria-label="Agent flow canvas"
         >
-          <svg
-            className="loop-edges"
-            width={boxes.width}
-            height={boxes.height}
-            aria-hidden="true"
+          <div
+            ref={canvasRef}
+            className={`loop-canvas ${moving ? "is-moving" : ""} ${
+              connecting ? "is-connecting" : ""
+            }`}
+            style={{
+              width: `${stageWidth}px`,
+              minHeight: `${baseViewportH}px`,
+              transform: `scale(${zoom})`,
+              transformOrigin: "0 0",
+            }}
+            aria-label="Agent flow canvas"
           >
+            <svg
+              className="loop-edges"
+              width={svgWidth}
+              height={svgHeight}
+              aria-hidden="true"
+            >
             <defs>
               <marker
                 id="loop-arrow-success"
@@ -1494,6 +1565,7 @@ function LoopGraph({
               step.
             </p>
           )}
+          </div>
         </div>
       </div>
     </div>
@@ -2621,9 +2693,11 @@ export default function LoopPage({ apiBase, health }) {
     <div className={`loop-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
       <button
         type="button"
-        className="loop-panel-toggle"
+        className="panel-toggle"
         onClick={() => setSidebarCollapsed((value) => !value)}
+        aria-expanded={!sidebarCollapsed}
         aria-label={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
+        title={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
       >
         {sidebarCollapsed ? "›" : "‹"}
       </button>

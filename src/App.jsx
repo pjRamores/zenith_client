@@ -389,6 +389,7 @@ function saveSelection(base, projectId, sessionId) {
 
 function App() {
   const [view, setView] = useState("chat");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [apiBase, setApiBase] = useState(getDefaultApiBase());
   const [health, setHealth] = useState({ state: "checking", agent: "" });
   const [messages, setMessages] = useState([]);
@@ -1183,7 +1184,17 @@ function App() {
       ) : view === "loops" ? (
         <LoopPage apiBase={apiBase} health={health} />
       ) : (
-        <div className="app-shell">
+        <div className={`app-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
+          <button
+            type="button"
+            className="panel-toggle"
+            onClick={() => setSidebarCollapsed((value) => !value)}
+            aria-expanded={!sidebarCollapsed}
+            aria-label={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
+            title={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
+          >
+            {sidebarCollapsed ? "›" : "‹"}
+          </button>
           <aside className="sidebar" aria-label="Projects and sessions">
             <div className="sidebar-head">
               <h2>Library</h2>

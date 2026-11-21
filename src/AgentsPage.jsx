@@ -1404,6 +1404,7 @@ export default function AgentsPage({ apiBase, health }) {
   const [selectedAgentId, setSelectedAgentId] = useState(null);
   const [agentQuery, setAgentQuery] = useState("");
   const [agentOpen, setAgentOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const agentPickerRef = useRef(null);
   const loadRef = useRef(0);
 
@@ -2045,7 +2046,17 @@ export default function AgentsPage({ apiBase, health }) {
   }
 
   return (
-    <div className="admin-shell">
+    <div className={`admin-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
+      <button
+        type="button"
+        className="panel-toggle"
+        onClick={() => setSidebarCollapsed((value) => !value)}
+        aria-expanded={!sidebarCollapsed}
+        aria-label={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
+        title={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
+      >
+        {sidebarCollapsed ? "›" : "‹"}
+      </button>
       <aside className="admin-sidebar" aria-label="Agent management sections">
         <h2>LLM Admin</h2>
         <nav className="admin-nav">
