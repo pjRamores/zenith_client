@@ -398,6 +398,7 @@ function LoopGraph({
   selectedStepKey,
   onSelectStep,
   onSelectLoop,
+  onToggleLoopSettings,
   onConnect,
   onClearConnection,
   onAddAgent,
@@ -405,6 +406,7 @@ function LoopGraph({
   const canvasRef = useRef(null);
   const orchestratorRef = useRef(null);
   const nodeRefs = useRef(new Map());
+  const lastClickRef = useRef({ key: null, time: 0 });
   const [boxes, setBoxes] = useState({ orchestrator: null, steps: {} });
   const [dragging, setDragging] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
@@ -880,7 +882,19 @@ function LoopGraph({
               onDragOver={(event) => overStep(event, step)}
               onDragLeave={(event) => leaveStep(event, step)}
               onDrop={(event) => dropOnStep(event, step)}
-              onClick={() => onSelectStep(key)}
+              onClick={() => {
+                const now = Date.now();
+                if (
+                  lastClickRef.current.key === key &&
+                  now - lastClickRef.current.time < 350
+                ) {
+                  onToggleLoopSettings?.();
+                  lastClickRef.current = { key: null, time: 0 };
+                } else {
+                  onSelectStep(key);
+                  lastClickRef.current = { key, time: now };
+                }
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
@@ -1359,6 +1373,7 @@ export default function LoopPage({ apiBase, health }) {
   const [stepsLoading, setStepsLoading] = useState(false);
   const [selectedStepKey, setSelectedStepKey] = useState(null);
   const [showLoopSettings, setShowLoopSettings] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const loadRef = useRef(0);
   const stepsRef = useRef(0);
 
@@ -1664,7 +1679,7 @@ export default function LoopPage({ apiBase, health }) {
   const activeStepCount = steps.filter((step) => step.active !== false).length;
 
   return (
-    <div className="loop-shell">
+    <div className={`loop-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
       <aside className="loop-sidebar" aria-label="Agentic loops and agents">
         <h2>Agentic loops</h2>
         <p className="side-note">
@@ -1758,6 +1773,15 @@ export default function LoopPage({ apiBase, health }) {
               </button>
             </div>
           )}
+          <div className="loop-header-actions">
+            <button
+              type="button"
+              className="mini"
+              onClick={() => setSidebarCollapsed((value) => !value)}
+            >
+              {sidebarCollapsed ? "Show panel" : "Hide panel"}
+            </button>
+          </div>
         </header>
 
         {notice && (
@@ -1819,6 +1843,7 @@ export default function LoopPage({ apiBase, health }) {
               selectedStepKey={selectedStepKey}
               onSelectStep={setSelectedStepKey}
               onSelectLoop={() => setSelectedStepKey(null)}
+              onToggleLoopSettings={() => setShowLoopSettings((value) => !value)}
               onConnect={(sourceKey, targetKey, route) =>
                 void connectSteps(sourceKey, targetKey, route)
               }

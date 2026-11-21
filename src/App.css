@@ -1207,6 +1207,14 @@
   background: #fff;
 }
 
+.loop-shell.is-sidebar-collapsed {
+  grid-template-columns: 0px minmax(0, 1fr);
+}
+
+.loop-shell.is-sidebar-collapsed .loop-sidebar {
+  display: none;
+}
+
 .loop-sidebar {
   border-right: 1px solid #e3e3e0;
   padding: 20px 12px 16px;
