@@ -1462,36 +1462,85 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
   padding: 24px;
 }
 
 .loop-modal {
-  width: min(640px, 100%);
-  max-height: 85vh;
+  width: min(680px, 100%);
+  max-height: 88vh;
   overflow-y: auto;
   background: #fff;
-  border-radius: 12px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
-  padding: 20px;
+  border-radius: 16px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.3);
+  padding: 24px 26px;
 }
 
 .loop-modal-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  margin-bottom: 12px;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #ececea;
 }
 
 .loop-modal-head h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.loop-modal-subtitle {
+  margin: 4px 0 0;
+  font-size: 12px;
 }
 
 .loop-modal .loop-inspector-card {
   border: none;
   box-shadow: none;
   padding: 0;
+}
+
+.loop-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.loop-settings-form .form-row {
+  gap: 12px;
+}
+
+.loop-drain-fieldset {
+  border: 1px dashed #d4d4d0;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 0;
+}
+
+.loop-drain-fieldset legend {
+  padding: 0 6px;
+  color: #0f766e;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.loop-settings-name {
+  margin: 0;
+  font-size: 13px;
+}
+
+.loop-modal .form-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  padding-top: 8px;
+  border-top: 1px solid #ececea;
 }
 
 .loop-edges {

@@ -1002,7 +1002,6 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
   return (
     <section className="loop-inspector-card">
       <div className="card-head">
-        <h3>Loop settings</h3>
         <span
           className={`badge ${active ? "badge-on" : "badge-off"}`}
         >
@@ -1010,7 +1009,7 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
         </span>
       </div>
       <p className="muted mono">{loop.name}</p>
-      <form className="admin-form" onSubmit={submit}>
+      <form className="admin-form loop-settings-form" onSubmit={submit}>
         <label>
           Description
           <textarea
@@ -1066,9 +1065,11 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
             Loop active
           </label>
         </div>
-        <div className="form-row">
-          <label>
-            Drain settle (ms)
+        <fieldset className="loop-drain-fieldset">
+          <legend>Drain settings</legend>
+          <div className="form-row">
+            <label>
+              Drain settle (ms)
             <input
               type="number"
               min="0"
@@ -1096,6 +1097,7 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
           />
           Start in-process task consumer
         </label>
+        </fieldset>
         <p className="form-error" role="alert">
           {formError}
         </p>
@@ -1851,7 +1853,12 @@ export default function LoopPage({ apiBase, health }) {
                   onClick={(event) => event.stopPropagation()}
                 >
                   <div className="loop-modal-head">
-                    <h3>Loop settings</h3>
+                    <div>
+                      <h3>Loop settings</h3>
+                      <p className="muted mono loop-modal-subtitle">
+                        {selectedLoop.name}
+                      </p>
+                    </div>
                     <button
                       type="button"
                       className="mini"
