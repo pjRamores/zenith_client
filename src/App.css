@@ -1471,7 +1471,7 @@
   width: min(680px, 100%);
   max-height: 88vh;
   overflow-y: auto;
-  background: #fff;
+  background: #fafaf7;
   border-radius: 16px;
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.3);
   padding: 24px 26px;
@@ -2352,4 +2352,40 @@
     border-color: #3a3a35;
     color: #a8a8a3;
   }
+}
+
+/* loop settings modal polish */
+.loop-modal .loop-inspector-card .card-head span.badge {
+  font-size: 11px;
+}
+
+.loop-settings-form label {
+  color: #262626;
+  font-weight: 500;
+}
+
+.loop-settings-form .loop-drain-fieldset {
+  background: #ffffff;
+  border-color: #cfcfc9;
+}
+
+.loop-settings-form .loop-drain-fieldset legend {
+  color: #0b5f5a;
+}
+
+.loop-modal-head h3 {
+  color: #1a1a1a;
+}
+
+.loop-modal-subtitle {
+  color: #555;
+}
+
+.loop-modal .form-actions {
+  border-top-color: #d8d8d2;
+}
+
+.loop-modal .form-error {
+  color: #b91c1c;
+  font-weight: 500;
 }
