@@ -1516,11 +1516,6 @@ export default function AgentsPage({ apiBase, health }) {
     () => new Map(providers.map((provider) => [String(provider.id), provider])),
     [providers],
   );
-  const instancesById = useMemo(
-    () => new Map(instances.map((instance) => [String(instance.id), instance])),
-    [instances],
-  );
-
   function instanceDetail(instance) {
     if (!instance) return "Unknown instance";
     const account =
@@ -1672,24 +1667,6 @@ export default function AgentsPage({ apiBase, health }) {
             }).length}{" "}
             of {agents.length} agents
           </p>
-          {selectedAgent && (
-            <p className="muted mono agent-picker-summary">
-              {selectedAgent.className}
-            </p>
-          )}
-          {selectedAgent && (
-            <p className="muted agent-picker-chain">
-              {agentMappings(selectedAgent)
-                .filter((mapping) => mapping.active !== false)
-                .map((mapping) => {
-                  const instance = instancesById.get(
-                    String(mappingInstanceId(mapping) ?? ""),
-                  );
-                  return instance ? instance.name || instanceLabel(instance) : "?";
-                })
-                .join(" → ") || "No active LLM mappings"}
-            </p>
-          )}
         </div>
         {selectedAgent ? (
           <AgentEditor

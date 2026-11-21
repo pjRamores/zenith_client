@@ -749,6 +749,32 @@
 
 .agent-combobox-input {
   width: 100%;
+  border: 1px solid #d4d4d0;
+  border-radius: 8px;
+  padding: 8px 34px 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  background: #fff;
+  color: inherit;
+  box-sizing: border-box;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.agent-combobox-input:focus {
+  outline: none;
+  border-color: #0f766e;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.12);
+}
+
+.agent-combobox::after {
+  content: "▾";
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: #888;
+  font-size: 12px;
 }
 
 .agent-combobox-list {
@@ -757,15 +783,15 @@
   left: 0;
   right: 0;
   z-index: 20;
-  max-height: 260px;
+  max-height: 240px;
   overflow-y: auto;
   margin: 0;
   padding: 4px;
   list-style: none;
-  border: 1px solid #e3e3e0;
+  border: 1px solid #d4d4d0;
   border-radius: 8px;
   background: #fff;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1);
 }
 
 .agent-combobox-list li {
@@ -776,20 +802,23 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  font-size: 13px;
 }
 
-.agent-combobox-list li:hover,
-.agent-combobox-list li.is-selected {
+.agent-combobox-list li:hover {
   background: #f1f5f4;
 }
 
 .agent-combobox-list li.is-selected {
-  font-weight: 650;
+  background: #e6f4f1;
+  font-weight: 600;
+  color: #0f766e;
 }
 
 .agent-combobox-empty {
   color: #888;
   cursor: default;
+  font-style: italic;
 }
 
 .agent-combobox-name {
@@ -1842,12 +1871,31 @@
   .agent-combobox-list {
     background: #191917;
     border-color: #2e2e2b;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   }
 
-  .agent-combobox-list li:hover,
-  .agent-combobox-list li.is-selected {
+  .agent-combobox-input {
+    background: #191917;
+    border-color: #2e2e2b;
+    color: #e8e8e6;
+  }
+
+  .agent-combobox-input:focus {
+    border-color: #5ec4b8;
+    box-shadow: 0 0 0 2px rgba(94, 196, 184, 0.12);
+  }
+
+  .agent-combobox-list li:hover {
     background: #22221f;
+  }
+
+  .agent-combobox-list li.is-selected {
+    background: #1a3330;
+    color: #5ec4b8;
+  }
+
+  .agent-combobox::after {
+    color: #888;
   }
 
   .agent-combobox-empty {
