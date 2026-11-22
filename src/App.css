@@ -1847,7 +1847,34 @@ textarea:focus-visible,
 .loop-header-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.loop-unsaved-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.loop-unsaved-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.loop-save-btn {
+  padding: 6px 14px;
+  font-size: 12.5px;
 }
 
 .loop-layout {
@@ -2112,6 +2139,30 @@ textarea:focus-visible,
   background: var(--danger);
   color: #ffffff;
   transform: translate(-50%, -50%) scale(1.06);
+}
+
+/* Sequence number badge centered along each orchestrator order link */
+.loop-edge-seq {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: var(--shadow-sm);
+  pointer-events: auto;
+  user-select: none;
 }
 
 .loop-orchestrator {

@@ -1247,38 +1247,468 @@ function rubberBandPath(from, cursor) {
   return `M ${sx} ${sy} C ${sx} ${c1y}, ${tx} ${c2y}, ${tx} ${ty}`;
 }
 
+const CARD_WIDTH = 248;
+const DEFAULT_CARD_HEIGHT = 176;
+
+/** Reads persisted free-canvas card positions for a loop from localStorage. */
+function readSavedLayout(loopName) {
+  if (!loopName) return {};
+  try {
+    const raw = window.localStorage.getItem(`zenith:loop-layout:${loopName}`);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Writes or removes persisted free-canvas card positions for a loop. */
+function writeSavedLayout(loopName, layout) {
+  if (!loopName) return;
+  try {
+    if (layout && Object.keys(layout).length > 0) {
+      window.localStorage.setItem(
+        `zenith:loop-layout:${loopName}`,
+        JSON.stringify(layout),
+      );
+    } else {
+      window.localStorage.removeItem(`zenith:loop-layout:${loopName}`);
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function cloneLoop(loop) {
+  return loop ? { ...loop } : null;
+}
+
+function cloneSteps(steps) {
+  return asArray(steps).map((step) => ({ ...step }));
+}
+
+function cloneLayout(layout) {
+  const out = {};
+  for (const [key, pos] of Object.entries(layout || {})) {
+    if (pos && typeof pos.x === "number" && typeof pos.y === "number") {
+      out[key] = { x: pos.x, y: pos.y };
+    }
+  }
+  return out;
+}
+
+function canonicalLoop(loop) {
+  if (!loop) return null;
+  return {
+    name: loop.name || "",
+    description: loop.description || "",
+    systemPrompt: loop.systemPrompt || "",
+    queue: loop.queue || "",
+    deadLetterQueue: loop.deadLetterQueue || "",
+    maxAttempts: Number(loop.maxAttempts ?? 3),
+    drainSettleMs: loop.drainSettleMs ?? null,
+    drainTimeoutMs: loop.drainTimeoutMs ?? null,
+    startTaskConsumer: Boolean(loop.startTaskConsumer),
+    active: loop.active !== false,
+  };
+}
+
+function canonicalStep(step) {
+  return {
+    stepKey: step.stepKey || "",
+    name: step.name || "",
+    agentName: step.agentName || "",
+    role: roleValue(step.role),
+    stepOrder: Number(step.stepOrder ?? 0),
+    instruction: step.instruction || "",
+    targetFile: step.targetFile || "",
+    specFile: step.specFile || "",
+    onSuccessNext: step.onSuccessNext || "",
+    onErrorNext: step.onErrorNext || "",
+    drainBefore: Boolean(step.drainBefore),
+    finalStep: Boolean(step.finalStep),
+    active: step.active !== false,
+  };
+}
+
+function canonicalLayout(layout) {
+  return Object.keys(layout || {})
+    .sort()
+    .map((key) => [
+      key,
+      Math.round(layout[key]?.x ?? 0),
+      Math.round(layout[key]?.y ?? 0),
+    ]);
+}
+
+function loopToPayload(loop) {
+  return {
+    description: (loop.description || "").trim(),
+    system_prompt: (loop.systemPrompt || "").trim(),
+    queue: (loop.queue || "").trim(),
+    dead_letter_queue: (loop.deadLetterQueue || "").trim(),
+    max_attempts: Math.max(1, Number(loop.maxAttempts) || 1),
+    drain_settle_ms: loop.drainSettleMs ?? null,
+    drain_timeout_ms: loop.drainTimeoutMs ?? null,
+    start_task_consumer: Boolean(loop.startTaskConsumer),
+    active: loop.active !== false,
+  };
+}
+
+function stepToUpdatePayload(step) {
+  return {
+    name: (step.name || "").trim(),
+    agent_name: (step.agentName || "").trim(),
+    role: roleValue(step.role),
+    step_order: Math.max(0, Number(step.stepOrder) || 0),
+    instruction: (step.instruction || "").trim(),
+    target_file: (step.targetFile || "").trim(),
+    spec_file: (step.specFile || "").trim(),
+    on_success_next: step.onSuccessNext || "",
+    on_error_next: step.onErrorNext || "",
+    drain_before: Boolean(step.drainBefore),
+    final_step: Boolean(step.finalStep),
+    active: step.active !== false,
+  };
+}
+
 /** Finds an open canvas coordinate when adding a step via button while in free layout. */
 function findOpenCanvasSlot(layout, steps, boxes) {
   const occupied = steps.map((step) => {
     const pos = layout[step.stepKey];
-    const box = boxes.steps[step.stepKey];
+    const box = boxes?.steps?.[step.stepKey];
     return {
       x: pos?.x ?? box?.x ?? 24,
       y: pos?.y ?? box?.y ?? 160,
-      w: box?.w ?? 248,
-      h: box?.h ?? 156,
+      w: box?.w ?? CARD_WIDTH,
+      h: box?.h ?? DEFAULT_CARD_HEIGHT,
     };
   });
-  const startY = boxes.orchestrator
-    ? Math.round(boxes.orchestrator.y + boxes.orchestrator.h + 28)
-    : 156;
-  const colWidth = 272;
-  const rowHeight = 186;
+  const startY = boxes?.orchestrator
+    ? Math.round(boxes.orchestrator.y + boxes.orchestrator.h + 44)
+    : 170;
+  const colWidth = CARD_WIDTH + 52;
+  const rowHeight = DEFAULT_CARD_HEIGHT + 44;
   for (let row = 0; row < 12; row += 1) {
     for (let col = 0; col < 3; col += 1) {
       const candidateX = 24 + col * colWidth;
       const candidateY = startY + row * rowHeight;
       const overlaps = occupied.some(
         (box) =>
-          candidateX < box.x + box.w + 18 &&
-          candidateX + 248 + 18 > box.x &&
-          candidateY < box.y + box.h + 18 &&
-          candidateY + 156 + 18 > box.y,
+          candidateX < box.x + box.w + 28 &&
+          candidateX + CARD_WIDTH + 28 > box.x &&
+          candidateY < box.y + box.h + 28 &&
+          candidateY + DEFAULT_CARD_HEIGHT + 28 > box.y,
       );
       if (!overlaps) return { x: candidateX, y: candidateY };
     }
   }
-  return { x: 24, y: startY + occupied.length * 40 };
+  return { x: 24, y: startY + occupied.length * 44 };
+}
+
+/** Resolves any card overlaps in a candidate layout while staying inside canvas bounds. */
+function resolveLayoutOverlaps(candidate, orderedKeys, boxes, minY) {
+  const out = {};
+  const placed = [];
+  const gapX = 52;
+  const gapY = 50;
+
+  for (const key of orderedKeys) {
+    const raw = candidate[key] || { x: 24, y: minY };
+    const w = boxes?.steps?.[key]?.w ?? CARD_WIDTH;
+    const h = boxes?.steps?.[key]?.h ?? DEFAULT_CARD_HEIGHT;
+    let x = Math.max(20, Math.round(raw.x));
+    let y = Math.max(minY, Math.round(raw.y));
+
+    let guard = 0;
+    while (guard < 24) {
+      const blocker = placed.find(
+        (b) =>
+          x < b.x + b.w + gapX &&
+          x + w + gapX > b.x &&
+          y < b.y + b.h + gapY &&
+          y + h + gapY > b.y,
+      );
+      if (!blocker) break;
+      if (guard % 2 === 0) {
+        x = Math.round(blocker.x + blocker.w + gapX);
+      } else {
+        y = Math.round(blocker.y + blocker.h + gapY);
+      }
+      guard += 1;
+    }
+
+    out[key] = { x, y };
+    placed.push({ key, x, y, w, h });
+  }
+  return out;
+}
+
+/** Estimates edge routing quality of a candidate layout (lower score is cleaner). */
+function scoreCandidateLayout(candidate, edges, boxes) {
+  let totalDist = 0;
+  let cardHits = 0;
+  const keys = Object.keys(candidate);
+
+  const centerOf = (key) => {
+    if (key === ORCHESTRATOR) {
+      const o = boxes?.orchestrator;
+      return o ? { x: o.x + o.w / 2, y: o.y + o.h / 2 } : { x: 380, y: 60 };
+    }
+    const pos = candidate[key];
+    const b = boxes?.steps?.[key];
+    return {
+      x: (pos?.x ?? 24) + (b?.w ?? CARD_WIDTH) / 2,
+      y: (pos?.y ?? 180) + (b?.h ?? DEFAULT_CARD_HEIGHT) / 2,
+    };
+  };
+
+  for (const edge of edges) {
+    if (edge.from === edge.to) continue;
+    const a = centerOf(edge.from);
+    const b = centerOf(edge.to);
+    totalDist += Math.hypot(b.x - a.x, b.y - a.y);
+
+    for (const k of keys) {
+      if (k === edge.from || k === edge.to) continue;
+      const box = {
+        x: candidate[k].x,
+        y: candidate[k].y,
+        w: boxes?.steps?.[k]?.w ?? CARD_WIDTH,
+        h: boxes?.steps?.[k]?.h ?? DEFAULT_CARD_HEIGHT,
+      };
+      if (segmentHitsBox(a.x, a.y, b.x, b.y, box, 12)) {
+        cardHits += 1;
+      }
+    }
+  }
+  return cardHits * 1200 + totalDist;
+}
+
+function layoutSignature(candidate, keys) {
+  return keys
+    .map((k) => `${k}:${Math.round((candidate[k]?.x ?? 0) / 16)},${Math.round((candidate[k]?.y ?? 0) / 16)}`)
+    .join("|");
+}
+
+/**
+ * Generates up to 5 best distinct non-overlapping card arrangements below the orchestrator.
+ */
+function generateLayoutCandidates(steps, edges, boxes, viewportWidth) {
+  const n = steps.length;
+  if (n === 0) return [];
+  const keys = steps.map((s) => s.stepKey);
+  const maxCardH = Math.max(
+    DEFAULT_CARD_HEIGHT,
+    ...keys.map((k) => Math.ceil(boxes?.steps?.[k]?.h ?? DEFAULT_CARD_HEIGHT)),
+  );
+  const orchBottom = boxes?.orchestrator
+    ? Math.round(boxes.orchestrator.y + boxes.orchestrator.h)
+    : 112;
+  const startY = Math.max(152, orchBottom + 56);
+  const availW = Math.max(660, (viewportWidth || 840) - 44);
+  const orchCenterX = boxes?.orchestrator
+    ? boxes.orchestrator.x + boxes.orchestrator.w / 2
+    : Math.max(360, availW / 2);
+
+  const cellW = CARD_WIDTH + 64;
+  const maxCols = Math.max(2, Math.min(4, Math.floor((availW + 48) / cellW)));
+
+  const buildGrid = (cols, staggerX = 0, snake = false, extraGapX = 64, extraGapY = 62) => {
+    const stepW = CARD_WIDTH + extraGapX;
+    const stepH = maxCardH + extraGapY;
+    const out = {};
+    const rows = Math.ceil(n / cols);
+    for (let r = 0; r < rows; r += 1) {
+      const rowStart = r * cols;
+      const rowKeys = keys.slice(rowStart, rowStart + cols);
+      if (snake && r % 2 === 1) rowKeys.reverse();
+      const rowSpan = rowKeys.length * CARD_WIDTH + Math.max(0, rowKeys.length - 1) * extraGapX;
+      const rowOriginX = Math.max(
+        20,
+        Math.round(orchCenterX - rowSpan / 2 + (r % 2 === 1 ? staggerX : 0)),
+      );
+      rowKeys.forEach((key, c) => {
+        out[key] = {
+          x: Math.round(rowOriginX + c * stepW),
+          y: Math.round(startY + r * stepH),
+        };
+      });
+    }
+    return resolveLayoutOverlaps(out, keys, boxes, startY);
+  };
+
+  // Strategy 1: Balanced Top-Down Grid
+  const balancedCols = clamp(Math.ceil(Math.sqrt(n)), 2, maxCols);
+  const candBalanced = buildGrid(balancedCols, 0, false, 68, 66);
+
+  // Strategy 2: Staggered Brick Matrix (clear vertical sightlines from orchestrator)
+  const candBrick = buildGrid(
+    Math.min(maxCols, Math.max(2, balancedCols)),
+    Math.round(cellW * 0.44),
+    false,
+    72,
+    66,
+  );
+
+  // Strategy 3: Topological Swimlanes (BFS depth from orchestrator/edges)
+  const depthMap = new Map();
+  const adj = new Map();
+  for (const k of keys) adj.set(k, []);
+  for (const edge of edges) {
+    if (edge.from === ORCHESTRATOR) {
+      if (!depthMap.has(edge.to)) depthMap.set(edge.to, 0);
+    } else if (adj.has(edge.from) && edge.to && edge.from !== edge.to) {
+      adj.get(edge.from).push(edge.to);
+    }
+  }
+  const queue = keys.filter((k) => depthMap.has(k));
+  if (queue.length === 0 && keys.length > 0) {
+    depthMap.set(keys[0], 0);
+    queue.push(keys[0]);
+  }
+  while (queue.length > 0) {
+    const curr = queue.shift();
+    const d = depthMap.get(curr) ?? 0;
+    for (const next of adj.get(curr) || []) {
+      if (!depthMap.has(next)) {
+        depthMap.set(next, d + 1);
+        queue.push(next);
+      }
+    }
+  }
+  let maxDepth = 0;
+  for (const k of keys) {
+    if (!depthMap.has(k)) depthMap.set(k, maxDepth);
+    maxDepth = Math.max(maxDepth, depthMap.get(k));
+  }
+  const tierGroups = new Map();
+  for (const k of keys) {
+    const d = depthMap.get(k) ?? 0;
+    const list = tierGroups.get(d) || [];
+    list.push(k);
+    tierGroups.set(d, list);
+  }
+  const rawTopo = {};
+  let cursorY = startY;
+  const sortedTiers = Array.from(tierGroups.keys()).sort((a, b) => a - b);
+  // If all nodes landed on tier 0 (all direct from orchestrator), group 2-3 per tier diagonally.
+  if (sortedTiers.length <= 1 && n > 2) {
+    const perRow = Math.min(3, Math.max(2, Math.ceil(n / 2)));
+    for (let i = 0; i < n; i += 1) {
+      const r = Math.floor(i / perRow);
+      const c = i % perRow;
+      const countInRow = Math.min(perRow, n - r * perRow);
+      const span = countInRow * CARD_WIDTH + (countInRow - 1) * 76;
+      rawTopo[keys[i]] = {
+        x: Math.max(24, Math.round(orchCenterX - span / 2 + c * (CARD_WIDTH + 76))),
+        y: Math.round(startY + r * (maxCardH + 74)),
+      };
+    }
+  } else {
+    for (const tier of sortedTiers) {
+      const tierKeys = tierGroups.get(tier) || [];
+      const rowCap = Math.max(2, maxCols);
+      for (let offset = 0; offset < tierKeys.length; offset += rowCap) {
+        const chunk = tierKeys.slice(offset, offset + rowCap);
+        const span = chunk.length * CARD_WIDTH + Math.max(0, chunk.length - 1) * 68;
+        const originX = Math.max(20, Math.round(orchCenterX - span / 2));
+        chunk.forEach((k, idx) => {
+          rawTopo[k] = { x: Math.round(originX + idx * (CARD_WIDTH + 68)), y: cursorY };
+        });
+        cursorY += maxCardH + 70;
+      }
+    }
+  }
+  const candTopo = resolveLayoutOverlaps(rawTopo, keys, boxes, startY);
+
+  // Strategy 4: Horseshoe / Serpentine Flow (ideal for feedback/retry loops)
+  const candHorseshoe = buildGrid(
+    Math.min(maxCols, Math.max(2, Math.ceil(n / 2))),
+    0,
+    true,
+    76,
+    72,
+  );
+
+  // Strategy 5: Dual-Column Spine with wide central routing corridor
+  const rawSpine = {};
+  const spineGapX = 112;
+  const spineSpan = CARD_WIDTH * 2 + spineGapX;
+  const spineLeftX = Math.max(20, Math.round(orchCenterX - spineSpan / 2));
+  const spineRightX = spineLeftX + CARD_WIDTH + spineGapX;
+  keys.forEach((k, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    rawSpine[k] = {
+      x: col === 0 ? spineLeftX : spineRightX,
+      y: Math.round(startY + row * (maxCardH + 58) + (col === 1 ? 26 : 0)),
+    };
+  });
+  const candSpine = resolveLayoutOverlaps(rawSpine, keys, boxes, startY);
+
+  // Strategy 6: Gentle Fan / V-Arc so orchestrator links fan outward without crossing
+  const rawArc = {};
+  const arcCols = Math.min(4, Math.max(2, n));
+  keys.forEach((k, idx) => {
+    const col = idx % arcCols;
+    const band = Math.floor(idx / arcCols);
+    const bandCount = Math.min(arcCols, n - band * arcCols);
+    const span = bandCount * CARD_WIDTH + Math.max(0, bandCount - 1) * 62;
+    const originX = Math.max(20, Math.round(orchCenterX - span / 2));
+    const normCenter = bandCount > 1 ? Math.abs(col - (bandCount - 1) / 2) / ((bandCount - 1) / 2) : 0;
+    const arcDrop = Math.round((1 - normCenter) * 48);
+    rawArc[k] = {
+      x: Math.round(originX + col * (CARD_WIDTH + 62)),
+      y: Math.round(startY + band * (maxCardH + 92) + arcDrop),
+    };
+  });
+  const candArc = resolveLayoutOverlaps(rawArc, keys, boxes, startY);
+
+  // Strategy 7: Cascading Diagonal Steps
+  const rawCascade = {};
+  keys.forEach((k, idx) => {
+    const band = idx % 3;
+    rawCascade[k] = {
+      x: Math.round(28 + band * Math.round((availW - CARD_WIDTH - 48) / 2)),
+      y: Math.round(startY + idx * Math.round(maxCardH * 0.56) + (band === 1 ? 18 : 0)),
+    };
+  });
+  const candCascade = resolveLayoutOverlaps(rawCascade, keys, boxes, startY);
+
+  const unique = [];
+  const seen = new Set();
+  for (const cand of [
+    candTopo,
+    candBalanced,
+    candBrick,
+    candHorseshoe,
+    candSpine,
+    candArc,
+    candCascade,
+  ]) {
+    const sig = layoutSignature(cand, keys);
+    if (!seen.has(sig)) {
+      seen.add(sig);
+      unique.push({
+        layout: cand,
+        score: scoreCandidateLayout(cand, edges, boxes),
+        sig,
+      });
+    }
+  }
+
+  unique.sort((a, b) => a.score - b.score);
+  return unique.slice(0, 5);
+}
+
+function pickRandomBestLayout(steps, edges, boxes, viewportWidth, currentLayout, hasLayout) {
+  const candidates = generateLayoutCandidates(steps, edges, boxes, viewportWidth);
+  if (candidates.length === 0) return null;
+  const orderedKeys = steps.map((s) => s.stepKey);
+  const currentSig = hasLayout ? layoutSignature(currentLayout, orderedKeys) : "";
+  const filtered = candidates.filter((c) => c.sig !== currentSig);
+  const pool = filtered.length > 0 ? filtered : candidates;
+  return pool[Math.floor(Math.random() * pool.length)] || null;
 }
 
 function NewLoopForm({ busy, onCreate }) {
@@ -1511,11 +1941,19 @@ function AgentPalette({ agents, busy, onAdd, onDragAgentStart, onDragAgentEnd })
 function LoopGraph({
   loop,
   steps,
+  layout,
   busy,
+  isDirty,
+  canUndo,
   selectedStepKey,
   draggingAgentName,
   pendingPlacement,
   onClearPendingPlacement,
+  onPreviewLayout,
+  onCommitLayout,
+  onUndo,
+  onReset,
+  onSave,
   onSelectStep,
   onEditStep,
   onSelectLoop,
@@ -1530,7 +1968,9 @@ function LoopGraph({
   const nodeRefs = useRef(new Map());
   const lastClickRef = useRef({ key: null, time: 0 });
   const movingRef = useRef(false);
+  const dragStartLayoutRef = useRef(null);
   const draggingStepRef = useRef(null);
+  const layoutRef = useRef(layout);
 
   const [boxes, setBoxes] = useState({
     orchestrator: null,
@@ -1549,19 +1989,11 @@ function LoopGraph({
   const [dropRoute, setDropRoute] = useState("success");
   const [agentDropActive, setAgentDropActive] = useState(false);
   const [connecting, setConnecting] = useState(null);
-  const [layout, setLayout] = useState(() => {
-    try {
-      const raw = window.localStorage.getItem(
-        `zenith:loop-layout:${loop?.name || ""}`,
-      );
-      return raw ? JSON.parse(raw) : {};
-    } catch {
-      return {};
-    }
-  });
   const [moving, setMoving] = useState(null);
 
-  const layoutRef = useRef(layout);
+  useEffect(() => {
+    layoutRef.current = layout;
+  }, [layout]);
 
   function updateZoom(next) {
     const clamped = Math.min(1.5, Math.max(0.5, next));
@@ -1579,22 +2011,9 @@ function LoopGraph({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isFullscreen]);
 
-  useEffect(() => {
-    layoutRef.current = layout;
-    if (!loop?.name) return;
-    try {
-      window.localStorage.setItem(
-        `zenith:loop-layout:${loop.name}`,
-        JSON.stringify(layout),
-      );
-    } catch {
-      // ignore quota errors
-    }
-  }, [layout, loop?.name]);
-
   const hasLayout = Object.keys(layout).length > 0;
 
-  // Place newly created steps either at the dropped coordinates or an open slot.
+  // Place newly created steps either at the dropped coordinates or an open slot (within the same draft batch).
   useEffect(() => {
     if (!pendingPlacement) return;
     const { stepKey, position } = pendingPlacement;
@@ -1626,10 +2045,10 @@ function LoopGraph({
         y: Math.max(16, Math.round(nextPos.y)),
       };
       layoutRef.current = seeded;
-      setLayout(seeded);
+      onPreviewLayout(seeded);
     }
     onClearPendingPlacement?.();
-  }, [pendingPlacement, steps, boxes, zoom, onClearPendingPlacement]);
+  }, [pendingPlacement, steps, boxes, zoom, onPreviewLayout, onClearPendingPlacement]);
 
   const measure = useCallback(() => {
     const canvas = canvasRef.current;
@@ -1728,18 +2147,25 @@ function LoopGraph({
         16,
         Math.round((event.clientY - rect.top) / zoom - moving.offsetY),
       );
-      setLayout((previous) => {
-        const next = {
-          ...previous,
-          [moving.key]: { x: nextX, y: nextY },
-        };
-        layoutRef.current = next;
-        return next;
-      });
+      const next = {
+        ...layoutRef.current,
+        [moving.key]: { x: nextX, y: nextY },
+      };
+      layoutRef.current = next;
+      onPreviewLayout(next);
     }
     function handleUp() {
       movingRef.current = false;
+      const prevLayout = dragStartLayoutRef.current;
+      dragStartLayoutRef.current = null;
       setMoving(null);
+      if (
+        prevLayout &&
+        JSON.stringify(canonicalLayout(prevLayout)) !==
+          JSON.stringify(canonicalLayout(layoutRef.current))
+      ) {
+        onCommitLayout(layoutRef.current, prevLayout);
+      }
     }
     window.addEventListener("pointermove", handleMove);
     window.addEventListener("pointerup", handleUp);
@@ -1749,7 +2175,7 @@ function LoopGraph({
       window.removeEventListener("pointerup", handleUp);
       window.removeEventListener("pointercancel", handleUp);
     };
-  }, [moving, zoom]);
+  }, [moving, zoom, onPreviewLayout, onCommitLayout]);
 
   // Port-to-card connection dragging (Pointer Events from ok / err ports).
   useEffect(() => {
@@ -1813,19 +2239,29 @@ function LoopGraph({
   const activeSteps = steps.filter((step) => step.active !== false);
   const activeKeys = new Set(activeSteps.map((step) => step.stepKey));
   const rawEdges = [];
-  if (activeSteps.length > 0) {
-    rawEdges.push({
-      id: "start",
-      from: ORCHESTRATOR,
-      to: activeSteps[0].stepKey,
-      kind: "order",
-      explicit: false,
-    });
-  }
+  let orderSequence = 0;
+
+  // All orchestration order links originate from the central ORCHESTRATOR card with sequence numbers.
   for (let index = 0; index < activeSteps.length; index += 1) {
     const step = activeSteps[index];
-    const defaultNext =
-      index < activeSteps.length - 1 ? activeSteps[index + 1] : null;
+    const prev = index > 0 ? activeSteps[index - 1] : null;
+    const prevOverridesNext =
+      prev &&
+      (prev.finalStep ||
+        (prev.onSuccessNext && activeKeys.has(prev.onSuccessNext)));
+
+    if (index === 0 || !prevOverridesNext) {
+      orderSequence += 1;
+      rawEdges.push({
+        id: `order:${step.stepKey}`,
+        from: ORCHESTRATOR,
+        to: step.stepKey,
+        kind: "order",
+        sequence: orderSequence,
+        explicit: false,
+      });
+    }
+
     if (step.onSuccessNext && activeKeys.has(step.onSuccessNext)) {
       rawEdges.push({
         id: `success:${step.stepKey}->${step.onSuccessNext}`,
@@ -1833,14 +2269,6 @@ function LoopGraph({
         to: step.onSuccessNext,
         kind: "success",
         explicit: true,
-      });
-    } else if (!step.finalStep && defaultNext) {
-      rawEdges.push({
-        id: `order:${step.stepKey}->${defaultNext.stepKey}`,
-        from: step.stepKey,
-        to: defaultNext.stepKey,
-        kind: "order",
-        explicit: false,
       });
     }
     if (step.onErrorNext && activeKeys.has(step.onErrorNext)) {
@@ -2022,6 +2450,7 @@ function LoopGraph({
     const canvas = canvasRef.current;
     if (!card || !canvas) return;
     movingRef.current = true;
+    dragStartLayoutRef.current = cloneLayout(layoutRef.current);
 
     const canvasRect = canvas.getBoundingClientRect();
     if (!hasLayout) {
@@ -2034,7 +2463,7 @@ function LoopGraph({
         };
       }
       layoutRef.current = seeded;
-      setLayout(seeded);
+      onPreviewLayout(seeded);
     }
 
     const cardRect = card.getBoundingClientRect();
@@ -2065,14 +2494,22 @@ function LoopGraph({
     event.stopPropagation();
   }
 
-  function resetLayout() {
-    layoutRef.current = {};
-    setLayout({});
-    try {
-      window.localStorage.removeItem(`zenith:loop-layout:${loop?.name || ""}`);
-    } catch {
-      // ignore
-    }
+  function regroupLayout() {
+    if (steps.length === 0 || busy) return;
+    const baseWidth = Math.max(520, Math.floor(viewportSize.width / zoom));
+    const picked = pickRandomBestLayout(
+      steps,
+      rawEdges,
+      boxes,
+      baseWidth,
+      layoutRef.current,
+      hasLayout,
+    );
+    if (!picked) return;
+
+    const prevLayout = cloneLayout(layoutRef.current);
+    layoutRef.current = picked.layout;
+    onCommitLayout(picked.layout, prevLayout, "Applied a regrouped canvas layout.");
   }
 
   const obstacles = [
@@ -2236,7 +2673,7 @@ function LoopGraph({
       recordUsedPort(edge.from, geom.fromPort, usedPortsMap);
       recordUsedPort(edge.to, geom.toPort, usedPortsMap);
       if (geom.segments) routedSegments.push(...geom.segments);
-      if (edge.explicit) {
+      if (edge.explicit || edge.kind === "order") {
         placedChips.push({ x: geom.midX, y: geom.midY });
       }
     }
@@ -2312,10 +2749,46 @@ function LoopGraph({
               +
             </button>
           </div>
-          {hasLayout && (
-            <button type="button" className="mini" onClick={resetLayout}>
-              Auto-arrange
+          {steps.length > 0 && (
+            <button
+              type="button"
+              className="mini"
+              disabled={busy}
+              onClick={regroupLayout}
+              title="Generate 5 optimal layouts and apply one randomly — click again to try another"
+            >
+              Regroup
             </button>
+          )}
+          {isFullscreen && (
+            <>
+              <button
+                type="button"
+                className="mini"
+                disabled={busy || !canUndo}
+                onClick={onUndo}
+                title="Undo last change"
+              >
+                Undo
+              </button>
+              <button
+                type="button"
+                className="mini"
+                disabled={busy || !isDirty}
+                onClick={onReset}
+                title="Discard unsaved changes"
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                className="primary loop-save-btn"
+                disabled={busy || !isDirty}
+                onClick={onSave}
+              >
+                {busy ? "Saving…" : "Save"}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -2467,9 +2940,26 @@ function LoopGraph({
             )}
           </svg>
 
-          {/* Interactive midpoint tags on explicit success/error edges */}
+          {/* Sequence badges on orchestrator order links & interactive midpoint tags on explicit ok/err routes */}
           {edgeGeometries.map((edge) => {
-            if (!edge.explicit || !edge.geom) return null;
+            if (!edge.geom) return null;
+            if (edge.kind === "order" && edge.sequence != null) {
+              return (
+                <span
+                  key={`seq-${edge.id}`}
+                  className="loop-edge-seq tabular"
+                  style={{
+                    left: `${Math.round(edge.geom.midX)}px`,
+                    top: `${Math.round(edge.geom.midY)}px`,
+                  }}
+                  title={`Orchestrator execution order #${edge.sequence}: ${edge.to}`}
+                  aria-label={`Order ${edge.sequence} to ${edge.to}`}
+                >
+                  {edge.sequence}
+                </span>
+              );
+            }
+            if (!edge.explicit) return null;
             return (
               <button
                 key={`chip-${edge.id}`}
@@ -2865,7 +3355,7 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
         )}
         <div className="form-actions">
           <button type="submit" className="primary" disabled={busy}>
-            Save loop
+            Apply settings
           </button>
           <button
             type="button"
@@ -3092,7 +3582,7 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
         )}
         <div className="form-actions">
           <button type="submit" className="primary" disabled={busy}>
-            Save step
+            Apply step
           </button>
           <button
             type="button"
@@ -3321,6 +3811,13 @@ export default function LoopPage({
   const [busy, setBusy] = useState(false);
   const [selectedName, setSelectedName] = useState("");
   const [steps, setSteps] = useState([]);
+  const [layout, setLayout] = useState({});
+  const [savedSnapshot, setSavedSnapshot] = useState({
+    loop: null,
+    steps: [],
+    layout: {},
+  });
+  const [undoStack, setUndoStack] = useState([]);
   const [stepsLoading, setStepsLoading] = useState(false);
   const [selectedStepKey, setSelectedStepKey] = useState(null);
   const [showLoopSettings, setShowLoopSettings] = useState(false);
@@ -3332,10 +3829,51 @@ export default function LoopPage({
 
   const loadRef = useRef(0);
   const stepsRef = useRef(0);
+  const loopByNameRef = useRef(new Map());
 
   const selectedLoop = loops.find((loop) => loop.name === selectedName) || null;
   const selectedStep =
     steps.find((step) => step.stepKey === selectedStepKey) || null;
+
+  useEffect(() => {
+    const map = new Map();
+    for (const item of loops) {
+      map.set(item.name, item);
+    }
+    loopByNameRef.current = map;
+  }, [loops]);
+
+  const isDirty = (() => {
+    if (!selectedLoop || !savedSnapshot.loop) return false;
+    if (selectedLoop.name !== savedSnapshot.loop.name) return false;
+    if (
+      JSON.stringify(canonicalLoop(selectedLoop)) !==
+      JSON.stringify(canonicalLoop(savedSnapshot.loop))
+    ) {
+      return true;
+    }
+    const draftStepsCanon = orderedSteps(steps).map(canonicalStep);
+    const savedStepsCanon = orderedSteps(savedSnapshot.steps).map(canonicalStep);
+    if (JSON.stringify(draftStepsCanon) !== JSON.stringify(savedStepsCanon)) {
+      return true;
+    }
+    if (
+      JSON.stringify(canonicalLayout(layout)) !==
+      JSON.stringify(canonicalLayout(savedSnapshot.layout))
+    ) {
+      return true;
+    }
+    return false;
+  })();
+
+  function pushUndo(overrideSnapshot) {
+    const snap = overrideSnapshot || {
+      loop: cloneLoop(selectedLoop),
+      steps: cloneSteps(steps),
+      layout: cloneLayout(layout),
+    };
+    setUndoStack((prev) => [...prev.slice(-39), snap]);
+  }
 
   const load = useCallback(async () => {
     const requestId = ++loadRef.current;
@@ -3362,6 +3900,10 @@ export default function LoopPage({
     const list = asArray(loopResult.value)
       .slice()
       .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const nextMap = new Map();
+    for (const item of list) nextMap.set(item.name, item);
+    loopByNameRef.current = nextMap;
+
     setSandboxMode(false);
     setLoops(list);
     setStatus("ready");
@@ -3399,6 +3941,9 @@ export default function LoopPage({
       if (cancelled || requestId !== stepsRef.current) return;
       if (!selectedName) {
         setSteps([]);
+        setLayout({});
+        setSavedSnapshot({ loop: null, steps: [], layout: {} });
+        setUndoStack([]);
         setSelectedStepKey(null);
         setStepsLoading(false);
         return;
@@ -3408,13 +3953,25 @@ export default function LoopPage({
         const rows = await listLoopSteps(apiBase, selectedName);
         if (cancelled || requestId !== stepsRef.current) return;
         const nextSteps = orderedSteps(rows);
+        const savedL = readSavedLayout(selectedName);
+        const loopObj = loopByNameRef.current.get(selectedName) || null;
         setSteps(nextSteps);
+        setLayout(cloneLayout(savedL));
+        setSavedSnapshot({
+          loop: cloneLoop(loopObj),
+          steps: cloneSteps(nextSteps),
+          layout: cloneLayout(savedL),
+        });
+        setUndoStack([]);
         setSelectedStepKey((previous) =>
           nextSteps.some((step) => step.stepKey === previous) ? previous : null,
         );
       } catch (err) {
         if (cancelled || requestId !== stepsRef.current) return;
         setSteps([]);
+        setLayout({});
+        setSavedSnapshot({ loop: null, steps: [], layout: {} });
+        setUndoStack([]);
         if (!isMissingApi(err)) setError(errorText(err));
       } finally {
         if (!cancelled && requestId === stepsRef.current) {
@@ -3429,7 +3986,14 @@ export default function LoopPage({
   }, [apiBase, selectedName, sandboxMode]);
 
   function refresh() {
+    if (
+      isDirty &&
+      !window.confirm("Discard unsaved changes and reload loops from the API?")
+    ) {
+      return;
+    }
     setSandboxMode(false);
+    setUndoStack([]);
     setStatus("loading");
     setError("");
     setNotice("");
@@ -3437,29 +4001,66 @@ export default function LoopPage({
   }
 
   function enterSandboxPreview() {
+    const sampleLoop = cloneLoop(SAMPLE_LOOPS[0]);
+    const sampleSteps = orderedSteps(SAMPLE_STEPS);
+    const savedL = readSavedLayout(sampleLoop.name);
     setSandboxMode(true);
     setAgents(SAMPLE_AGENTS);
-    setLoops(SAMPLE_LOOPS);
+    setLoops([sampleLoop]);
     setSandboxStepsByLoop({
-      [SAMPLE_LOOPS[0].name]: SAMPLE_STEPS,
+      [sampleLoop.name]: cloneSteps(sampleSteps),
     });
-    setSteps(orderedSteps(SAMPLE_STEPS));
+    setSteps(cloneSteps(sampleSteps));
+    setLayout(cloneLayout(savedL));
+    setSavedSnapshot({
+      loop: cloneLoop(sampleLoop),
+      steps: cloneSteps(sampleSteps),
+      layout: cloneLayout(savedL),
+    });
+    setUndoStack([]);
     setStepsLoading(false);
-    setSelectedName(SAMPLE_LOOPS[0].name);
+    setSelectedName(sampleLoop.name);
     setSelectedStepKey(null);
     setStatus("ready");
     setError("");
-    setNotice("Interactive preview loaded. Drag ports or cards to test connections.");
+    setNotice(
+      "Interactive preview loaded. Edit routes or drag cards, then click Save to apply.",
+    );
   }
 
   function selectLoop(name) {
     if (name === selectedName) return;
+    if (
+      isDirty &&
+      !window.confirm(
+        `Discard unsaved changes to "${selectedName}" and switch to "${name}"?`,
+      )
+    ) {
+      return;
+    }
+    if (isDirty && savedSnapshot.loop) {
+      setLoops((prev) =>
+        prev.map((l) =>
+          l.name === savedSnapshot.loop.name ? cloneLoop(savedSnapshot.loop) : l,
+        ),
+      );
+    }
     setSelectedStepKey(null);
     setSelectedName(name);
+    setUndoStack([]);
     setError("");
     setNotice("");
     if (sandboxMode) {
-      setSteps(orderedSteps(sandboxStepsByLoop[name] || []));
+      const nextLoop = loops.find((l) => l.name === name) || null;
+      const nextSteps = orderedSteps(sandboxStepsByLoop[name] || []);
+      const savedL = readSavedLayout(name);
+      setSteps(cloneSteps(nextSteps));
+      setLayout(cloneLayout(savedL));
+      setSavedSnapshot({
+        loop: cloneLoop(nextLoop),
+        steps: cloneSteps(nextSteps),
+        layout: cloneLayout(savedL),
+      });
     } else {
       saveSavedLoop(apiBase, name);
     }
@@ -3482,6 +4083,12 @@ export default function LoopPage({
   }
 
   async function createNewLoop(payload) {
+    if (
+      isDirty &&
+      !window.confirm("Discard unsaved changes to the current loop?")
+    ) {
+      return false;
+    }
     if (sandboxMode) {
       const created = {
         name: payload.name,
@@ -3501,6 +4108,10 @@ export default function LoopPage({
         ),
       );
       setSandboxStepsByLoop((prev) => ({ ...prev, [created.name]: [] }));
+      setSteps([]);
+      setLayout({});
+      setSavedSnapshot({ loop: cloneLoop(created), steps: [], layout: {} });
+      setUndoStack([]);
       setSelectedStepKey(null);
       setSelectedName(created.name);
       setNotice("Loop created in preview.");
@@ -3518,44 +4129,33 @@ export default function LoopPage({
         (a, b) => String(a.name).localeCompare(String(b.name)),
       ),
     );
+    setUndoStack([]);
     setSelectedStepKey(null);
     setSelectedName(created.name);
     saveSavedLoop(apiBase, created.name);
     return true;
   }
 
-  async function saveLoop(payload) {
+  function applyLoopSettingsDraft(payload) {
     if (!selectedLoop) return false;
-    if (sandboxMode) {
-      const updated = {
-        ...selectedLoop,
-        description: payload.description,
-        systemPrompt: payload.system_prompt,
-        queue: payload.queue,
-        deadLetterQueue: payload.dead_letter_queue,
-        maxAttempts: payload.max_attempts,
-        drainSettleMs: payload.drain_settle_ms,
-        drainTimeoutMs: payload.drain_timeout_ms,
-        startTaskConsumer: payload.start_task_consumer,
-        active: payload.active,
-      };
-      setLoops((prev) =>
-        prev.map((l) => (l.name === updated.name ? updated : l)),
-      );
-      setNotice("Loop saved.");
-      return true;
-    }
-
-    const result = await runMutation(
-      () => updateLoop(apiBase, selectedLoop.name, payload),
-      "Loop saved.",
+    pushUndo();
+    const updated = {
+      ...selectedLoop,
+      description: payload.description,
+      systemPrompt: payload.system_prompt,
+      queue: payload.queue,
+      deadLetterQueue: payload.dead_letter_queue,
+      maxAttempts: payload.max_attempts,
+      drainSettleMs: payload.drain_settle_ms,
+      drainTimeoutMs: payload.drain_timeout_ms,
+      startTaskConsumer: payload.start_task_consumer,
+      active: payload.active,
+    };
+    setLoops((prev) =>
+      prev.map((l) => (l.name === updated.name ? updated : l)),
     );
-    if (!result.ok || !result.value) return false;
-    setLoops((previous) =>
-      previous.map((loop) =>
-        loop.name === result.value.name ? result.value : loop,
-      ),
-    );
+    setError("");
+    setNotice("Staged loop settings change. Click Save to apply.");
     return true;
   }
 
@@ -3572,7 +4172,24 @@ export default function LoopPage({
       const remaining = loops.filter((l) => l.name !== selectedLoop.name);
       setLoops(remaining);
       setSelectedStepKey(null);
-      setSelectedName(remaining[0]?.name || "");
+      setUndoStack([]);
+      const nextName = remaining[0]?.name || "";
+      setSelectedName(nextName);
+      if (nextName) {
+        const nextSteps = orderedSteps(sandboxStepsByLoop[nextName] || []);
+        const savedL = readSavedLayout(nextName);
+        setSteps(cloneSteps(nextSteps));
+        setLayout(cloneLayout(savedL));
+        setSavedSnapshot({
+          loop: cloneLoop(remaining[0]),
+          steps: cloneSteps(nextSteps),
+          layout: cloneLayout(savedL),
+        });
+      } else {
+        setSteps([]);
+        setLayout({});
+        setSavedSnapshot({ loop: null, steps: [], layout: {} });
+      }
       setShowLoopSettings(false);
       setNotice("Loop deleted.");
       return;
@@ -3586,258 +4203,342 @@ export default function LoopPage({
     const remaining = loops.filter((loop) => loop.name !== selectedLoop.name);
     setLoops(remaining);
     setSteps([]);
+    setLayout({});
+    setSavedSnapshot({ loop: null, steps: [], layout: {} });
+    setUndoStack([]);
     setSelectedStepKey(null);
     setSelectedName(remaining[0]?.name || "");
     if (remaining[0]) saveSavedLoop(apiBase, remaining[0].name);
   }
 
-  async function saveStep(step, payload) {
+  function applyStepDraft(step, payload) {
     if (!selectedLoop) return false;
-    if (sandboxMode) {
-      const updated = {
-        ...step,
-        name: payload.name,
-        agentName: payload.agent_name,
-        role: payload.role,
-        stepOrder: payload.step_order,
-        instruction: payload.instruction,
-        targetFile: payload.target_file,
-        specFile: payload.spec_file,
-        onSuccessNext: payload.on_success_next,
-        onErrorNext: payload.on_error_next,
-        drainBefore: payload.drain_before,
-        finalStep: payload.final_step,
-        active: payload.active,
-      };
-      const next = orderedSteps(
-        (sandboxStepsByLoop[selectedLoop.name] || []).map((c) =>
-          c.stepKey === step.stepKey ? updated : c,
-        ),
-      );
-      setSandboxStepsByLoop((prev) => ({ ...prev, [selectedLoop.name]: next }));
-      setSteps(next);
-      setNotice("Step saved.");
-      return true;
-    }
-
-    const result = await runMutation(
-      () => updateLoopStep(apiBase, selectedLoop.name, step.stepKey, payload),
-      "Step saved.",
+    pushUndo();
+    const updated = {
+      ...step,
+      name: payload.name,
+      agentName: payload.agent_name,
+      role: payload.role,
+      stepOrder: payload.step_order,
+      instruction: payload.instruction,
+      targetFile: payload.target_file,
+      specFile: payload.spec_file,
+      onSuccessNext: payload.on_success_next,
+      onErrorNext: payload.on_error_next,
+      drainBefore: payload.drain_before,
+      finalStep: payload.final_step,
+      active: payload.active,
+    };
+    setSteps((prev) =>
+      orderedSteps(
+        prev.map((c) => (c.stepKey === step.stepKey ? updated : c)),
+      ),
     );
-    if (!result.ok || !result.value) return false;
-    const updated = result.value;
-    setSteps((previous) =>
-      previous
-        .map((candidate) =>
-          candidate.stepKey === step.stepKey ? updated : candidate,
-        )
-        .sort(compareSteps),
-    );
+    setError("");
+    setNotice("Staged step changes. Click Save to apply.");
     return true;
   }
 
-  async function removeStep(step) {
-    if (!selectedLoop) return;
-    if (
-      !window.confirm(
-        `Remove step "${stepTitle(step)}" from "${selectedLoop.name}"?`,
-      )
-    ) {
-      return;
+  function removeStepDraft(step) {
+    if (!selectedLoop || busy) return;
+    pushUndo();
+    setSteps((prev) => prev.filter((c) => c.stepKey !== step.stepKey));
+    if (Object.prototype.hasOwnProperty.call(layout, step.stepKey)) {
+      setLayout((prev) => {
+        const next = { ...prev };
+        delete next[step.stepKey];
+        return next;
+      });
     }
-    if (sandboxMode) {
-      const next = (sandboxStepsByLoop[selectedLoop.name] || []).filter(
-        (c) => c.stepKey !== step.stepKey,
-      );
-      setSandboxStepsByLoop((prev) => ({ ...prev, [selectedLoop.name]: next }));
-      setSteps(next);
+    if (selectedStepKey === step.stepKey) {
       setSelectedStepKey(null);
-      setNotice("Step removed.");
-      return;
     }
-
-    const result = await runMutation(
-      () => deleteLoopStep(apiBase, selectedLoop.name, step.stepKey),
-      "Step removed.",
-    );
-    if (!result.ok) return;
-    setSteps((previous) =>
-      previous.filter((candidate) => candidate.stepKey !== step.stepKey),
-    );
-    setSelectedStepKey(null);
+    setError("");
+    setNotice(`Removed "${stepTitle(step)}" from draft. Click Save or Undo.`);
   }
 
-  async function addStepFromAgent(agentName, position = null) {
+  function addStepFromAgentDraft(agentName, position = null) {
     if (!selectedLoop || busy) return;
+    pushUndo();
     const order =
       steps.reduce(
         (highest, step) => Math.max(highest, Number(step.stepOrder) || 0),
         0,
       ) + 1;
     const key = uniqueStepKey(agentName, steps);
-
-    if (sandboxMode) {
-      const created = {
-        stepKey: key,
-        name: stepTitleFor(agentName),
-        agentName,
-        role: "agent",
-        stepOrder: order,
-        instruction: "",
-        targetFile: "",
-        specFile: "",
-        onSuccessNext: "",
-        onErrorNext: "",
-        drainBefore: false,
-        finalStep: false,
-        active: true,
-      };
-      const next = orderedSteps([
-        ...(sandboxStepsByLoop[selectedLoop.name] || []),
-        created,
-      ]);
-      setPendingPlacement({ stepKey: created.stepKey, position });
-      setSandboxStepsByLoop((prev) => ({ ...prev, [selectedLoop.name]: next }));
-      setSteps(next);
-      setSelectedStepKey(created.stepKey);
-      setNotice(`${agentName} added to the loop.`);
-      return;
-    }
-
-    const result = await runMutation(
-      () =>
-        addLoopStep(apiBase, selectedLoop.name, {
-          step_key: key,
-          name: stepTitleFor(agentName),
-          agent_name: agentName,
-          role: "agent",
-          step_order: order,
-          on_success_next: null,
-          on_error_next: null,
-          drain_before: false,
-          final_step: false,
-        }),
-      `${agentName} added to the loop.`,
-    );
-    if (!result.ok || !result.value) return;
-    const created = result.value;
+    const created = {
+      stepKey: key,
+      name: stepTitleFor(agentName),
+      agentName,
+      role: "agent",
+      stepOrder: order,
+      instruction: "",
+      targetFile: "",
+      specFile: "",
+      onSuccessNext: "",
+      onErrorNext: "",
+      drainBefore: false,
+      finalStep: false,
+      active: true,
+    };
     setPendingPlacement({ stepKey: created.stepKey, position });
-    setSteps((previous) => orderedSteps([...previous, created]));
+    setSteps((prev) => orderedSteps([...prev, created]));
     setSelectedStepKey(created.stepKey);
+    setError("");
+    setNotice(`${agentName} added to draft. Click Save to apply.`);
   }
 
-  async function connectSteps(sourceKey, targetKey, route) {
+  function connectStepsDraft(sourceKey, targetKey, route) {
     if (!selectedLoop || busy) return;
     const source = steps.find((step) => step.stepKey === sourceKey);
     const field = route === "error" ? "onErrorNext" : "onSuccessNext";
-    const payloadKey = route === "error" ? "on_error_next" : "on_success_next";
     if (!source || source[field] === targetKey) return;
-
-    if (sandboxMode) {
-      const updated = { ...source, [field]: targetKey };
-      const next = (sandboxStepsByLoop[selectedLoop.name] || []).map((c) =>
-        c.stepKey === sourceKey ? updated : c,
-      );
-      setSandboxStepsByLoop((prev) => ({ ...prev, [selectedLoop.name]: next }));
-      setSteps(next);
-      setNotice(
-        `${stepTitle(source)} now hands off to ${targetKey} ${
-          route === "error" ? "after a failure" : "on success"
-        }.`,
-      );
-      return;
-    }
-
-    const result = await runMutation(
-      () =>
-        updateLoopStep(apiBase, selectedLoop.name, sourceKey, {
-          [payloadKey]: targetKey,
-        }),
-      `${stepTitle(source)} now hands off to ${targetKey} ${
-        route === "error" ? "after a failure" : "on success"
-      }.`,
-    );
-    if (!result.ok || !result.value) return;
-    const updated = result.value;
-    setSteps((previous) =>
-      previous.map((candidate) =>
-        candidate.stepKey === sourceKey ? updated : candidate,
+    pushUndo();
+    setSteps((prev) =>
+      prev.map((c) =>
+        c.stepKey === sourceKey ? { ...c, [field]: targetKey } : c,
       ),
+    );
+    setError("");
+    setNotice(
+      `${stepTitle(source)} → ${targetKey} (${
+        route === "error" ? "on failure" : "on success"
+      }) staged. Click Save to apply.`,
     );
   }
 
-  async function clearSingleConnection(sourceKey, route) {
+  function clearSingleConnectionDraft(sourceKey, route) {
     if (!selectedLoop || busy) return;
     const source = steps.find((step) => step.stepKey === sourceKey);
     const field = route === "error" ? "onErrorNext" : "onSuccessNext";
-    const payloadKey = route === "error" ? "on_error_next" : "on_success_next";
     if (!source || !source[field]) return;
-
-    if (sandboxMode) {
-      const updated = { ...source, [field]: "" };
-      const next = (sandboxStepsByLoop[selectedLoop.name] || []).map((c) =>
-        c.stepKey === sourceKey ? updated : c,
-      );
-      setSandboxStepsByLoop((prev) => ({ ...prev, [selectedLoop.name]: next }));
-      setSteps(next);
-      setNotice(
-        `Cleared ${route} route on ${stepTitle(source)}.`,
-      );
-      return;
-    }
-
-    const result = await runMutation(
-      () =>
-        updateLoopStep(apiBase, selectedLoop.name, sourceKey, {
-          [payloadKey]: "",
-        }),
-      `Cleared ${route} route on ${stepTitle(source)}.`,
+    pushUndo();
+    setSteps((prev) =>
+      prev.map((c) => (c.stepKey === sourceKey ? { ...c, [field]: "" } : c)),
     );
-    if (!result.ok || !result.value) return;
-    const updated = result.value;
-    setSteps((previous) =>
-      previous.map((candidate) =>
-        candidate.stepKey === sourceKey ? updated : candidate,
-      ),
+    setError("");
+    setNotice(
+      `Cleared ${route} route on ${stepTitle(source)} in draft. Click Save to apply.`,
     );
   }
 
-  async function clearConnection(sourceKey) {
+  function clearConnectionDraft(sourceKey) {
     if (!selectedLoop || busy) return;
     const source = steps.find((step) => step.stepKey === sourceKey);
     if (!source || (!source.onSuccessNext && !source.onErrorNext)) return;
+    pushUndo();
+    setSteps((prev) =>
+      prev.map((c) =>
+        c.stepKey === sourceKey
+          ? { ...c, onSuccessNext: "", onErrorNext: "" }
+          : c,
+      ),
+    );
+    setError("");
+    setNotice(
+      `${stepTitle(source)} reset to default routing in draft. Click Save to apply.`,
+    );
+  }
+
+  const handleCommitLayout = useCallback(
+    (nextLayout, prevLayout, customNotice) => {
+      setUndoStack((prev) => [
+        ...prev.slice(-39),
+        {
+          loop: cloneLoop(selectedLoop),
+          steps: cloneSteps(steps),
+          layout: cloneLayout(prevLayout),
+        },
+      ]);
+      setLayout(cloneLayout(nextLayout));
+      setError("");
+      setNotice(
+        customNotice || "Updated card arrangement in draft. Click Save to apply.",
+      );
+    },
+    [selectedLoop, steps],
+  );
+
+  function handleUndo() {
+    if (busy || undoStack.length === 0) return;
+    const target = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    if (target.loop) {
+      setLoops((prev) =>
+        prev.map((l) =>
+          l.name === target.loop.name ? cloneLoop(target.loop) : l,
+        ),
+      );
+    }
+    const restoredSteps = cloneSteps(target.steps);
+    setSteps(restoredSteps);
+    setLayout(cloneLayout(target.layout));
+    setSelectedStepKey((prev) =>
+      restoredSteps.some((s) => s.stepKey === prev) ? prev : null,
+    );
+    setError("");
+    setNotice("Undid last change.");
+  }
+
+  function handleReset() {
+    if (busy || !isDirty || !savedSnapshot.loop) return;
+    pushUndo();
+    setLoops((prev) =>
+      prev.map((l) =>
+        l.name === savedSnapshot.loop.name ? cloneLoop(savedSnapshot.loop) : l,
+      ),
+    );
+    const restoredSteps = cloneSteps(savedSnapshot.steps);
+    setSteps(restoredSteps);
+    setLayout(cloneLayout(savedSnapshot.layout));
+    setSelectedStepKey((prev) =>
+      restoredSteps.some((s) => s.stepKey === prev) ? prev : null,
+    );
+    setError("");
+    setNotice("Reverted all unsaved changes to last saved state.");
+  }
+
+  async function handleSaveAll() {
+    if (busy || !isDirty || !selectedLoop || !savedSnapshot.loop) return;
 
     if (sandboxMode) {
-      const updated = { ...source, onSuccessNext: "", onErrorNext: "" };
-      const next = (sandboxStepsByLoop[selectedLoop.name] || []).map((c) =>
-        c.stepKey === sourceKey ? updated : c,
-      );
-      setSandboxStepsByLoop((prev) => ({ ...prev, [selectedLoop.name]: next }));
-      setSteps(next);
-      setNotice(`${stepTitle(source)} now uses the default routing.`);
+      writeSavedLayout(selectedLoop.name, layout);
+      setSandboxStepsByLoop((prev) => ({
+        ...prev,
+        [selectedLoop.name]: cloneSteps(steps),
+      }));
+      setSavedSnapshot({
+        loop: cloneLoop(selectedLoop),
+        steps: cloneSteps(steps),
+        layout: cloneLayout(layout),
+      });
+      setUndoStack([]);
+      setError("");
+      setNotice("All changes saved.");
       return;
     }
 
-    const result = await runMutation(
-      () =>
-        updateLoopStep(apiBase, selectedLoop.name, sourceKey, {
-          on_success_next: "",
-          on_error_next: "",
-        }),
-      `${stepTitle(source)} now uses the default routing.`,
-    );
-    if (!result.ok || !result.value) return;
-    const updated = result.value;
-    setSteps((previous) =>
-      previous.map((candidate) =>
-        candidate.stepKey === sourceKey ? updated : candidate,
-      ),
-    );
-    if (updated.onSuccessNext || updated.onErrorNext) {
-      setNotice("");
-      setError(
-        "The backend kept the previous routes. Clearing connections needs the success/error route API.",
+    setBusy(true);
+    setError("");
+    setNotice("");
+
+    let currentSavedLoop = cloneLoop(savedSnapshot.loop);
+    let workingSavedSteps = cloneSteps(savedSnapshot.steps);
+
+    try {
+      // 1. Update loop settings if modified
+      if (
+        JSON.stringify(canonicalLoop(selectedLoop)) !==
+        JSON.stringify(canonicalLoop(currentSavedLoop))
+      ) {
+        const updatedLoop = await updateLoop(
+          apiBase,
+          currentSavedLoop.name,
+          loopToPayload(selectedLoop),
+        );
+        if (updatedLoop) {
+          currentSavedLoop = updatedLoop;
+          setLoops((prev) =>
+            prev.map((l) => (l.name === updatedLoop.name ? updatedLoop : l)),
+          );
+        }
+      }
+
+      const savedByKey = new Map(
+        workingSavedSteps.map((s) => [s.stepKey, s]),
       );
+      const draftByKey = new Map(steps.map((s) => [s.stepKey, s]));
+
+      // 2. Delete removed steps
+      for (const oldStep of workingSavedSteps) {
+        if (!draftByKey.has(oldStep.stepKey)) {
+          await deleteLoopStep(apiBase, currentSavedLoop.name, oldStep.stepKey);
+          workingSavedSteps = workingSavedSteps.filter(
+            (s) => s.stepKey !== oldStep.stepKey,
+          );
+        }
+      }
+
+      // 3. Create newly added steps first (so other steps' routes can reference them)
+      for (const draftStep of steps) {
+        if (!savedByKey.has(draftStep.stepKey)) {
+          const created = await addLoopStep(apiBase, currentSavedLoop.name, {
+            step_key: draftStep.stepKey,
+            name: (draftStep.name || "").trim(),
+            agent_name: (draftStep.agentName || "").trim(),
+            role: roleValue(draftStep.role),
+            step_order: Math.max(0, Number(draftStep.stepOrder) || 0),
+            instruction: (draftStep.instruction || "").trim(),
+            target_file: (draftStep.targetFile || "").trim(),
+            spec_file: (draftStep.specFile || "").trim(),
+            on_success_next: draftStep.onSuccessNext || null,
+            on_error_next: draftStep.onErrorNext || null,
+            drain_before: Boolean(draftStep.drainBefore),
+            final_step: Boolean(draftStep.finalStep),
+            active: draftStep.active !== false,
+          });
+          let synced = created || draftStep;
+          if (
+            JSON.stringify(canonicalStep(synced)) !==
+            JSON.stringify(canonicalStep(draftStep))
+          ) {
+            const patched = await updateLoopStep(
+              apiBase,
+              currentSavedLoop.name,
+              draftStep.stepKey,
+              stepToUpdatePayload(draftStep),
+            );
+            if (patched) synced = patched;
+          }
+          workingSavedSteps.push(synced);
+          savedByKey.set(draftStep.stepKey, synced);
+        }
+      }
+
+      // 4. Update modified existing steps
+      for (const draftStep of steps) {
+        const oldStep = savedByKey.get(draftStep.stepKey);
+        if (
+          oldStep &&
+          JSON.stringify(canonicalStep(draftStep)) !==
+            JSON.stringify(canonicalStep(oldStep))
+        ) {
+          const updatedStep = await updateLoopStep(
+            apiBase,
+            currentSavedLoop.name,
+            draftStep.stepKey,
+            stepToUpdatePayload(draftStep),
+          );
+          if (updatedStep) {
+            workingSavedSteps = workingSavedSteps.map((s) =>
+              s.stepKey === draftStep.stepKey ? updatedStep : s,
+            );
+          }
+        }
+      }
+
+      // 5. Persist card layout to localStorage
+      writeSavedLayout(currentSavedLoop.name, layout);
+
+      const finalSteps = orderedSteps(workingSavedSteps);
+      setSteps(cloneSteps(finalSteps));
+      setSavedSnapshot({
+        loop: cloneLoop(currentSavedLoop),
+        steps: cloneSteps(finalSteps),
+        layout: cloneLayout(layout),
+      });
+      setUndoStack([]);
+      setNotice("All changes saved.");
+    } catch (err) {
+      // Keep remaining unsaved draft intact while updating baseline with what succeeded.
+      setSavedSnapshot({
+        loop: cloneLoop(currentSavedLoop),
+        steps: cloneSteps(orderedSteps(workingSavedSteps)),
+        layout: cloneLayout(savedSnapshot.layout),
+      });
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -3872,7 +4573,7 @@ export default function LoopPage({
         <AgentPalette
           agents={agents}
           busy={busy}
-          onAdd={(agentName) => void addStepFromAgent(agentName)}
+          onAdd={(agentName) => addStepFromAgentDraft(agentName)}
           onDragAgentStart={setDraggingAgentName}
           onDragAgentEnd={() => setDraggingAgentName(null)}
         />
@@ -3936,9 +4637,40 @@ export default function LoopPage({
           </div>
           {selectedLoop && (
             <div className="loop-header-actions">
+              {isDirty && (
+                <span className="loop-unsaved-badge" role="status">
+                  Unsaved changes
+                </span>
+              )}
               <button
                 type="button"
-                className="primary"
+                className="mini"
+                disabled={busy || undoStack.length === 0}
+                onClick={handleUndo}
+                title="Undo last change"
+              >
+                Undo
+              </button>
+              <button
+                type="button"
+                className="mini"
+                disabled={busy || !isDirty}
+                onClick={handleReset}
+                title="Discard all unsaved changes and revert to saved state"
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                className="primary loop-save-btn"
+                disabled={busy || !isDirty}
+                onClick={() => void handleSaveAll()}
+              >
+                {busy ? "Saving…" : "Save"}
+              </button>
+              <button
+                type="button"
+                className="mini"
                 onClick={() => setShowLoopSettings(true)}
               >
                 Loop settings
@@ -4026,29 +4758,29 @@ export default function LoopPage({
                 key={selectedLoop.name}
                 loop={selectedLoop}
                 steps={steps}
+                layout={layout}
                 busy={busy}
+                isDirty={isDirty}
+                canUndo={undoStack.length > 0}
                 selectedStepKey={selectedStepKey}
                 draggingAgentName={draggingAgentName}
                 pendingPlacement={pendingPlacement}
                 onClearPendingPlacement={() => setPendingPlacement(null)}
+                onPreviewLayout={setLayout}
+                onCommitLayout={handleCommitLayout}
+                onUndo={handleUndo}
+                onReset={handleReset}
+                onSave={() => void handleSaveAll()}
                 onSelectStep={setSelectedStepKey}
                 onEditStep={(key) => {
                   setSelectedStepKey(key);
                   setShowStepModal(true);
                 }}
                 onSelectLoop={() => setSelectedStepKey(null)}
-                onConnect={(sourceKey, targetKey, route) =>
-                  void connectSteps(sourceKey, targetKey, route)
-                }
-                onClearConnection={(sourceKey) =>
-                  void clearConnection(sourceKey)
-                }
-                onClearSingleConnection={(sourceKey, route) =>
-                  void clearSingleConnection(sourceKey, route)
-                }
-                onAddAgent={(agentName, position) =>
-                  void addStepFromAgent(agentName, position)
-                }
+                onConnect={connectStepsDraft}
+                onClearConnection={clearConnectionDraft}
+                onClearSingleConnection={clearSingleConnectionDraft}
+                onAddAgent={addStepFromAgentDraft}
               />
               <QuickInspector
                 loop={selectedLoop}
@@ -4056,15 +4788,11 @@ export default function LoopPage({
                 steps={steps}
                 busy={busy}
                 onSelectStep={setSelectedStepKey}
-                onConnect={(sourceKey, targetKey, route) =>
-                  void connectSteps(sourceKey, targetKey, route)
-                }
-                onClearSingleConnection={(sourceKey, route) =>
-                  void clearSingleConnection(sourceKey, route)
-                }
+                onConnect={connectStepsDraft}
+                onClearSingleConnection={clearSingleConnectionDraft}
                 onOpenStepModal={() => setShowStepModal(true)}
                 onOpenLoopSettings={() => setShowLoopSettings(true)}
-                onRemoveStep={(step) => void removeStep(step)}
+                onRemoveStep={removeStepDraft}
               />
             </div>
             {showLoopSettings && selectedLoop && (
@@ -4092,11 +4820,11 @@ export default function LoopPage({
                     </button>
                   </div>
                   <LoopSettings
-                    key={`${selectedLoop.name}-${selectedLoop.updatedAt || ""}`}
+                    key={`${selectedLoop.name}-${undoStack.length}`}
                     loop={selectedLoop}
                     busy={busy}
-                    onSave={async (payload) => {
-                      const ok = await saveLoop(payload);
+                    onSave={(payload) => {
+                      const ok = applyLoopSettingsDraft(payload);
                       if (ok) setShowLoopSettings(false);
                       return ok;
                     }}
@@ -4133,18 +4861,18 @@ export default function LoopPage({
                     </button>
                   </div>
                   <StepInspector
-                    key={selectedStep.stepKey}
+                    key={`${selectedStep.stepKey}-${undoStack.length}`}
                     step={selectedStep}
                     steps={steps}
                     agents={agents}
                     busy={busy}
-                    onSave={async (step, payload) => {
-                      const ok = await saveStep(step, payload);
+                    onSave={(step, payload) => {
+                      const ok = applyStepDraft(step, payload);
                       if (ok) setShowStepModal(false);
                       return ok;
                     }}
                     onDelete={() => {
-                      void removeStep(selectedStep);
+                      removeStepDraft(selectedStep);
                       setShowStepModal(false);
                     }}
                   />
