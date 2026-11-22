@@ -257,6 +257,76 @@ function segmentHitsBox(x1, y1, x2, y2, box, pad = 0) {
   return false;
 }
 
+function pointInBounds(x, y, bounds) {
+  return (
+    x >= bounds.minX &&
+    x <= bounds.maxX &&
+    y >= bounds.minY &&
+    y <= bounds.maxY
+  );
+}
+
+function pointToSegmentDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 0.001) return Math.hypot(px - x1, py - y1);
+  const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function segmentProximityToExisting(x1, y1, x2, y2, routedSegments) {
+  if (!routedSegments || routedSegments.length === 0) return { overlap: 0, cross: 0 };
+  const isHoriz = Math.abs(y1 - y2) < 0.5;
+  const isVert = Math.abs(x1 - x2) < 0.5;
+  const minAx = Math.min(x1, x2);
+  const maxAx = Math.max(x1, x2);
+  const minAy = Math.min(y1, y2);
+  const maxAy = Math.max(y1, y2);
+  let overlap = 0;
+  let cross = 0;
+
+  for (const seg of routedSegments) {
+    const sHoriz = Math.abs(seg.y1 - seg.y2) < 0.5;
+    const sVert = Math.abs(seg.x1 - seg.x2) < 0.5;
+    const minBx = Math.min(seg.x1, seg.x2);
+    const maxBx = Math.max(seg.x1, seg.x2);
+    const minBy = Math.min(seg.y1, seg.y2);
+    const maxBy = Math.max(seg.y1, seg.y2);
+
+    if (isHoriz && sHoriz) {
+      if (Math.abs(y1 - seg.y1) < 10 && Math.max(minAx, minBx) < Math.min(maxAx, maxBx) + 4) {
+        overlap += 1;
+      }
+      continue;
+    }
+    if (isVert && sVert) {
+      if (Math.abs(x1 - seg.x1) < 10 && Math.max(minAy, minBy) < Math.min(maxAy, maxBy) + 4) {
+        overlap += 1;
+      }
+      continue;
+    }
+    if (isHoriz && sVert) {
+      if (seg.x1 > minAx + 2 && seg.x1 < maxAx - 2 && y1 > minBy + 2 && y1 < maxBy - 2) {
+        cross += 1;
+      }
+      continue;
+    }
+    if (isVert && sHoriz) {
+      if (x1 > minBx + 2 && x1 < maxBx - 2 && seg.y1 > minAy + 2 && seg.y1 < maxAy - 2) {
+        cross += 1;
+      }
+      continue;
+    }
+    const midX = (x1 + x2) / 2;
+    const midY = (y1 + y2) / 2;
+    if (pointToSegmentDist(midX, midY, seg.x1, seg.y1, seg.x2, seg.y2) < 10) {
+      overlap += 1;
+    }
+  }
+  return { overlap, cross };
+}
+
 function cubicPoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty, t) {
   const u = 1 - t;
   return {
@@ -277,13 +347,27 @@ function cubicMidpoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty) {
   return cubicPoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty, 0.5);
 }
 
-function getSidePort(box, side, laneOffset = 0) {
-  const shift = laneOffset * 20;
+function sideNormal(side) {
+  switch (side) {
+    case "top":
+      return { nx: 0, ny: -1 };
+    case "right":
+      return { nx: 1, ny: 0 };
+    case "bottom":
+      return { nx: 0, ny: 1 };
+    case "left":
+    default:
+      return { nx: -1, ny: 0 };
+  }
+}
+
+function portAtFraction(box, side, frac = 0.5) {
+  const t = clamp(frac, 0.05, 0.95);
   switch (side) {
     case "top":
       return {
         side,
-        x: clamp(box.x + box.w / 2 + shift, box.x + 18, box.x + box.w - 18),
+        x: Math.round(clamp(box.x + 18 + (box.w - 36) * t, box.x + 16, box.x + box.w - 16) * 2) / 2,
         y: box.y,
         nx: 0,
         ny: -1,
@@ -292,14 +376,14 @@ function getSidePort(box, side, laneOffset = 0) {
       return {
         side,
         x: box.x + box.w,
-        y: clamp(box.y + box.h / 2 + shift, box.y + 18, box.y + box.h - 18),
+        y: Math.round(clamp(box.y + 18 + (box.h - 36) * t, box.y + 16, box.y + box.h - 16) * 2) / 2,
         nx: 1,
         ny: 0,
       };
     case "bottom":
       return {
         side,
-        x: clamp(box.x + box.w / 2 + shift, box.x + 18, box.x + box.w - 18),
+        x: Math.round(clamp(box.x + 18 + (box.w - 36) * t, box.x + 16, box.x + box.w - 16) * 2) / 2,
         y: box.y + box.h,
         nx: 0,
         ny: 1,
@@ -309,14 +393,116 @@ function getSidePort(box, side, laneOffset = 0) {
       return {
         side: "left",
         x: box.x,
-        y: clamp(box.y + box.h / 2 + shift, box.y + 18, box.y + box.h - 18),
+        y: Math.round(clamp(box.y + 18 + (box.h - 36) * t, box.y + 16, box.y + box.h - 16) * 2) / 2,
         nx: -1,
         ny: 0,
       };
   }
 }
 
-function buildRoundedSvgPath(points, radius = 12) {
+function portCoordKey(nodeKey, side) {
+  return `${nodeKey}:${side}`;
+}
+
+/** Finds an open port position on (nodeKey, side) that never collides with already used endpoints. */
+function allocateFreePort(nodeKey, box, side, preferredCoord, usedPortsMap) {
+  const key = portCoordKey(nodeKey, side);
+  const used = usedPortsMap.get(key) || [];
+  const isHorizSide = side === "top" || side === "bottom";
+  const minSpan = isHorizSide ? box.x + 16 : box.y + 16;
+  const maxSpan = isHorizSide ? box.x + box.w - 16 : box.y + box.h - 16;
+  const mid = (minSpan + maxSpan) / 2;
+  const baseTarget =
+    typeof preferredCoord === "number" ? clamp(preferredCoord, minSpan, maxSpan) : mid;
+
+  const isClear = (val) => used.every((u) => Math.abs(u - val) >= 13);
+
+  let chosen = baseTarget;
+  if (!isClear(chosen)) {
+    let found = false;
+    for (let step = 14; step <= Math.max(14, maxSpan - minSpan); step += 14) {
+      const candPlus = baseTarget + step;
+      if (candPlus <= maxSpan && isClear(candPlus)) {
+        chosen = candPlus;
+        found = true;
+        break;
+      }
+      const candMinus = baseTarget - step;
+      if (candMinus >= minSpan && isClear(candMinus)) {
+        chosen = candMinus;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      // Fallback: pick midpoint of largest open interval along the side.
+      const sorted = [minSpan - 14, ...used.slice().sort((a, b) => a - b), maxSpan + 14];
+      let bestGap = -1;
+      for (let i = 0; i < sorted.length - 1; i += 1) {
+        const gap = sorted[i + 1] - sorted[i];
+        if (gap > bestGap) {
+          bestGap = gap;
+          chosen = clamp((sorted[i] + sorted[i + 1]) / 2, minSpan, maxSpan);
+        }
+      }
+    }
+  }
+
+  chosen = Math.round(chosen * 2) / 2;
+  const { nx, ny } = sideNormal(side);
+  return {
+    side,
+    x: isHorizSide ? chosen : side === "right" ? box.x + box.w : box.x,
+    y: isHorizSide ? (side === "bottom" ? box.y + box.h : box.y) : chosen,
+    nx,
+    ny,
+    axisVal: chosen,
+  };
+}
+
+function recordUsedPort(nodeKey, port, usedPortsMap) {
+  if (!port) return;
+  const key = portCoordKey(nodeKey, port.side);
+  const list = usedPortsMap.get(key) || [];
+  const axisVal =
+    port.side === "top" || port.side === "bottom" ? port.x : port.y;
+  list.push(axisVal);
+  usedPortsMap.set(key, list);
+}
+
+function pickMidpointOnPolyline(clean, obstacles, placedChips) {
+  let bestX = (clean[0].x + clean[clean.length - 1].x) / 2;
+  let bestY = (clean[0].y + clean[clean.length - 1].y) / 2;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < clean.length - 1; i += 1) {
+    const a = clean[i];
+    const b = clean[i + 1];
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+    if (segLen < 12) continue;
+    const isInterior = i > 0 && i < clean.length - 2;
+    const ts = [0.5, 0.35, 0.65, 0.25, 0.75];
+    for (const t of ts) {
+      const px = a.x + (b.x - a.x) * t;
+      const py = a.y + (b.y - a.y) * t;
+      const hitsObs = obstacles.some((obs) => pointInBox(px, py, obs, 18));
+      const hitsChip = placedChips.some(
+        (chip) => Math.abs(chip.x - px) < 42 && Math.abs(chip.y - py) < 24,
+      );
+      let score = segLen * (isInterior ? 1.25 : 1) - Math.abs(t - 0.5) * 20;
+      if (hitsObs) score -= 5000;
+      if (hitsChip) score -= 2500;
+      if (score > bestScore) {
+        bestScore = score;
+        bestX = px;
+        bestY = py;
+      }
+    }
+  }
+  return { midX: bestX, midY: bestY };
+}
+
+function buildRoundedSvgPath(points, radius = 12, obstacles = [], placedChips = []) {
   if (!points || points.length < 2) return null;
   const clean = [points[0]];
   for (let i = 1; i < points.length; i += 1) {
@@ -359,136 +545,182 @@ function buildRoundedSvgPath(points, radius = 12) {
   const last = clean[clean.length - 1];
   d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
 
-  // Place midpoint chip on the longest interior segment (or longest overall) so it stays clear of cards.
-  let bestLen = -1;
-  let midX = (clean[0].x + last.x) / 2;
-  let midY = (clean[0].y + last.y) / 2;
+  const { midX, midY } = pickMidpointOnPolyline(clean, obstacles, placedChips);
+  const segments = [];
   let maxX = clean[0].x;
   let maxY = clean[0].y;
   for (let i = 0; i < clean.length; i += 1) {
     maxX = Math.max(maxX, clean[i].x);
     maxY = Math.max(maxY, clean[i].y);
     if (i < clean.length - 1) {
-      const a = clean[i];
-      const b = clean[i + 1];
-      const segLen = Math.hypot(b.x - a.x, b.y - a.y);
-      const interiorWeight = i > 0 && i < clean.length - 2 ? 1.25 : 1;
-      if (segLen * interiorWeight > bestLen) {
-        bestLen = segLen * interiorWeight;
-        midX = (a.x + b.x) / 2;
-        midY = (a.y + b.y) / 2;
-      }
+      segments.push({
+        x1: clean[i].x,
+        y1: clean[i].y,
+        x2: clean[i + 1].x,
+        y2: clean[i + 1].y,
+      });
     }
   }
 
-  return { d, midX, midY, maxX: maxX + 18, maxY: maxY + 18 };
+  return {
+    d,
+    midX,
+    midY,
+    maxX: maxX + 14,
+    maxY: maxY + 14,
+    segments,
+  };
 }
 
-function addCorridorMidpoints(intervals, coords) {
+function addCorridorTracks(intervals, coords, minBound, maxBound) {
   const sorted = intervals.slice().sort((a, b) => a[0] - b[0]);
   let maxEnd = -Infinity;
   for (const [start, end] of sorted) {
-    if (maxEnd > -Infinity && start > maxEnd + 2) {
-      coords.push((maxEnd + start) / 2);
+    if (maxEnd > -Infinity && start > maxEnd + 6) {
+      const mid = (maxEnd + start) / 2;
+      const gap = start - maxEnd;
+      if (mid >= minBound && mid <= maxBound) coords.push(mid);
+      for (const offset of [-22, -11, 11, 22]) {
+        if (gap > Math.abs(offset) * 2 + 8) {
+          const track = mid + offset;
+          if (track >= minBound && track <= maxBound) coords.push(track);
+        }
+      }
     }
     maxEnd = Math.max(maxEnd, end);
   }
 }
 
 function findOrthogonalShortestPath(
+  fromKey,
+  toKey,
   from,
   to,
   obstacles,
-  laneOffset,
+  preferredFromPort,
+  preferredToPort,
+  usedPortsMap,
+  routedSegments,
+  placedChips,
+  bounds,
   pad,
 ) {
   const otherObstacles = obstacles.filter((obs) => obs !== from && obs !== to);
   const sides = ["top", "right", "bottom", "left"];
-  const stubDist = 14 + Math.abs(laneOffset) * 6;
-  const laneShift = laneOffset * 6;
 
   const starts = [];
   const goals = [];
   for (const side of sides) {
-    const fp = getSidePort(from, side, laneOffset);
-    const fs = {
-      x: Math.round((fp.x + fp.nx * stubDist) * 2) / 2,
-      y: Math.round((fp.y + fp.ny * stubDist) * 2) / 2,
-      port: fp,
-      dirX: fp.nx,
-      dirY: fp.ny,
-    };
-    if (!otherObstacles.some((obs) => pointInBox(fs.x, fs.y, obs, Math.max(2, pad - 2)))) {
-      starts.push(fs);
+    const fp =
+      preferredFromPort && preferredFromPort.side === side
+        ? preferredFromPort
+        : allocateFreePort(fromKey, from, side, undefined, usedPortsMap);
+    for (const stubDist of [16, 28]) {
+      const fs = {
+        x: Math.round((fp.x + fp.nx * stubDist) * 2) / 2,
+        y: Math.round((fp.y + fp.ny * stubDist) * 2) / 2,
+        port: fp,
+        dirX: fp.nx,
+        dirY: fp.ny,
+      };
+      if (
+        pointInBounds(fs.x, fs.y, bounds) &&
+        !otherObstacles.some((obs) => pointInBox(fs.x, fs.y, obs, Math.max(2, pad - 2)))
+      ) {
+        starts.push(fs);
+        break;
+      }
     }
 
-    const tp = getSidePort(to, side, laneOffset);
-    const ts = {
-      x: Math.round((tp.x + tp.nx * stubDist) * 2) / 2,
-      y: Math.round((tp.y + tp.ny * stubDist) * 2) / 2,
-      port: tp,
-      dirX: -tp.nx,
-      dirY: -tp.ny,
-    };
-    if (!otherObstacles.some((obs) => pointInBox(ts.x, ts.y, obs, Math.max(2, pad - 2)))) {
-      goals.push(ts);
+    const tp =
+      preferredToPort && preferredToPort.side === side
+        ? preferredToPort
+        : allocateFreePort(toKey, to, side, undefined, usedPortsMap);
+    for (const stubDist of [16, 28]) {
+      const ts = {
+        x: Math.round((tp.x + tp.nx * stubDist) * 2) / 2,
+        y: Math.round((tp.y + tp.ny * stubDist) * 2) / 2,
+        port: tp,
+        dirX: -tp.nx,
+        dirY: -tp.ny,
+      };
+      if (
+        pointInBounds(ts.x, ts.y, bounds) &&
+        !otherObstacles.some((obs) => pointInBox(ts.x, ts.y, obs, Math.max(2, pad - 2)))
+      ) {
+        goals.push(ts);
+        break;
+      }
     }
   }
   if (starts.length === 0 || goals.length === 0) return null;
 
-  let minX = Math.min(from.x, to.x);
-  let maxX = Math.max(from.x + from.w, to.x + to.w);
-  let minY = Math.min(from.y, to.y);
-  let maxY = Math.max(from.y + from.h, to.y + to.h);
+  let minObsX = Math.min(from.x, to.x);
+  let maxObsX = Math.max(from.x + from.w, to.x + to.w);
+  let minObsY = Math.min(from.y, to.y);
+  let maxObsY = Math.max(from.y + from.h, to.y + to.h);
   for (const obs of obstacles) {
-    minX = Math.min(minX, obs.x);
-    maxX = Math.max(maxX, obs.x + obs.w);
-    minY = Math.min(minY, obs.y);
-    maxY = Math.max(maxY, obs.y + obs.h);
+    minObsX = Math.min(minObsX, obs.x);
+    maxObsX = Math.max(maxObsX, obs.x + obs.w);
+    minObsY = Math.min(minObsY, obs.y);
+    maxObsY = Math.max(maxObsY, obs.y + obs.h);
   }
 
-  const corridorPad = pad + 6;
-  const rawXs = [
-    Math.max(8, minX - 28 + laneShift),
-    maxX + 28 + laneShift,
-  ];
-  const rawYs = [
-    Math.max(8, minY - 28 + laneShift),
-    maxY + 28 + laneShift,
-  ];
+  const corridorPad = pad + 8;
+  const rawXs = [bounds.minX, clamp(minObsX - 18, bounds.minX, bounds.maxX)];
+  for (const dx of [16, 30, 44]) {
+    if (maxObsX + dx <= bounds.maxX) rawXs.push(maxObsX + dx);
+  }
+  rawXs.push(bounds.maxX);
+
+  const rawYs = [bounds.minY];
+  if (minObsY - 14 >= bounds.minY) rawYs.push(minObsY - 14);
+  for (const dy of [16, 30, 44, 58]) {
+    if (maxObsY + dy <= bounds.maxY) rawYs.push(maxObsY + dy);
+  }
+
   const xIntervals = [];
   const yIntervals = [];
-
   for (const obs of obstacles) {
-    rawXs.push(Math.max(6, obs.x - corridorPad + laneShift));
-    rawXs.push(obs.x + obs.w + corridorPad + laneShift);
-    rawYs.push(Math.max(6, obs.y - corridorPad + laneShift));
-    rawYs.push(obs.y + obs.h + corridorPad + laneShift);
+    for (const shift of [0, 12]) {
+      const lx = obs.x - corridorPad - shift;
+      const rx = obs.x + obs.w + corridorPad + shift;
+      const ty = obs.y - corridorPad - shift;
+      const by = obs.y + obs.h + corridorPad + shift;
+      if (lx >= bounds.minX && lx <= bounds.maxX) rawXs.push(lx);
+      if (rx >= bounds.minX && rx <= bounds.maxX) rawXs.push(rx);
+      if (ty >= bounds.minY && ty <= bounds.maxY) rawYs.push(ty);
+      if (by >= bounds.minY && by <= bounds.maxY) rawYs.push(by);
+    }
     xIntervals.push([obs.x, obs.x + obs.w]);
     yIntervals.push([obs.y, obs.y + obs.h]);
   }
-  addCorridorMidpoints(xIntervals, rawXs);
-  addCorridorMidpoints(yIntervals, rawYs);
+  addCorridorTracks(xIntervals, rawXs, bounds.minX, bounds.maxX);
+  addCorridorTracks(yIntervals, rawYs, bounds.minY, bounds.maxY);
 
   for (const s of starts) {
-    rawXs.push(s.x);
-    rawYs.push(s.y);
+    rawXs.push(clamp(s.x, bounds.minX, bounds.maxX));
+    rawYs.push(clamp(s.y, bounds.minY, bounds.maxY));
   }
   for (const g of goals) {
-    rawXs.push(g.x);
-    rawYs.push(g.y);
+    rawXs.push(clamp(g.x, bounds.minX, bounds.maxX));
+    rawYs.push(clamp(g.y, bounds.minY, bounds.maxY));
   }
 
-  const dedupeSorted = (arr) => {
-    const sorted = arr.slice().sort((a, b) => a - b);
+  const dedupeSorted = (arr, minVal, maxVal) => {
+    const sorted = arr
+      .filter((v) => v >= minVal - 0.5 && v <= maxVal + 0.5)
+      .map((v) => clamp(v, minVal, maxVal))
+      .sort((a, b) => a - b);
     const out = [];
     for (const v of sorted) {
-      if (out.length === 0 || v - out[out.length - 1] > 1.5) out.push(v);
+      if (out.length === 0 || v - out[out.length - 1] > 2) out.push(v);
     }
     return out;
   };
-  const xs = dedupeSorted(rawXs);
-  const ys = dedupeSorted(rawYs);
+  const xs = dedupeSorted(rawXs, bounds.minX, bounds.maxX);
+  const ys = dedupeSorted(rawYs, bounds.minY, bounds.maxY);
+  if (xs.length === 0 || ys.length === 0) return null;
 
   const findIndex = (arr, target) => {
     let best = 0;
@@ -531,7 +763,6 @@ function findOrthogonalShortestPath(
     return best;
   };
 
-  // State key encodes (iy * cols + ix) * 4 + dirIndex
   const DIRS = [
     [1, 0],
     [-1, 0],
@@ -550,16 +781,21 @@ function findOrthogonalShortestPath(
     const sy = findIndex(ys, s.y);
     const dIdx = dirIndexFor(s.dirX, s.dirY);
     const state = (sy * cols + sx) * 4 + dIdx;
-    dist.set(state, stubDist);
-    prev.set(state, { parent: -1, startPort: s.port });
-    open.push({
-      state,
-      ix: sx,
-      iy: sy,
-      dIdx,
-      g: stubDist,
-      f: stubDist + minGoalDist(xs[sx], ys[sy]),
-    });
+    const isPrefStart = preferredFromPort && s.port.side === preferredFromPort.side ? 0 : 12;
+    const stubProx = segmentProximityToExisting(s.port.x, s.port.y, xs[sx], ys[sy], routedSegments);
+    const startCost = Math.hypot(xs[sx] - s.port.x, ys[sy] - s.port.y) + isPrefStart + stubProx.overlap * 900;
+    if (startCost < (dist.get(state) ?? Infinity)) {
+      dist.set(state, startCost);
+      prev.set(state, { parent: -1, startPort: s.port });
+      open.push({
+        state,
+        ix: sx,
+        iy: sy,
+        dIdx,
+        g: startCost,
+        f: startCost + minGoalDist(xs[sx], ys[sy]),
+      });
+    }
   }
 
   const closed = new Set();
@@ -576,12 +812,22 @@ function findOrthogonalShortestPath(
     const cellGoals = goalMap.get(cellKey);
     if (cellGoals) {
       let chosenGoal = cellGoals[0];
-      let minEndTurn = Infinity;
+      let minEndPenalty = Infinity;
       for (const g of cellGoals) {
         const gDir = dirIndexFor(g.dirX, g.dirY);
         const turnPenalty = gDir === current.dIdx ? 0 : 12;
-        if (turnPenalty < minEndTurn) {
-          minEndTurn = turnPenalty;
+        const prefPenalty =
+          preferredToPort && g.port.side === preferredToPort.side ? 0 : 12;
+        const endProx = segmentProximityToExisting(
+          xs[current.ix],
+          ys[current.iy],
+          g.port.x,
+          g.port.y,
+          routedSegments,
+        );
+        const total = turnPenalty + prefPenalty + endProx.overlap * 900;
+        if (total < minEndPenalty) {
+          minEndPenalty = total;
           chosenGoal = g;
         }
       }
@@ -599,7 +845,13 @@ function findOrthogonalShortestPath(
       }
       if (startPort) pathPts.unshift({ x: startPort.x, y: startPort.y });
       pathPts.push({ x: chosenGoal.port.x, y: chosenGoal.port.y });
-      return buildRoundedSvgPath(pathPts, 12);
+      const built = buildRoundedSvgPath(pathPts, 12, obstacles, placedChips);
+      if (!built) return null;
+      return {
+        ...built,
+        fromPort: startPort,
+        toPort: chosenGoal.port,
+      };
     }
 
     const cx = xs[current.ix];
@@ -615,8 +867,10 @@ function findOrthogonalShortestPath(
       if (blockedAt(cx, cy, tx, ty)) continue;
 
       const stepCost = Math.abs(tx - cx) + Math.abs(ty - cy);
-      const turnCost = nextDir === current.dIdx ? 0 : 18;
-      const nextG = current.g + stepCost + turnCost;
+      const turnCost = nextDir === current.dIdx ? 0 : 20;
+      const prox = segmentProximityToExisting(cx, cy, tx, ty, routedSegments);
+      const overlapPenalty = prox.overlap * 1400 + prox.cross * 42;
+      const nextG = current.g + stepCost + turnCost + overlapPenalty;
       const nextState = (ny * cols + nx) * 4 + nextDir;
       if (nextG < (dist.get(nextState) ?? Infinity)) {
         dist.set(nextState, nextG);
@@ -635,115 +889,347 @@ function findOrthogonalShortestPath(
   return null;
 }
 
+/** Pre-selects clean facing sides for an edge so endpoints on shared sides can be spread evenly. */
+function choosePreferredSides(from, to, obstacles, bounds) {
+  const otherObstacles = obstacles.filter((obs) => obs !== from && obs !== to);
+  const sides = ["top", "right", "bottom", "left"];
+  let best = { fromSide: "bottom", toSide: "top" };
+  let bestScore = Infinity;
+
+  for (const fSide of sides) {
+    const fp = portAtFraction(from, fSide, 0.5);
+    const fStubX = fp.x + fp.nx * 18;
+    const fStubY = fp.y + fp.ny * 18;
+    if (
+      !pointInBounds(fStubX, fStubY, bounds) ||
+      otherObstacles.some((obs) => pointInBox(fStubX, fStubY, obs, 6))
+    ) {
+      continue;
+    }
+    for (const tSide of sides) {
+      const tp = portAtFraction(to, tSide, 0.5);
+      const tStubX = tp.x + tp.nx * 18;
+      const tStubY = tp.y + tp.ny * 18;
+      if (
+        !pointInBounds(tStubX, tStubY, bounds) ||
+        otherObstacles.some((obs) => pointInBox(tStubX, tStubY, obs, 6))
+      ) {
+        continue;
+      }
+      const dx = tp.x - fp.x;
+      const dy = tp.y - fp.y;
+      const dist = Math.hypot(dx, dy);
+      const outDot = fp.nx * dx + fp.ny * dy;
+      const inDot = -(tp.nx * dx + tp.ny * dy);
+      const penalty =
+        (outDot < -4 ? 85 : outDot < 8 ? 20 : 0) +
+        (inDot < -4 ? 85 : inDot < 8 ? 20 : 0);
+      const score = dist + penalty;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { fromSide: fSide, toSide: tSide };
+      }
+    }
+  }
+  return best;
+}
+
+function sampleCubicSegments(sx, sy, c1x, c1y, c2x, c2y, tx, ty, steps = 12) {
+  const segments = [];
+  let prev = { x: sx, y: sy };
+  for (let i = 1; i <= steps; i += 1) {
+    const curr = cubicPoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty, i / steps);
+    segments.push({ x1: prev.x, y1: prev.y, x2: curr.x, y2: curr.y });
+    prev = curr;
+  }
+  return segments;
+}
+
+function pickMidpointOnCubic(sx, sy, c1x, c1y, c2x, c2y, tx, ty, obstacles, placedChips) {
+  let best = cubicMidpoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty);
+  let bestScore = -Infinity;
+  for (const t of [0.5, 0.42, 0.58, 0.34, 0.66]) {
+    const pt = cubicPoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty, t);
+    const hitsObs = obstacles.some((obs) => pointInBox(pt.x, pt.y, obs, 16));
+    const hitsChip = placedChips.some(
+      (chip) => Math.abs(chip.x - pt.x) < 42 && Math.abs(chip.y - pt.y) < 24,
+    );
+    let score = -Math.abs(t - 0.5) * 40;
+    if (hitsObs) score -= 5000;
+    if (hitsChip) score -= 2500;
+    if (score > bestScore) {
+      bestScore = score;
+      best = pt;
+    }
+  }
+  return best;
+}
+
 /**
- * Computes the shortest collision-free SVG route and midpoint between two node boxes.
- * Uses direct smooth Bezier when clear, and automatically routes around obstacle cards
- * via an orthogonal corridor shortest-path finder when cards would otherwise overlap.
+ * Computes a collision-free, non-overlapping SVG route strictly inside canvas bounds.
  */
-function computeEdgeGeometry(from, to, obstacles = [], laneOffset = 0) {
+function computeEdgeGeometry({
+  edge,
+  from,
+  to,
+  obstacles,
+  preferredFromPort,
+  preferredToPort,
+  usedPortsMap,
+  routedSegments,
+  placedChips,
+  bounds,
+}) {
   if (!from || !to) return null;
   const allObstacles = obstacles.length > 0 ? obstacles : [from, to];
   const otherObstacles = allObstacles.filter((obs) => obs !== from && obs !== to);
 
-  if (from === to) {
-    const spread = 68 + Math.abs(laneOffset) * 20;
-    const sx = from.x + from.w - 28;
-    const sy = from.y;
-    const tx = from.x + from.w;
-    const ty = from.y + from.h * 0.56;
-    const c1x = from.x + from.w + spread;
-    const c1y = sy - 38;
-    const c2x = from.x + from.w + spread;
-    const c2y = ty + 24;
-    const mid = cubicMidpoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty);
-    return {
-      d: `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${ty}`,
-      midX: mid.x,
-      midY: mid.y,
-      maxX: Math.max(c1x, c2x) + 16,
-      maxY: Math.max(sy, ty, c2y) + 16,
-    };
-  }
-
-  // Phase 1: Try direct smooth Bezier across candidate port pairs that don't intersect any card.
-  const sides = ["top", "right", "bottom", "left"];
-  let bestDirect = null;
-  let bestDirectScore = Infinity;
-
-  for (const fSide of sides) {
-    const fp = getSidePort(from, fSide, laneOffset);
-    for (const tSide of sides) {
-      const tp = getSidePort(to, tSide, laneOffset);
-      const dx = tp.x - fp.x;
-      const dy = tp.y - fp.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 1) continue;
-
-      const bend = clamp(dist * 0.44, 24, 96);
-      const c1x = fp.x + fp.nx * bend;
-      const c1y = fp.y + fp.ny * bend;
-      const c2x = tp.x + tp.nx * bend;
-      const c2y = tp.y + tp.ny * bend;
-
-      let collided = false;
+  if (edge.from === edge.to) {
+    const candidates = [
+      { fSide: "right", tSide: "bottom" },
+      { fSide: "bottom", tSide: "left" },
+      { fSide: "top", tSide: "right" },
+    ];
+    for (const cand of candidates) {
+      const fp = allocateFreePort(edge.from, from, cand.fSide, undefined, usedPortsMap);
+      const tp = allocateFreePort(edge.to, to, cand.tSide, undefined, usedPortsMap);
+      const loopReach = 44 + Math.abs(edge.laneOffset) * 14;
+      const c1x = clamp(fp.x + fp.nx * loopReach, bounds.minX, bounds.maxX);
+      const c1y = clamp(fp.y + fp.ny * loopReach, bounds.minY, bounds.maxY);
+      const c2x = clamp(tp.x + tp.nx * loopReach, bounds.minX, bounds.maxX);
+      const c2y = clamp(tp.y + tp.ny * loopReach, bounds.minY, bounds.maxY);
+      const samples = 20;
+      let ok = true;
       let maxX = Math.max(fp.x, tp.x);
       let maxY = Math.max(fp.y, tp.y);
-      const samples = 26;
       for (let i = 1; i < samples; i += 1) {
         const pt = cubicPoint(fp.x, fp.y, c1x, c1y, c2x, c2y, tp.x, tp.y, i / samples);
         maxX = Math.max(maxX, pt.x);
         maxY = Math.max(maxY, pt.y);
-        if (pointInBox(pt.x, pt.y, from, 2) || pointInBox(pt.x, pt.y, to, 2)) {
-          collided = true;
+        if (!pointInBounds(pt.x, pt.y, bounds)) {
+          ok = false;
           break;
         }
-        for (const obs of otherObstacles) {
-          if (pointInBox(pt.x, pt.y, obs, 11)) {
-            collided = true;
+        if (otherObstacles.some((obs) => pointInBox(pt.x, pt.y, obs, 10))) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      const mid = pickMidpointOnCubic(fp.x, fp.y, c1x, c1y, c2x, c2y, tp.x, tp.y, allObstacles, placedChips);
+      return {
+        d: `M ${fp.x.toFixed(1)} ${fp.y.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${tp.x.toFixed(1)} ${tp.y.toFixed(1)}`,
+        midX: mid.x,
+        midY: mid.y,
+        maxX: maxX + 14,
+        maxY: maxY + 14,
+        fromPort: fp,
+        toPort: tp,
+        segments: sampleCubicSegments(fp.x, fp.y, c1x, c1y, c2x, c2y, tp.x, tp.y),
+      };
+    }
+  }
+
+  // Phase 1: Try direct smooth Bezier using reserved non-overlapping ports that stay strictly
+  // inside canvas bounds and clear of cards and already-routed edge tracks.
+  const sidePairs = [];
+  if (preferredFromPort && preferredToPort) {
+    sidePairs.push({ fp: preferredFromPort, tp: preferredToPort, pref: true });
+  }
+  const sides = ["top", "right", "bottom", "left"];
+  for (const fSide of sides) {
+    for (const tSide of sides) {
+      if (
+        preferredFromPort &&
+        preferredToPort &&
+        preferredFromPort.side === fSide &&
+        preferredToPort.side === tSide
+      ) {
+        continue;
+      }
+      const fp =
+        preferredFromPort && preferredFromPort.side === fSide
+          ? preferredFromPort
+          : allocateFreePort(edge.from, from, fSide, undefined, usedPortsMap);
+      const tp =
+        preferredToPort && preferredToPort.side === tSide
+          ? preferredToPort
+          : allocateFreePort(edge.to, to, tSide, undefined, usedPortsMap);
+      sidePairs.push({ fp, tp, pref: false });
+    }
+  }
+
+  let bestDirect = null;
+  let bestDirectScore = Infinity;
+
+  for (const { fp, tp, pref } of sidePairs) {
+    const dx = tp.x - fp.x;
+    const dy = tp.y - fp.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1) continue;
+
+    // Limit control-point reach based on distance to canvas edges so curves never escape bounds.
+    let bend = clamp(dist * 0.4, 20, 84);
+    if (fp.nx < 0) bend = Math.min(bend, Math.max(12, fp.x - bounds.minX));
+    if (fp.nx > 0) bend = Math.min(bend, Math.max(12, bounds.maxX - fp.x));
+    if (fp.ny < 0) bend = Math.min(bend, Math.max(12, fp.y - bounds.minY));
+    if (fp.ny > 0) bend = Math.min(bend, Math.max(12, bounds.maxY - fp.y));
+    if (tp.nx < 0) bend = Math.min(bend, Math.max(12, tp.x - bounds.minX));
+    if (tp.nx > 0) bend = Math.min(bend, Math.max(12, bounds.maxX - tp.x));
+    if (tp.ny < 0) bend = Math.min(bend, Math.max(12, tp.y - bounds.minY));
+    if (tp.ny > 0) bend = Math.min(bend, Math.max(12, bounds.maxY - tp.y));
+
+    const laneSpread = edge.laneOffset * 14;
+    const perpX = (-dy / dist) * laneSpread;
+    const perpY = (dx / dist) * laneSpread;
+
+    const c1x = fp.x + fp.nx * bend + perpX * 0.65;
+    const c1y = fp.y + fp.ny * bend + perpY * 0.65;
+    const c2x = tp.x + tp.nx * bend + perpX * 0.65;
+    const c2y = tp.y + tp.ny * bend + perpY * 0.65;
+
+    if (
+      !pointInBounds(c1x, c1y, bounds) ||
+      !pointInBounds(c2x, c2y, bounds)
+    ) {
+      continue;
+    }
+
+    let collided = false;
+    let closeSamples = 0;
+    let maxX = Math.max(fp.x, tp.x);
+    let maxY = Math.max(fp.y, tp.y);
+    const samples = 24;
+    let prevPt = { x: fp.x, y: fp.y };
+    const curveSegs = [];
+
+    for (let i = 1; i <= samples; i += 1) {
+      const pt = cubicPoint(fp.x, fp.y, c1x, c1y, c2x, c2y, tp.x, tp.y, i / samples);
+      maxX = Math.max(maxX, pt.x);
+      maxY = Math.max(maxY, pt.y);
+      if (!pointInBounds(pt.x, pt.y, bounds)) {
+        collided = true;
+        break;
+      }
+      if (
+        i < samples &&
+        (pointInBox(pt.x, pt.y, from, 2) || pointInBox(pt.x, pt.y, to, 2))
+      ) {
+        collided = true;
+        break;
+      }
+      if (i < samples && otherObstacles.some((obs) => pointInBox(pt.x, pt.y, obs, 11))) {
+        collided = true;
+        break;
+      }
+      if (i > 1 && i < samples && routedSegments.length > 0) {
+        for (const seg of routedSegments) {
+          if (pointToSegmentDist(pt.x, pt.y, seg.x1, seg.y1, seg.x2, seg.y2) < 9) {
+            closeSamples += 1;
             break;
           }
         }
-        if (collided) break;
+        if (closeSamples >= 3) {
+          collided = true;
+          break;
+        }
       }
-      if (collided) continue;
+      if (i % 2 === 0) {
+        curveSegs.push({ x1: prevPt.x, y1: prevPt.y, x2: pt.x, y2: pt.y });
+        prevPt = pt;
+      }
+    }
+    if (collided) continue;
 
-      const outDot = fp.nx * dx + fp.ny * dy;
-      const inDot = -(tp.nx * dx + tp.ny * dy);
-      const penalty = (outDot < -4 ? 48 : 0) + (inDot < -4 ? 48 : 0);
-      const score = dist + penalty;
-      if (score < bestDirectScore) {
-        bestDirectScore = score;
-        const mid = cubicMidpoint(fp.x, fp.y, c1x, c1y, c2x, c2y, tp.x, tp.y);
-        bestDirect = {
-          d: `M ${fp.x.toFixed(1)} ${fp.y.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${tp.x.toFixed(1)} ${tp.y.toFixed(1)}`,
-          midX: mid.x,
-          midY: mid.y,
-          maxX: maxX + 16,
-          maxY: maxY + 16,
-        };
-      }
+    const outDot = fp.nx * dx + fp.ny * dy;
+    const inDot = -(tp.nx * dx + tp.ny * dy);
+    const penalty =
+      (outDot < -4 ? 85 : 0) +
+      (inDot < -4 ? 85 : 0) +
+      (pref ? 0 : 18) +
+      closeSamples * 28;
+    const score = dist + penalty;
+    if (score < bestDirectScore) {
+      bestDirectScore = score;
+      const mid = pickMidpointOnCubic(
+        fp.x,
+        fp.y,
+        c1x,
+        c1y,
+        c2x,
+        c2y,
+        tp.x,
+        tp.y,
+        allObstacles,
+        placedChips,
+      );
+      bestDirect = {
+        d: `M ${fp.x.toFixed(1)} ${fp.y.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${tp.x.toFixed(1)} ${tp.y.toFixed(1)}`,
+        midX: mid.x,
+        midY: mid.y,
+        maxX: maxX + 14,
+        maxY: maxY + 14,
+        fromPort: fp,
+        toPort: tp,
+        segments: curveSegs,
+      };
     }
   }
 
   if (bestDirect) return bestDirect;
 
-  // Phase 2: Route around obstacle cards using shortest orthogonal corridor path.
+  // Phase 2: Route around cards and existing edges using shortest orthogonal corridor path.
   const routed =
-    findOrthogonalShortestPath(from, to, allObstacles, laneOffset, 9) ||
-    findOrthogonalShortestPath(from, to, allObstacles, laneOffset, 3);
+    findOrthogonalShortestPath(
+      edge.from,
+      edge.to,
+      from,
+      to,
+      allObstacles,
+      preferredFromPort,
+      preferredToPort,
+      usedPortsMap,
+      routedSegments,
+      placedChips,
+      bounds,
+      9,
+    ) ||
+    findOrthogonalShortestPath(
+      edge.from,
+      edge.to,
+      from,
+      to,
+      allObstacles,
+      preferredFromPort,
+      preferredToPort,
+      usedPortsMap,
+      routedSegments,
+      placedChips,
+      bounds,
+      3,
+    );
   if (routed) return routed;
 
-  // Phase 3: Ultimate fallback if cards overlap directly on top of each other.
-  const fp = getSidePort(from, "bottom", laneOffset);
-  const tp = getSidePort(to, "top", laneOffset);
-  const midY = Math.min(fp.y, tp.y) - 56 - Math.abs(laneOffset) * 18;
-  const mid = cubicMidpoint(fp.x, fp.y, fp.x, midY, tp.x, midY, tp.x, tp.y);
+  // Phase 3: Bounds-safe ultimate fallback if cards physically overlap each other.
+  const fp =
+    preferredFromPort ||
+    allocateFreePort(edge.from, from, "bottom", undefined, usedPortsMap);
+  const tp =
+    preferredToPort ||
+    allocateFreePort(edge.to, to, "top", undefined, usedPortsMap);
+  const aboveY = Math.min(fp.y, tp.y) - 36 - Math.abs(edge.laneOffset) * 14;
+  const belowY = Math.max(from.y + from.h, to.y + to.h) + 32 + Math.abs(edge.laneOffset) * 14;
+  const ctrlY = aboveY >= bounds.minY ? aboveY : clamp(belowY, bounds.minY, bounds.maxY);
+  const mid = cubicMidpoint(fp.x, fp.y, fp.x, ctrlY, tp.x, ctrlY, tp.x, tp.y);
   return {
-    d: `M ${fp.x} ${fp.y} C ${fp.x} ${midY}, ${tp.x} ${midY}, ${tp.x} ${tp.y}`,
+    d: `M ${fp.x.toFixed(1)} ${fp.y.toFixed(1)} C ${fp.x.toFixed(1)} ${ctrlY.toFixed(1)}, ${tp.x.toFixed(1)} ${ctrlY.toFixed(1)}, ${tp.x.toFixed(1)} ${tp.y.toFixed(1)}`,
     midX: mid.x,
     midY: mid.y,
-    maxX: Math.max(fp.x, tp.x) + 18,
-    maxY: Math.max(fp.y, tp.y) + 18,
+    maxX: Math.max(fp.x, tp.x) + 14,
+    maxY: Math.max(fp.y, tp.y, ctrlY) + 14,
+    fromPort: fp,
+    toPort: tp,
+    segments: sampleCubicSegments(fp.x, fp.y, fp.x, ctrlY, tp.x, ctrlY, tp.x, tp.y),
   };
 }
 
@@ -1594,17 +2080,172 @@ function LoopGraph({
     ...Object.values(boxes.steps || {}),
   ].filter(Boolean);
 
-  const edgeGeometries = edges.map((edge) => {
-    const from =
-      edge.from === ORCHESTRATOR
-        ? boxes.orchestrator
-        : boxes.steps[edge.from];
-    const to = boxes.steps[edge.to];
-    return {
-      ...edge,
-      geom: computeEdgeGeometry(from, to, obstacles, edge.laneOffset),
+  const baseViewportW = Math.max(480, Math.floor(viewportSize.width / zoom));
+  const baseViewportH = Math.max(420, Math.floor(viewportSize.height / zoom));
+  const maxLayoutRight = hasLayout
+    ? steps.reduce((max, step) => {
+        const pos = layout[step.stepKey];
+        return pos ? Math.max(max, pos.x + 280) : max;
+      }, 0)
+    : 0;
+  const canvasWidth = Math.max(
+    baseViewportW,
+    maxLayoutRight,
+    Math.ceil((boxes.maxRight || 0) + 44),
+  );
+  const canvasHeightLimit = Math.max(
+    baseViewportH + 360,
+    Math.ceil((boxes.maxBottom || 0) + 160),
+  );
+  const bounds = {
+    minX: 10,
+    minY: 10,
+    maxX: canvasWidth - 10,
+    maxY: canvasHeightLimit - 10,
+  };
+
+  // Pre-assign distinct endpoint slots per (nodeKey, side) so no two arrows ever share an endpoint.
+  const boxForKey = (nodeKey) =>
+    nodeKey === ORCHESTRATOR ? boxes.orchestrator : boxes.steps[nodeKey];
+
+  const chosenSides = new Map();
+  const sideBuckets = new Map();
+
+  for (const edge of edges) {
+    const fromBox = boxForKey(edge.from);
+    const toBox = boxForKey(edge.to);
+    if (!fromBox || !toBox || edge.from === edge.to) continue;
+    const sides = choosePreferredSides(fromBox, toBox, obstacles, bounds);
+    chosenSides.set(edge.id, sides);
+
+    const fCenter = {
+      x: fromBox.x + fromBox.w / 2,
+      y: fromBox.y + fromBox.h / 2,
     };
-  });
+    const tCenter = {
+      x: toBox.x + toBox.w / 2,
+      y: toBox.y + toBox.h / 2,
+    };
+    const pairKey = [edge.from, edge.to].sort().join("<->");
+
+    const addBucketItem = (nodeKey, side, box, otherCenter) => {
+      const bucketKey = portCoordKey(nodeKey, side);
+      const list = sideBuckets.get(bucketKey) || [];
+      const isHorizSide = side === "top" || side === "bottom";
+      list.push({
+        edgeId: edge.id,
+        role: nodeKey === edge.from ? "from" : "to",
+        otherAxis: isHorizSide ? otherCenter.x : otherCenter.y,
+        pairKey,
+        kind: edge.kind,
+        box,
+        side,
+      });
+      sideBuckets.set(bucketKey, list);
+    };
+
+    addBucketItem(edge.from, sides.fromSide, fromBox, tCenter);
+    addBucketItem(edge.to, sides.toSide, toBox, fCenter);
+  }
+
+  const assignedPorts = new Map();
+  for (const list of sideBuckets.values()) {
+    list.sort((a, b) => {
+      if (Math.abs(a.otherAxis - b.otherAxis) > 1) {
+        return a.otherAxis - b.otherAxis;
+      }
+      const pairCmp = a.pairKey.localeCompare(b.pairKey);
+      if (pairCmp !== 0) return pairCmp;
+      if (a.kind !== b.kind) return a.kind.localeCompare(b.kind);
+      return a.edgeId.localeCompare(b.edgeId);
+    });
+    const total = list.length;
+    list.forEach((item, index) => {
+      const frac = total === 1 ? 0.5 : (index + 1) / (total + 1);
+      const port = portAtFraction(item.box, item.side, frac);
+      const entry = assignedPorts.get(item.edgeId) || {};
+      if (item.role === "from") entry.fromPort = port;
+      else entry.toPort = port;
+      assignedPorts.set(item.edgeId, entry);
+    });
+  }
+
+  // Route shorter/straighter edges first so long skip/error edges cleanly detour around them.
+  const routingOrder = edges
+    .map((edge, idx) => {
+      const fromBox = boxForKey(edge.from);
+      const toBox = boxForKey(edge.to);
+      const dist =
+        fromBox && toBox
+          ? Math.hypot(
+              toBox.x + toBox.w / 2 - (fromBox.x + fromBox.w / 2),
+              toBox.y + toBox.h / 2 - (fromBox.y + fromBox.h / 2),
+            )
+          : 9999;
+      return { edge, idx, dist, selfLoop: edge.from === edge.to ? 1 : 0 };
+    })
+    .sort((a, b) => a.selfLoop - b.selfLoop || a.dist - b.dist || a.idx - b.idx);
+
+  const usedPortsMap = new Map();
+  const routedSegments = [];
+  const placedChips = [];
+  const geomByEdgeId = new Map();
+
+  for (const { edge } of routingOrder) {
+    const from = boxForKey(edge.from);
+    const to = boxForKey(edge.to);
+    const pref = assignedPorts.get(edge.id) || {};
+    const safeFromPort =
+      pref.fromPort && from
+        ? allocateFreePort(
+            edge.from,
+            from,
+            pref.fromPort.side,
+            pref.fromPort.side === "top" || pref.fromPort.side === "bottom"
+              ? pref.fromPort.x
+              : pref.fromPort.y,
+            usedPortsMap,
+          )
+        : undefined;
+    const safeToPort =
+      pref.toPort && to
+        ? allocateFreePort(
+            edge.to,
+            to,
+            pref.toPort.side,
+            pref.toPort.side === "top" || pref.toPort.side === "bottom"
+              ? pref.toPort.x
+              : pref.toPort.y,
+            usedPortsMap,
+          )
+        : undefined;
+    const geom = computeEdgeGeometry({
+      edge,
+      from,
+      to,
+      obstacles,
+      preferredFromPort: safeFromPort,
+      preferredToPort: safeToPort,
+      usedPortsMap,
+      routedSegments,
+      placedChips,
+      bounds,
+    });
+    if (geom) {
+      geomByEdgeId.set(edge.id, geom);
+      recordUsedPort(edge.from, geom.fromPort, usedPortsMap);
+      recordUsedPort(edge.to, geom.toPort, usedPortsMap);
+      if (geom.segments) routedSegments.push(...geom.segments);
+      if (edge.explicit) {
+        placedChips.push({ x: geom.midX, y: geom.midY });
+      }
+    }
+  }
+
+  const edgeGeometries = edges.map((edge) => ({
+    ...edge,
+    geom: geomByEdgeId.get(edge.id) || null,
+  }));
 
   const maxEdgeX = edgeGeometries.reduce(
     (max, item) => Math.max(max, item.geom?.maxX || 0),
@@ -1615,17 +2256,13 @@ function LoopGraph({
     0,
   );
 
-  const baseViewportW = Math.max(480, Math.floor(viewportSize.width / zoom));
-  const baseViewportH = Math.max(420, Math.floor(viewportSize.height / zoom));
-  const maxLayoutRight = hasLayout
-    ? steps.reduce((max, step) => {
-        const pos = layout[step.stepKey];
-        return pos ? Math.max(max, pos.x + 280) : max;
-      }, 0)
-    : 0;
-  const stageWidth = Math.max(baseViewportW, maxLayoutRight);
-  const svgWidth = Math.max(stageWidth, Math.ceil(boxes.maxRight || 0), Math.ceil(maxEdgeX));
-  const svgHeight = Math.max(baseViewportH, Math.ceil(boxes.maxBottom || 0), Math.ceil(maxEdgeY));
+  const stageWidth = Math.max(canvasWidth, Math.ceil(maxEdgeX + 8));
+  const svgWidth = stageWidth;
+  const svgHeight = Math.max(
+    baseViewportH,
+    Math.ceil(boxes.maxBottom || 0),
+    Math.ceil(maxEdgeY + 8),
+  );
   const zoomPercent = Math.round(zoom * 100);
 
   const livePreviewD = connecting
@@ -1757,7 +2394,7 @@ function LoopGraph({
             }`}
             style={{
               width: `${stageWidth}px`,
-              minHeight: `${baseViewportH}px`,
+              minHeight: `${svgHeight}px`,
               transform: `scale(${zoom})`,
               transformOrigin: "0 0",
             }}
@@ -1979,6 +2616,9 @@ function LoopGraph({
                     <span className={`loop-role role-${roleValue(step.role)}`}>
                       {roleLabel(step.role)}
                     </span>
+                    {selectedStepKey === key && (
+                      <span className="loop-selected-tag">Selected</span>
+                    )}
                     {step.finalStep && <span className="loop-flag">Final</span>}
                     {step.drainBefore && (
                       <span className="loop-flag drain">Drain</span>

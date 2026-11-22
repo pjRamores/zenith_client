@@ -218,10 +218,49 @@ function modelLabel(model) {
     .join(":");
 }
 
-function SectionForm({ title, children, disabled, submitLabel, onSubmit }) {
+function shortClassName(className) {
+  if (!className) return "";
+  const parts = String(className).split(".");
+  return parts[parts.length - 1] || className;
+}
+
+function StatusIndicator({ active }) {
   return (
-    <details className="admin-card">
-      <summary>{title}</summary>
+    <span className={`admin-status ${active ? "is-on" : "is-off"}`}>
+      <span
+        className={`dot ${active ? "dot-ok" : "dot-down"}`}
+        aria-hidden="true"
+      />
+      <span>{active ? "Active" : "Inactive"}</span>
+    </span>
+  );
+}
+
+function FormError({ message }) {
+  if (!message) return null;
+  return (
+    <p className="form-error" role="alert">
+      {message}
+    </p>
+  );
+}
+
+function SectionCreatePanel({
+  title,
+  children,
+  disabled,
+  submitLabel,
+  onSubmit,
+  onCancel,
+}) {
+  return (
+    <section className="admin-card admin-create-panel" aria-label={title}>
+      <div className="admin-panel-head">
+        <h3>{title}</h3>
+        <button type="button" className="mini" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
       <form
         className="admin-form"
         onSubmit={(e) => {
@@ -236,20 +275,11 @@ function SectionForm({ title, children, disabled, submitLabel, onSubmit }) {
           </button>
         </div>
       </form>
-    </details>
+    </section>
   );
 }
 
-function FormError({ message }) {
-  if (!message) return null;
-  return (
-    <p className="form-error" role="alert">
-      {message}
-    </p>
-  );
-}
-
-function ProviderForm({ busy, onCreate }) {
+function ProviderForm({ busy, onCreate, onCancel }) {
   const [name, setName] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [implementationType, setImplementationType] = useState(
@@ -286,11 +316,12 @@ function ProviderForm({ busy, onCreate }) {
   }
 
   return (
-    <SectionForm
+    <SectionCreatePanel
       title="Register provider"
       disabled={busy}
       submitLabel="Add provider"
       onSubmit={submit}
+      onCancel={onCancel}
     >
       <div className="form-row">
         <label>
@@ -335,11 +366,11 @@ function ProviderForm({ busy, onCreate }) {
         />
       </label>
       <FormError message={formError} />
-    </SectionForm>
+    </SectionCreatePanel>
   );
 }
 
-function AccountForm({ busy, onCreate }) {
+function AccountForm({ busy, onCreate, onCancel }) {
   const [accountName, setAccountName] = useState("");
   const [description, setDescription] = useState("");
   const [credentials, setCredentials] = useState("");
@@ -373,12 +404,18 @@ function AccountForm({ busy, onCreate }) {
       setDescription("");
       setCredentials("");
       setRateLimits("");
+      onCancel?.();
     }
   }
 
   return (
-    <details className="account-form">
-      <summary>Add account</summary>
+    <div className="admin-inline-editor">
+      <div className="admin-panel-head">
+        <h4>New pooled account</h4>
+        <button type="button" className="mini" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
       <form
         className="admin-form"
         onSubmit={(e) => {
@@ -430,11 +467,11 @@ function AccountForm({ busy, onCreate }) {
           </button>
         </div>
       </form>
-    </details>
+    </div>
   );
 }
 
-function ProviderEditForm({ provider, busy, onSave }) {
+function ProviderEditForm({ provider, busy, onSave, onCancel }) {
   const [endpoint, setEndpoint] = useState(providerEndpoint(provider));
   const [implementationType, setImplementationType] = useState(
     provider.implementationType || IMPLEMENTATIONS[0],
@@ -457,16 +494,22 @@ function ProviderEditForm({ provider, busy, onSave }) {
       setFormError(err.message);
       return;
     }
-    await onSave({
+    const ok = await onSave({
       endpoint: endpoint.trim(),
       implementationType,
       parameters: jsonText(providerParameters),
     });
+    if (ok) onCancel?.();
   }
 
   return (
-    <details className="account-form">
-      <summary>Edit provider</summary>
+    <div className="admin-inline-editor">
+      <div className="admin-panel-head">
+        <h4>Edit provider configuration</h4>
+        <button type="button" className="mini" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
       <form
         className="admin-form"
         onSubmit={(e) => {
@@ -474,27 +517,29 @@ function ProviderEditForm({ provider, busy, onSave }) {
           void submit();
         }}
       >
-        <label>
-          API endpoint
-          <input
-            value={endpoint}
-            onChange={(e) => setEndpoint(e.target.value)}
-            spellCheck={false}
-          />
-        </label>
-        <label>
-          Implementation
-          <select
-            value={implementationType}
-            onChange={(e) => setImplementationType(e.target.value)}
-          >
-            {IMPLEMENTATIONS.map((type) => (
-              <option key={type} value={type}>
-                {type}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="form-row">
+          <label>
+            API endpoint
+            <input
+              value={endpoint}
+              onChange={(e) => setEndpoint(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
+          <label>
+            Implementation
+            <select
+              value={implementationType}
+              onChange={(e) => setImplementationType(e.target.value)}
+            >
+              {IMPLEMENTATIONS.map((type) => (
+                <option key={type} value={type}>
+                  {type}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         <label>
           Provider parameters (JSON, optional)
           <textarea
@@ -510,11 +555,11 @@ function ProviderEditForm({ provider, busy, onSave }) {
           </button>
         </div>
       </form>
-    </details>
+    </div>
   );
 }
 
-function AccountEditForm({ account, busy, onSave }) {
+function AccountEditForm({ account, busy, onSave, onCancel }) {
   const [description, setDescription] = useState(account.description || "");
   const [credentials, setCredentials] = useState("");
   const [rateLimits, setRateLimits] = useState(
@@ -540,12 +585,20 @@ function AccountEditForm({ account, busy, onSave }) {
     // An empty credentials box leaves the stored secret untouched.
     if (credentials.trim()) payload.credentials = jsonText(parsedCredentials);
     const ok = await onSave(payload);
-    if (ok) setCredentials("");
+    if (ok) {
+      setCredentials("");
+      onCancel?.();
+    }
   }
 
   return (
-    <details className="account-form">
-      <summary>Edit / rotate</summary>
+    <div className="admin-inline-editor">
+      <div className="admin-panel-head">
+        <h4>Edit or rotate credentials</h4>
+        <button type="button" className="mini" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
       <form
         className="admin-form"
         onSubmit={(e) => {
@@ -585,11 +638,177 @@ function AccountEditForm({ account, busy, onSave }) {
           </button>
         </div>
       </form>
-    </details>
+    </div>
   );
 }
 
-function InstanceEditForm({ instance, busy, onSave }) {
+function AccountRow({ account, busy, onUpdate }) {
+  const [editing, setEditing] = useState(false);
+  const isActive = activeFlag(account);
+
+  return (
+    <li className="admin-sublist-item">
+      <div className="admin-row-head">
+        <div className="admin-row-title">
+          <strong>{accountName(account)}</strong>
+          {account.description && (
+            <span className="muted"> · {account.description}</span>
+          )}
+        </div>
+        <div className="admin-row-actions">
+          <StatusIndicator active={isActive} />
+          <button
+            type="button"
+            className="mini"
+            onClick={() => setEditing((v) => !v)}
+          >
+            {editing ? "Close" : "Edit / rotate"}
+          </button>
+          <button
+            type="button"
+            className="mini"
+            disabled={busy}
+            onClick={() =>
+              void onUpdate({
+                active: !isActive,
+              })
+            }
+          >
+            {isActive ? "Disable" : "Enable"}
+          </button>
+        </div>
+      </div>
+      {accountRateLimit(account) != null && (
+        <p className="muted mono admin-row-meta">
+          limits: {compactJson(accountRateLimit(account))}
+        </p>
+      )}
+      {editing && (
+        <AccountEditForm
+          account={account}
+          busy={busy}
+          onSave={onUpdate}
+          onCancel={() => setEditing(false)}
+        />
+      )}
+    </li>
+  );
+}
+
+function ProviderCard({
+  provider,
+  busy,
+  onSaveProvider,
+  onAddAccount,
+  onUpdateAccount,
+}) {
+  const [editing, setEditing] = useState(false);
+  const [addingAccount, setAddingAccount] = useState(false);
+  const [showParams, setShowParams] = useState(false);
+  const providerAccountList = providerAccounts(provider);
+  const params = providerParameters(provider);
+
+  return (
+    <section className="admin-card">
+      <div className="admin-row-head">
+        <div className="admin-row-title">
+          <h3>{provider.name}</h3>
+          <span className="muted mono">{provider.implementationType}</span>
+          <span className="muted tabular">
+            · {providerAccountList.length}{" "}
+            {providerAccountList.length === 1 ? "account" : "accounts"}
+          </span>
+        </div>
+        <div className="admin-row-actions">
+          {params != null && (
+            <button
+              type="button"
+              className="mini"
+              onClick={() => setShowParams((v) => !v)}
+            >
+              {showParams ? "Hide JSON" : "Parameters"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="mini"
+            onClick={() => {
+              setEditing((v) => !v);
+              setAddingAccount(false);
+            }}
+          >
+            {editing ? "Close" : "Edit"}
+          </button>
+          <button
+            type="button"
+            className="mini"
+            onClick={() => {
+              setAddingAccount((v) => !v);
+              setEditing(false);
+            }}
+          >
+            {addingAccount ? "Close" : "+ Account"}
+          </button>
+        </div>
+      </div>
+
+      <p className="muted mono admin-row-meta">{providerEndpoint(provider)}</p>
+
+      {showParams && params != null && (
+        <pre className="json">{prettyJson(params)}</pre>
+      )}
+
+      {editing && (
+        <ProviderEditForm
+          key={`${provider.id}-${provider.updatedAt || ""}`}
+          provider={provider}
+          busy={busy}
+          onSave={onSaveProvider}
+          onCancel={() => setEditing(false)}
+        />
+      )}
+
+      {addingAccount && (
+        <AccountForm
+          busy={busy}
+          onCreate={onAddAccount}
+          onCancel={() => setAddingAccount(false)}
+        />
+      )}
+
+      <div className="admin-subsection">
+        <div className="section-head">
+          <h4>Accounts</h4>
+          {providerAccountList.length === 0 && !addingAccount && (
+            <button
+              type="button"
+              className="mini"
+              onClick={() => setAddingAccount(true)}
+            >
+              Add first account
+            </button>
+          )}
+        </div>
+        {providerAccountList.length === 0 ? (
+          <p className="muted">No pooled accounts configured for this provider.</p>
+        ) : (
+          <ul className="admin-sublist">
+            {providerAccountList.map((account) => (
+              <AccountRow
+                key={account.id}
+                account={account}
+                busy={busy}
+                onUpdate={(payload) => onUpdateAccount(account.id, payload)}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function InstanceEditForm({ instance, busy, onSave, onCancel }) {
   const [overrides, setOverrides] = useState(
     prettyJson(instanceOverrides(instance)),
   );
@@ -604,12 +823,18 @@ function InstanceEditForm({ instance, busy, onSave }) {
       setFormError(err.message);
       return;
     }
-    await onSave({ overrides: jsonText(parameterOverrides) });
+    const ok = await onSave({ overrides: jsonText(parameterOverrides) });
+    if (ok) onCancel?.();
   }
 
   return (
-    <details className="account-form">
-      <summary>Edit overrides</summary>
+    <div className="admin-inline-editor">
+      <div className="admin-panel-head">
+        <h4>Edit parameter overrides</h4>
+        <button type="button" className="mini" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
       <form
         className="admin-form"
         onSubmit={(e) => {
@@ -633,11 +858,59 @@ function InstanceEditForm({ instance, busy, onSave }) {
           </button>
         </div>
       </form>
-    </details>
+    </div>
   );
 }
 
-function SkillForm({ busy, onCreate }) {
+function InstanceRow({ instance, detail, busy, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const isActive = activeFlag(instance);
+  const overrides = instanceOverrides(instance);
+
+  return (
+    <li className="admin-list-item">
+      <div className="admin-row-head">
+        <div className="admin-row-title">
+          <strong>{instance.name}</strong>
+          <span className="muted"> · {detail}</span>
+        </div>
+        <div className="admin-row-actions">
+          <StatusIndicator active={isActive} />
+          <button
+            type="button"
+            className="mini"
+            onClick={() => setEditing((v) => !v)}
+          >
+            {editing ? "Close" : "Overrides"}
+          </button>
+          <button
+            type="button"
+            className="mini"
+            disabled={busy}
+            onClick={() => void onSave({ active: !isActive })}
+          >
+            {isActive ? "Disable" : "Enable"}
+          </button>
+        </div>
+      </div>
+      {overrides != null && (
+        <p className="muted mono admin-row-meta">
+          overrides: {compactJson(overrides)}
+        </p>
+      )}
+      {editing && (
+        <InstanceEditForm
+          instance={instance}
+          busy={busy}
+          onSave={onSave}
+          onCancel={() => setEditing(false)}
+        />
+      )}
+    </li>
+  );
+}
+
+function SkillForm({ busy, onCreate, onCancel }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("");
@@ -668,11 +941,12 @@ function SkillForm({ busy, onCreate }) {
   }
 
   return (
-    <SectionForm
+    <SectionCreatePanel
       title="Register skill"
       disabled={busy}
       submitLabel="Add skill"
       onSubmit={submit}
+      onCancel={onCancel}
     >
       <div className="form-row">
         <label>
@@ -723,11 +997,11 @@ function SkillForm({ busy, onCreate }) {
         />
       </label>
       <FormError message={formError} />
-    </SectionForm>
+    </SectionCreatePanel>
   );
 }
 
-function SkillEditForm({ skill, busy, onSave }) {
+function SkillEditForm({ skill, busy, onSave, onCancel }) {
   const [description, setDescription] = useState(skill.description || "");
   const [category, setCategory] = useState(skill.category || "");
   const [subCategory, setSubCategory] = useState(skill.subCategory || "");
@@ -736,17 +1010,23 @@ function SkillEditForm({ skill, busy, onSave }) {
 
   async function submit() {
     setFormError("");
-    await onSave({
+    const ok = await onSave({
       description: description.trim() || null,
       category: category.trim() || null,
       subCategory: subCategory.trim() || null,
       content: content.trim() || null,
     });
+    if (ok) onCancel?.();
   }
 
   return (
-    <details className="account-form">
-      <summary>Edit skill</summary>
+    <div className="admin-inline-editor">
+      <div className="admin-panel-head">
+        <h4>Edit skill</h4>
+        <button type="button" className="mini" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
       <form
         className="admin-form"
         onSubmit={(e) => {
@@ -794,7 +1074,69 @@ function SkillEditForm({ skill, busy, onSave }) {
           </button>
         </div>
       </form>
-    </details>
+    </div>
+  );
+}
+
+function SkillRow({ skill, busy, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [showContent, setShowContent] = useState(false);
+  const isActive = activeFlag(skill);
+  const catLabel =
+    [skill.category, skill.subCategory].filter(Boolean).join(" / ") ||
+    "uncategorized";
+
+  return (
+    <li className="admin-list-item">
+      <div className="admin-row-head">
+        <div className="admin-row-title">
+          <strong>{skill.name}</strong>
+          <span className="muted"> · {catLabel}</span>
+        </div>
+        <div className="admin-row-actions">
+          <StatusIndicator active={isActive} />
+          {skill.content && (
+            <button
+              type="button"
+              className="mini"
+              onClick={() => setShowContent((v) => !v)}
+            >
+              {showContent ? "Hide content" : "Content"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="mini"
+            onClick={() => setEditing((v) => !v)}
+          >
+            {editing ? "Close" : "Edit"}
+          </button>
+          <button
+            type="button"
+            className="mini"
+            disabled={busy}
+            onClick={() => void onSave({ active: !isActive })}
+          >
+            {isActive ? "Disable" : "Enable"}
+          </button>
+        </div>
+      </div>
+      {skill.description && (
+        <p className="muted admin-row-desc">{skill.description}</p>
+      )}
+      {showContent && skill.content && (
+        <pre className="json prompt">{skill.content}</pre>
+      )}
+      {editing && (
+        <SkillEditForm
+          key={`${skill.id}-${skill.updatedAt || ""}`}
+          skill={skill}
+          busy={busy}
+          onSave={onSave}
+          onCancel={() => setEditing(false)}
+        />
+      )}
+    </li>
   );
 }
 
@@ -856,14 +1198,19 @@ function AgentSkillsEditor({ agent, skills, busy, onSave }) {
   return (
     <section className="mappings">
       <div className="section-head">
-        <h4>Attached skills</h4>
+        <div>
+          <h4>Attached skills</h4>
+          <p className="muted">
+            Ordered capability packs loaded into this agent’s context.
+          </p>
+        </div>
         <button
           type="button"
           className="mini"
           onClick={addRow}
           disabled={busy || skills.length === 0}
         >
-          Attach skill
+          + Attach skill
         </button>
       </div>
       {skills.length === 0 ? (
@@ -880,7 +1227,7 @@ function AgentSkillsEditor({ agent, skills, busy, onSave }) {
           {rows.map((row, index) => (
             <li key={row.key} className="mapping-row skill-row">
               <span className="priority" aria-label={`Priority ${index + 1}`}>
-                {index + 1}
+                #{index + 1}
               </span>
               <select
                 value={row.skillId}
@@ -949,7 +1296,7 @@ function AgentSkillsEditor({ agent, skills, busy, onSave }) {
   );
 }
 
-function ModelForm({ busy, onCreate }) {
+function ModelForm({ busy, onCreate, onCancel }) {
   const [modelName, setModelName] = useState("");
   const [version, setVersion] = useState("");
   const [contextSize, setContextSize] = useState("8192");
@@ -989,11 +1336,12 @@ function ModelForm({ busy, onCreate }) {
   }
 
   return (
-    <SectionForm
+    <SectionCreatePanel
       title="Register model"
       disabled={busy}
       submitLabel="Add model"
       onSubmit={submit}
+      onCancel={onCancel}
     >
       <div className="form-row">
         <label>
@@ -1034,11 +1382,11 @@ function ModelForm({ busy, onCreate }) {
         />
       </label>
       <FormError message={formError} />
-    </SectionForm>
+    </SectionCreatePanel>
   );
 }
 
-function InstanceForm({ busy, accounts, models, onCreate }) {
+function InstanceForm({ busy, accounts, models, onCreate, onCancel }) {
   const [name, setName] = useState("");
   const [accountId, setAccountId] = useState("");
   const [modelId, setModelId] = useState("");
@@ -1076,11 +1424,12 @@ function InstanceForm({ busy, accounts, models, onCreate }) {
   const ready = accounts.length > 0 && models.length > 0;
 
   return (
-    <SectionForm
+    <SectionCreatePanel
       title="Create LLM instance"
       disabled={busy || !ready}
       submitLabel="Add instance"
       onSubmit={submit}
+      onCancel={onCancel}
     >
       {!ready && (
         <p className="muted">
@@ -1135,7 +1484,7 @@ function InstanceForm({ busy, accounts, models, onCreate }) {
         />
       </label>
       <FormError message={formError} />
-    </SectionForm>
+    </SectionCreatePanel>
   );
 }
 
@@ -1227,16 +1576,29 @@ function AgentEditor({
 
   return (
     <div className="agent-editor">
-      <div className="card-head">
-        <h3>{agent.beanName}</h3>
-        <span className={`badge ${isActive ? "badge-on" : "badge-off"}`}>
-          {isActive ? "active" : "inactive"}
-        </span>
+      <div className="agent-editor-head">
+        <div>
+          <div className="card-head">
+            <h3>{agent.beanName}</h3>
+            <StatusIndicator active={isActive} />
+          </div>
+          <p className="muted mono admin-row-meta">{agent.className}</p>
+        </div>
+        <div className="agent-editor-stats tabular">
+          <span>
+            {rows.length} {rows.length === 1 ? "LLM mapping" : "LLM mappings"}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            {agentSkills(agent).length}{" "}
+            {agentSkills(agent).length === 1 ? "skill" : "skills"}
+          </span>
+        </div>
       </div>
-      <p className="muted mono">{agent.className}</p>
+
       {agent.description && <p className="agent-desc">{agent.description}</p>}
 
-      <form className="admin-form" onSubmit={saveAgent}>
+      <form className="admin-form agent-base-form" onSubmit={saveAgent}>
         <label className="check-row">
           <input
             type="checkbox"
@@ -1246,7 +1608,7 @@ function AgentEditor({
           Agent active
         </label>
         <label>
-          System prompt
+          Base system prompt
           <textarea
             className="prompt"
             value={prompt}
@@ -1263,19 +1625,25 @@ function AgentEditor({
 
       <section className="mappings">
         <div className="section-head">
-          <h4>Priority LLM chain</h4>
+          <div>
+            <h4>Priority LLM chain</h4>
+            <p className="muted">
+              Tried top-to-bottom at runtime; override prompt or tag per slot.
+            </p>
+          </div>
           <button
             type="button"
             className="mini"
             onClick={addRow}
             disabled={busy || instances.length === 0}
           >
-            Add mapping
+            + Add mapping
           </button>
         </div>
         {instances.length === 0 ? (
           <p className="muted">
-            Create an LLM instance before adding mappings.
+            Create an LLM instance in the Instances section before adding
+            mappings.
           </p>
         ) : rows.length === 0 ? (
           <p className="muted">
@@ -1284,80 +1652,87 @@ function AgentEditor({
         ) : (
           <ol className="mapping-list">
             {rows.map((row, index) => (
-              <li key={row.key} className="mapping-row">
-                <span className="priority" aria-label={`Priority ${index + 1}`}>
-                  {index + 1}
-                </span>
-                <select
-                  value={row.instanceId}
-                  onChange={(e) =>
-                    updateRow(row.key, { instanceId: e.target.value })
-                  }
-                  aria-label={`LLM instance for priority ${index + 1}`}
-                >
-                  <option value="">Select an instance…</option>
-                  {instances.map((instance) => (
-                    <option key={instance.id} value={instance.id}>
-                      {instanceLabel(instance)}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  value={row.tag}
-                  onChange={(e) => updateRow(row.key, { tag: e.target.value })}
-                  placeholder="tag"
-                  aria-label={`Tag for priority ${index + 1}`}
-                  spellCheck={false}
-                />
-                <input
-                  type="text"
-                  value={row.systemPrompt}
-                  onChange={(e) =>
-                    updateRow(row.key, { systemPrompt: e.target.value })
-                  }
-                  placeholder="prompt override (optional)"
-                  aria-label={`System prompt override for priority ${index + 1}`}
-                  spellCheck={false}
-                />
-                <label className="check-row compact">
-                  <input
-                    type="checkbox"
-                    checked={row.active}
+              <li key={row.key} className="mapping-item">
+                <div className="mapping-item-top">
+                  <span
+                    className="priority"
+                    aria-label={`Priority ${index + 1}`}
+                  >
+                    #{index + 1}
+                  </span>
+                  <select
+                    value={row.instanceId}
                     onChange={(e) =>
-                      updateRow(row.key, { active: e.target.checked })
+                      updateRow(row.key, { instanceId: e.target.value })
                     }
+                    aria-label={`LLM instance for priority ${index + 1}`}
+                  >
+                    <option value="">Select an instance…</option>
+                    {instances.map((instance) => (
+                      <option key={instance.id} value={instance.id}>
+                        {instanceLabel(instance)}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="check-row compact">
+                    <input
+                      type="checkbox"
+                      checked={row.active}
+                      onChange={(e) =>
+                        updateRow(row.key, { active: e.target.checked })
+                      }
+                    />
+                    Active
+                  </label>
+                  <div className="mapping-actions">
+                    <button
+                      type="button"
+                      className="mini"
+                      onClick={() => moveRow(index, -1)}
+                      disabled={busy || index === 0}
+                      aria-label={`Move mapping ${index + 1} up`}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className="mini"
+                      onClick={() => moveRow(index, 1)}
+                      disabled={busy || index === rows.length - 1}
+                      aria-label={`Move mapping ${index + 1} down`}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      className="mini danger"
+                      onClick={() => removeRow(row.key)}
+                      disabled={busy}
+                      aria-label={`Remove mapping ${index + 1}`}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+                <div className="mapping-item-fields">
+                  <input
+                    type="text"
+                    value={row.tag}
+                    onChange={(e) => updateRow(row.key, { tag: e.target.value })}
+                    placeholder="Tag (optional, e.g. primary)"
+                    aria-label={`Tag for priority ${index + 1}`}
+                    spellCheck={false}
                   />
-                  active
-                </label>
-                <div className="mapping-actions">
-                  <button
-                    type="button"
-                    className="mini"
-                    onClick={() => moveRow(index, -1)}
-                    disabled={busy || index === 0}
-                    aria-label={`Move mapping ${index + 1} up`}
-                  >
-                    ↑
-                  </button>
-                  <button
-                    type="button"
-                    className="mini"
-                    onClick={() => moveRow(index, 1)}
-                    disabled={busy || index === rows.length - 1}
-                    aria-label={`Move mapping ${index + 1} down`}
-                  >
-                    ↓
-                  </button>
-                  <button
-                    type="button"
-                    className="mini danger"
-                    onClick={() => removeRow(row.key)}
-                    disabled={busy}
-                    aria-label={`Remove mapping ${index + 1}`}
-                  >
-                    Remove
-                  </button>
+                  <input
+                    type="text"
+                    value={row.systemPrompt}
+                    onChange={(e) =>
+                      updateRow(row.key, { systemPrompt: e.target.value })
+                    }
+                    placeholder="System prompt override (optional)"
+                    aria-label={`System prompt override for priority ${index + 1}`}
+                    spellCheck={false}
+                  />
                 </div>
               </li>
             ))}
@@ -1405,10 +1780,25 @@ export default function AgentsPage({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+
   const [selectedAgentId, setSelectedAgentId] = useState(null);
   const [agentQuery, setAgentQuery] = useState("");
-  const [agentOpen, setAgentOpen] = useState(false);
-  const agentPickerRef = useRef(null);
+  const [agentStatusFilter, setAgentStatusFilter] = useState("all");
+
+  const [skillQuery, setSkillQuery] = useState("");
+  const [skillStatusFilter, setSkillStatusFilter] = useState("all");
+  const [creatingSkill, setCreatingSkill] = useState(false);
+
+  const [providerQuery, setProviderQuery] = useState("");
+  const [creatingProvider, setCreatingProvider] = useState(false);
+
+  const [modelQuery, setModelQuery] = useState("");
+  const [creatingModel, setCreatingModel] = useState(false);
+
+  const [instanceQuery, setInstanceQuery] = useState("");
+  const [instanceStatusFilter, setInstanceStatusFilter] = useState("all");
+  const [creatingInstance, setCreatingInstance] = useState(false);
+
   const loadRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -1434,8 +1824,13 @@ export default function AgentsPage({
 
     setError("");
     const errors = {};
-    const [providerResult, modelResult, instanceResult, agentResult, skillResult] =
-      results;
+    const [
+      providerResult,
+      modelResult,
+      instanceResult,
+      agentResult,
+      skillResult,
+    ] = results;
     if (providerResult.status === "fulfilled") {
       setProviders(asArray(providerResult.value));
     } else {
@@ -1475,8 +1870,6 @@ export default function AgentsPage({
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      // Defer the fetch one tick so the effect's synchronous phase performs no
-      // state updates; loading state is rendered from the initial value.
       await Promise.resolve();
       if (!cancelled) await load();
     })();
@@ -1485,16 +1878,6 @@ export default function AgentsPage({
       loadRef.current += 1;
     };
   }, [load]);
-
-  useEffect(() => {
-    function handlePointer(event) {
-      if (agentPickerRef.current && !agentPickerRef.current.contains(event.target)) {
-        setAgentOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handlePointer);
-    return () => document.removeEventListener("mousedown", handlePointer);
-  }, []);
 
   const accounts = useMemo(
     () =>
@@ -1520,6 +1903,7 @@ export default function AgentsPage({
     () => new Map(providers.map((provider) => [String(provider.id), provider])),
     [providers],
   );
+
   function instanceDetail(instance) {
     if (!instance) return "Unknown instance";
     const account =
@@ -1546,7 +1930,10 @@ export default function AgentsPage({
 
   function instanceLabel(instance) {
     if (!instance) return "Unknown instance";
-    return [instance.name || `Instance #${instance.id}`, instanceDetail(instance)]
+    return [
+      instance.name || `Instance #${instance.id}`,
+      instanceDetail(instance),
+    ]
       .filter(Boolean)
       .join(" · ");
   }
@@ -1574,7 +1961,8 @@ export default function AgentsPage({
     }
   }
 
-  const sectionInfo = SECTIONS.find((item) => item.id === section) || SECTIONS[0];
+  const sectionInfo =
+    SECTIONS.find((item) => item.id === section) || SECTIONS[0];
   const selectedAgent =
     agents.find((agent) => agent.id === selectedAgentId) || null;
 
@@ -1584,94 +1972,108 @@ export default function AgentsPage({
     }
     if (agents.length === 0) {
       return (
-        <p className="muted">
-          No agents discovered yet. Agents are registered from Spring @Agent
-          beans at startup.
-        </p>
-      );
-    }
-    return (
-      <div className="admin-split">
-        <div className="agent-picker" ref={agentPickerRef}>
-          <div className="agent-combobox">
-            <input
-              type="text"
-              className="agent-combobox-input"
-              value={agentQuery}
-              onChange={(e) => {
-                setAgentQuery(e.target.value);
-                setAgentOpen(true);
-              }}
-              onFocus={() => setAgentOpen(true)}
-              placeholder={
-                selectedAgent ? selectedAgent.beanName : "Search agents…"
-              }
-              spellCheck={false}
-              aria-expanded={agentOpen}
-              aria-haspopup="listbox"
-              role="combobox"
-            />
-            {agentOpen && (
-              <ul className="agent-combobox-list" role="listbox">
-                {agents
-                  .filter((agent) => {
-                    const query = agentQuery.trim().toLowerCase();
-                    if (!query) return true;
-                    return (
-                      (agent.beanName || "").toLowerCase().includes(query) ||
-                      (agent.className || "").toLowerCase().includes(query)
-                    );
-                  })
-                  .map((agent) => (
-                    <li
-                      key={agent.id}
-                      role="option"
-                      aria-selected={agent.id === selectedAgentId}
-                      className={
-                        agent.id === selectedAgentId
-                          ? "is-selected"
-                          : undefined
-                      }
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        setSelectedAgentId(agent.id);
-                        setAgentQuery(agent.beanName);
-                        setAgentOpen(false);
-                      }}
-                    >
-                      <span className="agent-combobox-name">
-                        {agent.beanName}
-                      </span>
-                      {activeFlag(agent) ? null : (
-                        <span className="badge badge-off">inactive</span>
-                      )}
-                    </li>
-                  ))}
-                {agents.filter((agent) => {
-                  const query = agentQuery.trim().toLowerCase();
-                  if (!query) return true;
-                  return (
-                    (agent.beanName || "").toLowerCase().includes(query) ||
-                    (agent.className || "").toLowerCase().includes(query)
-                  );
-                }).length === 0 && (
-                  <li className="agent-combobox-empty">No matching agents.</li>
-                )}
-              </ul>
-            )}
-          </div>
+        <div className="admin-empty-card">
+          <h3>No agents discovered</h3>
           <p className="muted">
-            {agents.filter((agent) => {
-              const query = agentQuery.trim().toLowerCase();
-              if (!query) return true;
-              return (
-                (agent.beanName || "").toLowerCase().includes(query) ||
-                (agent.className || "").toLowerCase().includes(query)
-              );
-            }).length}{" "}
-            of {agents.length} agents
+            Agents are registered automatically from Spring @Agent beans at
+            startup.
           </p>
         </div>
+      );
+    }
+
+    const q = agentQuery.trim().toLowerCase();
+    const filteredAgents = agents.filter((agent) => {
+      const active = activeFlag(agent);
+      if (agentStatusFilter === "active" && !active) return false;
+      if (agentStatusFilter === "inactive" && active) return false;
+      if (!q) return true;
+      return (
+        (agent.beanName || "").toLowerCase().includes(q) ||
+        (agent.className || "").toLowerCase().includes(q) ||
+        (agent.description || "").toLowerCase().includes(q)
+      );
+    });
+
+    return (
+      <div className="admin-split">
+        <div className="agent-picker">
+          <div className="admin-search-wrap">
+            <input
+              type="search"
+              className="admin-search-input"
+              value={agentQuery}
+              onChange={(e) => setAgentQuery(e.target.value)}
+              placeholder="Search agents…"
+              aria-label="Search agents"
+              spellCheck={false}
+            />
+          </div>
+          <div className="admin-filter-row">
+            <div className="admin-segmented" role="group" aria-label="Agent status">
+              {[
+                { id: "all", label: "All" },
+                { id: "active", label: "Active" },
+                { id: "inactive", label: "Inactive" },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={agentStatusFilter === opt.id ? "is-active" : ""}
+                  onClick={() => setAgentStatusFilter(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <span className="muted tabular">
+              {filteredAgents.length}/{agents.length}
+            </span>
+          </div>
+
+          {filteredAgents.length === 0 ? (
+            <p className="muted">No agents match your current filter.</p>
+          ) : (
+            <ul className="agent-list" role="listbox" aria-label="Discovered agents">
+              {filteredAgents.map((agent) => {
+                const isSelected = agent.id === selectedAgentId;
+                const isActive = activeFlag(agent);
+                const mapCount = agentMappings(agent).length;
+                const skillCount = agentSkills(agent).length;
+                return (
+                  <li key={agent.id}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`agent-card ${isSelected ? "is-active" : ""}`}
+                      onClick={() => setSelectedAgentId(agent.id)}
+                    >
+                      <div className="agent-card-top">
+                        <strong className="agent-card-name">
+                          {agent.beanName}
+                        </strong>
+                        <span
+                          className={`dot ${isActive ? "dot-ok" : "dot-down"}`}
+                          title={isActive ? "Active" : "Inactive"}
+                          aria-label={isActive ? "Active" : "Inactive"}
+                        />
+                      </div>
+                      <span className="agent-card-meta mono">
+                        {shortClassName(agent.className)}
+                      </span>
+                      <span className="agent-card-counts tabular muted">
+                        {mapCount} {mapCount === 1 ? "LLM" : "LLMs"} ·{" "}
+                        {skillCount} {skillCount === 1 ? "skill" : "skills"}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
         {selectedAgent ? (
           <AgentEditor
             key={selectedAgent.id}
@@ -1700,7 +2102,9 @@ export default function AgentsPage({
             }
           />
         ) : (
-          <p className="muted">Select an agent to edit it.</p>
+          <div className="admin-empty-card">
+            <p className="muted">Select an agent from the directory to edit it.</p>
+          </div>
         )}
       </div>
     );
@@ -1710,123 +2114,106 @@ export default function AgentsPage({
     if (sectionErrors.providers) {
       return <p className="error">{sectionErrors.providers}</p>;
     }
+    const q = providerQuery.trim().toLowerCase();
+    const filtered = providers.filter((provider) => {
+      if (!q) return true;
+      return (
+        (provider.name || "").toLowerCase().includes(q) ||
+        providerEndpoint(provider).toLowerCase().includes(q) ||
+        (provider.implementationType || "").toLowerCase().includes(q)
+      );
+    });
+
     return (
       <div className="admin-stack">
-        <ProviderForm
-          busy={busy}
-          onCreate={(payload) =>
-            runMutation(
-              () => createLlmProvider(apiBase, payload),
-              "Provider registered.",
-            )
-          }
-        />
-        {providers.length === 0 && (
-          <p className="muted">No providers registered yet.</p>
+        <div className="admin-toolbar">
+          <div className="admin-toolbar-left">
+            <input
+              type="search"
+              className="admin-search-input"
+              value={providerQuery}
+              onChange={(e) => setProviderQuery(e.target.value)}
+              placeholder="Filter providers or endpoints…"
+              aria-label="Filter providers"
+              spellCheck={false}
+            />
+          </div>
+          <div className="admin-toolbar-right">
+            <span className="muted tabular">
+              {filtered.length} of {providers.length} providers ·{" "}
+              {accounts.length} accounts
+            </span>
+            <button
+              type="button"
+              className={creatingProvider ? "ghost" : "primary"}
+              onClick={() => setCreatingProvider((v) => !v)}
+            >
+              {creatingProvider ? "Close" : "+ New provider"}
+            </button>
+          </div>
+        </div>
+
+        {creatingProvider && (
+          <ProviderForm
+            busy={busy}
+            onCreate={async (payload) => {
+              const ok = await runMutation(
+                () => createLlmProvider(apiBase, payload),
+                "Provider registered.",
+              );
+              if (ok) setCreatingProvider(false);
+              return ok;
+            }}
+            onCancel={() => setCreatingProvider(false)}
+          />
         )}
-        {providers.map((provider) => {
-          const providerAccountList = providerAccounts(provider);
-          return (
-            <section className="admin-card" key={provider.id}>
-              <div className="card-head">
-                <h3>{provider.name}</h3>
-                <span className="badge badge-muted">
-                  {provider.implementationType}
-                </span>
-              </div>
-              <p className="muted mono">{providerEndpoint(provider)}</p>
-              {providerParameters(provider) != null && (
-                <details className="json-details">
-                  <summary>Provider parameters</summary>
-                  <pre className="json">
-                    {prettyJson(providerParameters(provider))}
-                  </pre>
-                </details>
-              )}
-              <ProviderEditForm
-                key={`${provider.id}-${provider.updatedAt || ""}`}
-                provider={provider}
-                busy={busy}
-                onSave={(payload) =>
-                  runMutation(
-                    () => updateLlmProvider(apiBase, provider.id, payload),
-                    "Provider updated.",
-                  )
-                }
-              />
-              <h4>Accounts</h4>
-              {providerAccountList.length === 0 ? (
-                <p className="muted">No accounts on this provider yet.</p>
-              ) : (
-                <ul className="account-list">
-                  {providerAccountList.map((account) => (
-                    <li key={account.id}>
-                      <div className="account-line">
-                        <span>
-                          <strong>{accountName(account)}</strong>
-                          {account.description && (
-                            <span className="muted">
-                              {" "}
-                              — {account.description}
-                            </span>
-                          )}
-                        </span>
-                        <span
-                          className={`badge ${
-                            activeFlag(account) ? "badge-on" : "badge-off"
-                          }`}
-                        >
-                          {activeFlag(account) ? "active" : "inactive"}
-                        </span>
-                        <button
-                          type="button"
-                          className="mini"
-                          disabled={busy}
-                          onClick={() =>
-                            void runMutation(
-                              () =>
-                                updateLlmAccount(apiBase, account.id, {
-                                  active: !activeFlag(account),
-                                }),
-                              "Account updated.",
-                            )
-                          }
-                        >
-                          {activeFlag(account) ? "Disable" : "Enable"}
-                        </button>
-                      </div>
-                      {accountRateLimit(account) != null && (
-                        <p className="muted mono">
-                          limits: {prettyJson(accountRateLimit(account))}
-                        </p>
-                      )}
-                      <AccountEditForm
-                        account={account}
-                        busy={busy}
-                        onSave={(payload) =>
-                          runMutation(
-                            () =>
-                              updateLlmAccount(apiBase, account.id, payload),
-                            "Account updated.",
-                          )
-                        }
-                      />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <AccountForm
-                busy={busy}
-                onCreate={(payload) =>
-                  runMutation(
-                    () => createLlmAccount(apiBase, provider.id, payload),
-                    "Account added.",
-                  )
-                }
-              />
-            </section>
-          );
-        })}
+
+        {providers.length === 0 && !creatingProvider && (
+          <div className="admin-empty-card">
+            <h3>No providers registered yet</h3>
+            <p className="muted">
+              Register an LLM provider endpoint and attach pooled API keys to
+              begin creating instances.
+            </p>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setCreatingProvider(true)}
+            >
+              Register first provider
+            </button>
+          </div>
+        )}
+
+        {providers.length > 0 && filtered.length === 0 && (
+          <p className="muted">No providers match "{providerQuery}".</p>
+        )}
+
+        {filtered.map((provider) => (
+          <ProviderCard
+            key={provider.id}
+            provider={provider}
+            busy={busy}
+            onSaveProvider={(payload) =>
+              runMutation(
+                () => updateLlmProvider(apiBase, provider.id, payload),
+                "Provider updated.",
+              )
+            }
+            onAddAccount={(payload) =>
+              runMutation(
+                () => createLlmAccount(apiBase, provider.id, payload),
+                "Account added.",
+              )
+            }
+            onUpdateAccount={(accountId, payload) =>
+              runMutation(
+                () => updateLlmAccount(apiBase, accountId, payload),
+                "Account updated.",
+              )
+            }
+          />
+        ))}
       </div>
     );
   }
@@ -1835,35 +2222,98 @@ export default function AgentsPage({
     if (sectionErrors.models) {
       return <p className="error">{sectionErrors.models}</p>;
     }
+    const q = modelQuery.trim().toLowerCase();
+    const filtered = models.filter((model) => {
+      if (!q) return true;
+      return (
+        (model.name ?? model.modelName ?? "").toLowerCase().includes(q) ||
+        String(model.version || "").toLowerCase().includes(q)
+      );
+    });
+
     return (
       <div className="admin-stack">
-        <ModelForm
-          busy={busy}
-          onCreate={(payload) =>
-            runMutation(
-              () => createLlmModel(apiBase, payload),
-              "Model registered.",
-            )
-          }
-        />
-        {models.length === 0 && <p className="muted">No models registered yet.</p>}
-        {models.length > 0 && (
-          <section className="admin-card">
+        <div className="admin-toolbar">
+          <div className="admin-toolbar-left">
+            <input
+              type="search"
+              className="admin-search-input"
+              value={modelQuery}
+              onChange={(e) => setModelQuery(e.target.value)}
+              placeholder="Filter models by name or version…"
+              aria-label="Filter models"
+              spellCheck={false}
+            />
+          </div>
+          <div className="admin-toolbar-right">
+            <span className="muted tabular">
+              {filtered.length} of {models.length} models
+            </span>
+            <button
+              type="button"
+              className={creatingModel ? "ghost" : "primary"}
+              onClick={() => setCreatingModel((v) => !v)}
+            >
+              {creatingModel ? "Close" : "+ New model"}
+            </button>
+          </div>
+        </div>
+
+        {creatingModel && (
+          <ModelForm
+            busy={busy}
+            onCreate={async (payload) => {
+              const ok = await runMutation(
+                () => createLlmModel(apiBase, payload),
+                "Model registered.",
+              );
+              if (ok) setCreatingModel(false);
+              return ok;
+            }}
+            onCancel={() => setCreatingModel(false)}
+          />
+        )}
+
+        {models.length === 0 && !creatingModel && (
+          <div className="admin-empty-card">
+            <h3>No models registered yet</h3>
+            <p className="muted">
+              Add model identifiers and context window sizes for use in LLM
+              instances.
+            </p>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setCreatingModel(true)}
+            >
+              Register first model
+            </button>
+          </div>
+        )}
+
+        {models.length > 0 && filtered.length === 0 && (
+          <p className="muted">No models match "{modelQuery}".</p>
+        )}
+
+        {filtered.length > 0 && (
+          <section className="admin-card admin-table-card">
             <table className="admin-table">
               <thead>
                 <tr>
                   <th>Model</th>
                   <th>Version</th>
-                  <th>Context</th>
+                  <th className="num">Context</th>
                   <th>Defaults</th>
                 </tr>
               </thead>
               <tbody>
-                {models.map((model) => (
+                {filtered.map((model) => (
                   <tr key={model.id}>
-                    <td>{model.name ?? model.modelName}</td>
-                    <td>{model.version}</td>
                     <td>
+                      <strong>{model.name ?? model.modelName}</strong>
+                    </td>
+                    <td className="mono">{model.version}</td>
+                    <td className="num tabular">
                       {model.contextSize != null
                         ? model.contextSize.toLocaleString()
                         : "—"}
@@ -1872,7 +2322,7 @@ export default function AgentsPage({
                       {modelDefaults(model) != null ? (
                         <code>{compactJson(modelDefaults(model))}</code>
                       ) : (
-                        "—"
+                        <span className="muted">—</span>
                       )}
                     </td>
                   </tr>
@@ -1889,73 +2339,116 @@ export default function AgentsPage({
     if (sectionErrors.instances) {
       return <p className="error">{sectionErrors.instances}</p>;
     }
+    const q = instanceQuery.trim().toLowerCase();
+    const filtered = instances.filter((instance) => {
+      const active = activeFlag(instance);
+      if (instanceStatusFilter === "active" && !active) return false;
+      if (instanceStatusFilter === "inactive" && active) return false;
+      if (!q) return true;
+      return (
+        (instance.name || "").toLowerCase().includes(q) ||
+        instanceDetail(instance).toLowerCase().includes(q)
+      );
+    });
+
     return (
       <div className="admin-stack">
-        <InstanceForm
-          busy={busy}
-          accounts={accounts}
-          models={models}
-          onCreate={(payload) =>
-            runMutation(
-              () => createLlmInstance(apiBase, payload),
-              "Instance created.",
-            )
-          }
-        />
-        {instances.length === 0 && (
-          <p className="muted">No LLM instances configured yet.</p>
+        <div className="admin-toolbar">
+          <div className="admin-toolbar-left">
+            <input
+              type="search"
+              className="admin-search-input"
+              value={instanceQuery}
+              onChange={(e) => setInstanceQuery(e.target.value)}
+              placeholder="Filter instances, providers, or models…"
+              aria-label="Filter LLM instances"
+              spellCheck={false}
+            />
+            <div className="admin-segmented" role="group" aria-label="Instance status">
+              {[
+                { id: "all", label: "All" },
+                { id: "active", label: "Active" },
+                { id: "inactive", label: "Inactive" },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={instanceStatusFilter === opt.id ? "is-active" : ""}
+                  onClick={() => setInstanceStatusFilter(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="admin-toolbar-right">
+            <span className="muted tabular">
+              {filtered.length} of {instances.length} instances
+            </span>
+            <button
+              type="button"
+              className={creatingInstance ? "ghost" : "primary"}
+              onClick={() => setCreatingInstance((v) => !v)}
+            >
+              {creatingInstance ? "Close" : "+ New instance"}
+            </button>
+          </div>
+        </div>
+
+        {creatingInstance && (
+          <InstanceForm
+            busy={busy}
+            accounts={accounts}
+            models={models}
+            onCreate={async (payload) => {
+              const ok = await runMutation(
+                () => createLlmInstance(apiBase, payload),
+                "Instance created.",
+              );
+              if (ok) setCreatingInstance(false);
+              return ok;
+            }}
+            onCancel={() => setCreatingInstance(false)}
+          />
         )}
-        {instances.length > 0 && (
-          <section className="admin-card">
-            <ul className="instance-list">
-              {instances.map((instance) => (
-                <li key={instance.id}>
-                  <div className="account-line">
-                    <span>
-                      <strong>{instance.name}</strong>
-                      <span className="muted"> — {instanceDetail(instance)}</span>
-                    </span>
-                    <span
-                      className={`badge ${
-                        activeFlag(instance) ? "badge-on" : "badge-off"
-                      }`}
-                    >
-                      {activeFlag(instance) ? "active" : "inactive"}
-                    </span>
-                    <button
-                      type="button"
-                      className="mini"
-                      disabled={busy}
-                      onClick={() =>
-                        void runMutation(
-                          () =>
-                            updateLlmInstance(apiBase, instance.id, {
-                              active: !activeFlag(instance),
-                            }),
-                          "Instance updated.",
-                        )
-                      }
-                    >
-                      {activeFlag(instance) ? "Disable" : "Enable"}
-                    </button>
-                  </div>
-                  {instanceOverrides(instance) != null && (
-                    <p className="muted mono">
-                      overrides: {prettyJson(instanceOverrides(instance))}
-                    </p>
-                  )}
-                  <InstanceEditForm
-                    instance={instance}
-                    busy={busy}
-                    onSave={(payload) =>
-                      runMutation(
-                        () =>
-                          updateLlmInstance(apiBase, instance.id, payload),
-                        "Instance updated.",
-                      )
-                    }
-                  />
-                </li>
+
+        {instances.length === 0 && !creatingInstance && (
+          <div className="admin-empty-card">
+            <h3>No LLM instances configured yet</h3>
+            <p className="muted">
+              Bind a provider account and a model into an executable instance
+              that agents can reference in their priority chain.
+            </p>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setCreatingInstance(true)}
+            >
+              Create first instance
+            </button>
+          </div>
+        )}
+
+        {instances.length > 0 && filtered.length === 0 && (
+          <p className="muted">No instances match your current filter.</p>
+        )}
+
+        {filtered.length > 0 && (
+          <section className="admin-card admin-list-card">
+            <ul className="admin-list">
+              {filtered.map((instance) => (
+                <InstanceRow
+                  key={instance.id}
+                  instance={instance}
+                  detail={instanceDetail(instance)}
+                  busy={busy}
+                  onSave={(payload) =>
+                    runMutation(
+                      () => updateLlmInstance(apiBase, instance.id, payload),
+                      "Instance updated.",
+                    )
+                  }
+                />
               ))}
             </ul>
           </section>
@@ -1968,78 +2461,115 @@ export default function AgentsPage({
     if (sectionErrors.skills) {
       return <p className="error">{sectionErrors.skills}</p>;
     }
+    const q = skillQuery.trim().toLowerCase();
+    const filtered = skills.filter((skill) => {
+      const active = activeFlag(skill);
+      if (skillStatusFilter === "active" && !active) return false;
+      if (skillStatusFilter === "inactive" && active) return false;
+      if (!q) return true;
+      return (
+        (skill.name || "").toLowerCase().includes(q) ||
+        (skill.category || "").toLowerCase().includes(q) ||
+        (skill.subCategory || "").toLowerCase().includes(q) ||
+        (skill.description || "").toLowerCase().includes(q)
+      );
+    });
+
     return (
       <div className="admin-stack">
-        <SkillForm
-          busy={busy}
-          onCreate={(payload) =>
-            runMutation(
-              () => createSkill(apiBase, payload),
-              "Skill registered.",
-            )
-          }
-        />
-        {skills.length === 0 && <p className="muted">No skills registered yet.</p>}
-        {skills.length > 0 && (
-          <section className="admin-card">
-            <ul className="skill-list">
-              {skills.map((skill) => (
-                <li key={skill.id}>
-                  <div className="account-line">
-                    <span>
-                      <strong>{skill.name}</strong>
-                      <span className="muted">
-                        {" — "}
-                        {[skill.category, skill.subCategory]
-                          .filter(Boolean)
-                          .join(" / ") || "uncategorized"}
-                      </span>
-                    </span>
-                    <span
-                      className={`badge ${
-                        activeFlag(skill) ? "badge-on" : "badge-off"
-                      }`}
-                    >
-                      {activeFlag(skill) ? "active" : "inactive"}
-                    </span>
-                    <button
-                      type="button"
-                      className="mini"
-                      disabled={busy}
-                      onClick={() =>
-                        void runMutation(
-                          () =>
-                            updateSkill(apiBase, skill.id, {
-                              active: !activeFlag(skill),
-                            }),
-                          "Skill updated.",
-                        )
-                      }
-                    >
-                      {activeFlag(skill) ? "Disable" : "Enable"}
-                    </button>
-                  </div>
-                  {skill.description && (
-                    <p className="muted">{skill.description}</p>
-                  )}
-                  {skill.content && (
-                    <details className="json-details">
-                      <summary>Skill content</summary>
-                      <pre className="json prompt">{skill.content}</pre>
-                    </details>
-                  )}
-                  <SkillEditForm
-                    key={`${skill.id}-${skill.updatedAt || ""}`}
-                    skill={skill}
-                    busy={busy}
-                    onSave={(payload) =>
-                      runMutation(
-                        () => updateSkill(apiBase, skill.id, payload),
-                        "Skill updated.",
-                      )
-                    }
-                  />
-                </li>
+        <div className="admin-toolbar">
+          <div className="admin-toolbar-left">
+            <input
+              type="search"
+              className="admin-search-input"
+              value={skillQuery}
+              onChange={(e) => setSkillQuery(e.target.value)}
+              placeholder="Filter skills by name or category…"
+              aria-label="Filter skills"
+              spellCheck={false}
+            />
+            <div className="admin-segmented" role="group" aria-label="Skill status">
+              {[
+                { id: "all", label: "All" },
+                { id: "active", label: "Active" },
+                { id: "inactive", label: "Inactive" },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={skillStatusFilter === opt.id ? "is-active" : ""}
+                  onClick={() => setSkillStatusFilter(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="admin-toolbar-right">
+            <span className="muted tabular">
+              {filtered.length} of {skills.length} skills
+            </span>
+            <button
+              type="button"
+              className={creatingSkill ? "ghost" : "primary"}
+              onClick={() => setCreatingSkill((v) => !v)}
+            >
+              {creatingSkill ? "Close" : "+ New skill"}
+            </button>
+          </div>
+        </div>
+
+        {creatingSkill && (
+          <SkillForm
+            busy={busy}
+            onCreate={async (payload) => {
+              const ok = await runMutation(
+                () => createSkill(apiBase, payload),
+                "Skill registered.",
+              );
+              if (ok) setCreatingSkill(false);
+              return ok;
+            }}
+            onCancel={() => setCreatingSkill(false)}
+          />
+        )}
+
+        {skills.length === 0 && !creatingSkill && (
+          <div className="admin-empty-card">
+            <h3>No skills registered yet</h3>
+            <p className="muted">
+              Create reusable skill packs with category metadata and prompt
+              instructions to attach across agents.
+            </p>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setCreatingSkill(true)}
+            >
+              Register first skill
+            </button>
+          </div>
+        )}
+
+        {skills.length > 0 && filtered.length === 0 && (
+          <p className="muted">No skills match your current filter.</p>
+        )}
+
+        {filtered.length > 0 && (
+          <section className="admin-card admin-list-card">
+            <ul className="admin-list">
+              {filtered.map((skill) => (
+                <SkillRow
+                  key={skill.id}
+                  skill={skill}
+                  busy={busy}
+                  onSave={(payload) =>
+                    runMutation(
+                      () => updateSkill(apiBase, skill.id, payload),
+                      "Skill updated.",
+                    )
+                  }
+                />
               ))}
             </ul>
           </section>
@@ -2049,7 +2579,9 @@ export default function AgentsPage({
   }
 
   return (
-    <div className={`admin-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
+    <div
+      className={`admin-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}
+    >
       <aside className="admin-sidebar" aria-label="Agent management sections">
         <h2>LLM Admin</h2>
         <nav className="admin-nav">

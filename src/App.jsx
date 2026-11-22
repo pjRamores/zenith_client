@@ -1466,10 +1466,30 @@ function App() {
             )}
     
             <form className="composer" onSubmit={send}>
-              <input
+              <textarea
+                rows={3}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder={historyLoading ? "Loading history…" : "Type a message…"}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !e.ctrlKey &&
+                    !e.metaKey &&
+                    !e.altKey &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    if (!sending && input.trim() && !historyLoading) {
+                      void send(e);
+                    }
+                  }
+                }}
+                placeholder={
+                  historyLoading
+                    ? "Loading history…"
+                    : "Type a message… (Enter to send, Shift+Enter for new line)"
+                }
                 aria-label="Chat message"
               />
               {sending ? (
