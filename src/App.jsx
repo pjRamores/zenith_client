@@ -18,6 +18,16 @@ import LoopPage from "./LoopPage.jsx";
 import "./App.css";
 
 const SIDEBAR_COLLAPSED_KEY = "zenith:sidebar-collapsed";
+const COLOR_THEME_KEY = "zenith:color-theme";
+const COLOR_MODE_KEY = "zenith:color-mode";
+
+const COLOR_THEMES = [
+  { id: "teal", label: "Teal", swatchLight: "#0f766e", swatchDark: "#2dd4bf" },
+  { id: "cobalt", label: "Cobalt", swatchLight: "#1d4ed8", swatchDark: "#60a5fa" },
+  { id: "emerald", label: "Emerald", swatchLight: "#15803d", swatchDark: "#4ade80" },
+  { id: "amber", label: "Amber", swatchLight: "#b45309", swatchDark: "#fbbf24" },
+  { id: "violet", label: "Violet", swatchLight: "#6d28d9", swatchDark: "#a78bfa" },
+];
 
 function readSidebarCollapsed() {
   try {
@@ -25,6 +35,42 @@ function readSidebarCollapsed() {
   } catch {
     return false;
   }
+}
+
+function readColorTheme() {
+  try {
+    const saved = window.localStorage.getItem(COLOR_THEME_KEY);
+    if (saved && COLOR_THEMES.some((theme) => theme.id === saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+  return "teal";
+}
+
+function readColorMode() {
+  try {
+    const saved = window.localStorage.getItem(COLOR_MODE_KEY);
+    if (saved === "light" || saved === "dark") {
+      return saved;
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches
+  ) {
+    return "dark";
+  }
+  return "light";
+}
+
+if (typeof document !== "undefined") {
+  document.documentElement.dataset.theme = readColorTheme();
+  document.documentElement.dataset.colorMode = readColorMode();
 }
 
 function newConversationId() {
@@ -400,6 +446,8 @@ function saveSelection(base, projectId, sessionId) {
 function App() {
   const [view, setView] = useState("chat");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
+  const [colorTheme, setColorTheme] = useState(readColorTheme);
+  const [colorMode, setColorMode] = useState(readColorMode);
   const [apiBase, setApiBase] = useState(getDefaultApiBase());
   const [health, setHealth] = useState({ state: "checking", agent: "" });
   const [messages, setMessages] = useState([]);
@@ -445,6 +493,24 @@ function App() {
       // Best-effort persistence.
     }
   }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = colorTheme;
+    try {
+      window.localStorage.setItem(COLOR_THEME_KEY, colorTheme);
+    } catch {
+      // Best-effort persistence.
+    }
+  }, [colorTheme]);
+
+  useEffect(() => {
+    document.documentElement.dataset.colorMode = colorMode;
+    try {
+      window.localStorage.setItem(COLOR_MODE_KEY, colorMode);
+    } catch {
+      // Best-effort persistence.
+    }
+  }, [colorMode]);
 
   useEffect(() => {
     apiBaseRef.current = apiBase;
@@ -1210,17 +1276,107 @@ function App() {
             Loops
           </button>
         </div>
-        <span className="nav-status">
-          <span
-            className={`dot dot-${health.state}`}
-            aria-label={`API ${health.state}`}
-          />
-          {health.state === "ok"
-            ? "API connected"
-            : health.state === "checking"
-              ? "Checking API…"
-              : "API unreachable"}
-        </span>
+        <div className="nav-utilities">
+          <div
+            className="theme-swatch-group"
+            role="radiogroup"
+            aria-label="Color theme"
+          >
+            {COLOR_THEMES.map((theme) => {
+              const active = colorTheme === theme.id;
+              const swatch =
+                colorMode === "dark" ? theme.swatchDark : theme.swatchLight;
+              return (
+                <button
+                  key={theme.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  aria-label={`${theme.label} theme`}
+                  title={`${theme.label} theme`}
+                  className={`theme-swatch-btn ${active ? "is-active" : ""}`}
+                  style={{ "--swatch": swatch }}
+                  onClick={() => setColorTheme(theme.id)}
+                />
+              );
+            })}
+          </div>
+
+          <div
+            className="mode-toggle"
+            role="group"
+            aria-label="Color mode"
+          >
+            <button
+              type="button"
+              className={`mode-toggle-btn ${colorMode === "light" ? "is-active" : ""}`}
+              aria-pressed={colorMode === "light"}
+              title="Light mode"
+              aria-label="Light mode"
+              onClick={() => setColorMode("light")}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="8" r="3" />
+                <line x1="8" y1="1.5" x2="8" y2="3" />
+                <line x1="8" y1="13" x2="8" y2="14.5" />
+                <line x1="1.5" y1="8" x2="3" y2="8" />
+                <line x1="13" y1="8" x2="14.5" y2="8" />
+                <line x1="3.4" y1="3.4" x2="4.5" y2="4.5" />
+                <line x1="11.5" y1="11.5" x2="12.6" y2="12.6" />
+                <line x1="3.4" y1="12.6" x2="4.5" y2="11.5" />
+                <line x1="11.5" y1="4.5" x2="12.6" y2="3.4" />
+              </svg>
+              <span>Light</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-toggle-btn ${colorMode === "dark" ? "is-active" : ""}`}
+              aria-pressed={colorMode === "dark"}
+              title="Dark mode"
+              aria-label="Dark mode"
+              onClick={() => setColorMode("dark")}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M13.5 9.8A5.6 5.6 0 0 1 6.2 2.5a5.8 5.8 0 1 0 7.3 7.3Z" />
+              </svg>
+              <span>Dark</span>
+            </button>
+          </div>
+
+          <span className="nav-status">
+            <span
+              className={`dot dot-${health.state}`}
+              aria-label={`API ${health.state}`}
+            />
+            <span className="nav-status-label">
+              {health.state === "ok"
+                ? "API connected"
+                : health.state === "checking"
+                  ? "Checking API…"
+                  : "API unreachable"}
+            </span>
+          </span>
+        </div>
       </nav>
 
       {view === "agents" ? (

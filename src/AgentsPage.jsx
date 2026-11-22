@@ -28,39 +28,44 @@ const IMPLEMENTATIONS = [
 
 const SECTIONS = [
   {
-    id: "agents",
-    label: "Agents",
-    title: "Agents",
-    description:
-      "Spring @Agent beans discovered at startup. Edit prompts, activation, the priority LLM chain, and attached skills used at runtime.",
-  },
-  {
-    id: "skills",
-    label: "Skills",
-    title: "Skills",
-    description:
-      "Reusable capability packs with category, content, and an active flag. Attach one or more skills to an agent from the Agents section.",
-  },
-  {
-    id: "providers",
-    label: "Providers",
-    title: "Providers & accounts",
-    description:
-      "Provider endpoints and pooled credentials. Saving changes takes effect on the next request; stored secrets are never displayed.",
-  },
-  {
     id: "models",
+    step: 1,
     label: "Models",
     title: "Models",
     description:
       "Model identifiers, context windows, and default hyperparameters available to LLM instances.",
   },
   {
+    id: "providers",
+    step: 2,
+    label: "Providers",
+    title: "Providers & accounts",
+    description:
+      "Provider endpoints and pooled credentials. Saving changes takes effect on the next request; stored secrets are never displayed.",
+  },
+  {
     id: "instances",
+    step: 3,
     label: "Instances",
     title: "LLM instances",
     description:
       "Executable bindings of a provider account and a model, with optional parameter overrides.",
+  },
+  {
+    id: "skills",
+    step: 4,
+    label: "Skills",
+    title: "Skills",
+    description:
+      "Reusable capability packs with category, content, and an active flag. Attach one or more skills to an agent from the Agents section.",
+  },
+  {
+    id: "agents",
+    step: 5,
+    label: "Agents",
+    title: "Agents",
+    description:
+      "Spring @Agent beans discovered at startup. Edit prompts, activation, the priority LLM chain, and attached skills used at runtime.",
   },
 ];
 
@@ -2583,7 +2588,7 @@ export default function AgentsPage({
       className={`admin-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}
     >
       <aside className="admin-sidebar" aria-label="Agent management sections">
-        <h2>LLM Admin</h2>
+        <h2>Setup &amp; Admin</h2>
         <nav className="admin-nav">
           {SECTIONS.map((item) => (
             <button
@@ -2597,7 +2602,10 @@ export default function AgentsPage({
                 setError("");
               }}
             >
-              <span>{item.label}</span>
+              <span className="admin-nav-label">
+                <span className="admin-nav-step tabular">{item.step}.</span>
+                <span>{item.label}</span>
+              </span>
               <span className="count">
                 {item.id === "agents"
                   ? agents.length

@@ -1938,6 +1938,73 @@ function AgentPalette({ agents, busy, onAdd, onDragAgentStart, onDragAgentEnd })
   );
 }
 
+function buildLoopEdges(steps) {
+  const activeSteps = steps.filter((step) => step.active !== false);
+  const activeKeys = new Set(activeSteps.map((step) => step.stepKey));
+  const rawEdges = [];
+  let orderSequence = 0;
+
+  // All orchestration order links originate from the central ORCHESTRATOR card with sequence numbers.
+  for (let index = 0; index < activeSteps.length; index += 1) {
+    const step = activeSteps[index];
+    const prev = index > 0 ? activeSteps[index - 1] : null;
+    const prevOverridesNext =
+      prev &&
+      (prev.finalStep ||
+        (prev.onSuccessNext && activeKeys.has(prev.onSuccessNext)));
+
+    if (index === 0 || !prevOverridesNext) {
+      orderSequence += 1;
+      rawEdges.push({
+        id: `order:${step.stepKey}`,
+        from: ORCHESTRATOR,
+        to: step.stepKey,
+        kind: "order",
+        sequence: orderSequence,
+        explicit: false,
+      });
+    }
+
+    if (step.onSuccessNext && activeKeys.has(step.onSuccessNext)) {
+      rawEdges.push({
+        id: `success:${step.stepKey}->${step.onSuccessNext}`,
+        from: step.stepKey,
+        to: step.onSuccessNext,
+        kind: "success",
+        explicit: true,
+      });
+    }
+    if (step.onErrorNext && activeKeys.has(step.onErrorNext)) {
+      rawEdges.push({
+        id: `error:${step.stepKey}->${step.onErrorNext}`,
+        from: step.stepKey,
+        to: step.onErrorNext,
+        kind: "error",
+        explicit: true,
+      });
+    }
+  }
+
+  // Separate edges that share the same unordered node pair so arrows never overlap.
+  const pairBuckets = new Map();
+  for (const edge of rawEdges) {
+    const pairKey = [edge.from, edge.to].sort().join("<->");
+    const list = pairBuckets.get(pairKey) || [];
+    list.push(edge);
+    pairBuckets.set(pairKey, list);
+  }
+  const edges = rawEdges.map((edge) => {
+    const pairKey = [edge.from, edge.to].sort().join("<->");
+    const group = pairBuckets.get(pairKey) || [edge];
+    const index = group.indexOf(edge);
+    const laneOffset =
+      group.length > 1 ? index - (group.length - 1) / 2 : 0;
+    return { ...edge, laneOffset };
+  });
+
+  return { activeSteps, activeKeys, rawEdges, edges };
+}
+
 function LoopGraph({
   loop,
   steps,
@@ -1946,6 +2013,7 @@ function LoopGraph({
   isDirty,
   canUndo,
   selectedStepKey,
+  selectedEdgeId,
   draggingAgentName,
   pendingPlacement,
   onClearPendingPlacement,
@@ -1955,6 +2023,7 @@ function LoopGraph({
   onReset,
   onSave,
   onSelectStep,
+  onSelectEdge,
   onEditStep,
   onSelectLoop,
   onConnect,
@@ -1990,6 +2059,7 @@ function LoopGraph({
   const [agentDropActive, setAgentDropActive] = useState(false);
   const [connecting, setConnecting] = useState(null);
   const [moving, setMoving] = useState(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState(null);
 
   useEffect(() => {
     layoutRef.current = layout;
@@ -2001,15 +2071,19 @@ function LoopGraph({
   }
 
   useEffect(() => {
-    if (!isFullscreen) return undefined;
+    if (!isFullscreen && !selectedEdgeId) return undefined;
     function onKeyDown(event) {
       if (event.key === "Escape") {
-        setIsFullscreen(false);
+        if (selectedEdgeId) {
+          onSelectEdge(null);
+        } else if (isFullscreen) {
+          setIsFullscreen(false);
+        }
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isFullscreen]);
+  }, [isFullscreen, selectedEdgeId, onSelectEdge]);
 
   const hasLayout = Object.keys(layout).length > 0;
 
@@ -2236,68 +2310,7 @@ function LoopGraph({
     };
   }, [connecting, zoom, onConnect, onClearSingleConnection]);
 
-  const activeSteps = steps.filter((step) => step.active !== false);
-  const activeKeys = new Set(activeSteps.map((step) => step.stepKey));
-  const rawEdges = [];
-  let orderSequence = 0;
-
-  // All orchestration order links originate from the central ORCHESTRATOR card with sequence numbers.
-  for (let index = 0; index < activeSteps.length; index += 1) {
-    const step = activeSteps[index];
-    const prev = index > 0 ? activeSteps[index - 1] : null;
-    const prevOverridesNext =
-      prev &&
-      (prev.finalStep ||
-        (prev.onSuccessNext && activeKeys.has(prev.onSuccessNext)));
-
-    if (index === 0 || !prevOverridesNext) {
-      orderSequence += 1;
-      rawEdges.push({
-        id: `order:${step.stepKey}`,
-        from: ORCHESTRATOR,
-        to: step.stepKey,
-        kind: "order",
-        sequence: orderSequence,
-        explicit: false,
-      });
-    }
-
-    if (step.onSuccessNext && activeKeys.has(step.onSuccessNext)) {
-      rawEdges.push({
-        id: `success:${step.stepKey}->${step.onSuccessNext}`,
-        from: step.stepKey,
-        to: step.onSuccessNext,
-        kind: "success",
-        explicit: true,
-      });
-    }
-    if (step.onErrorNext && activeKeys.has(step.onErrorNext)) {
-      rawEdges.push({
-        id: `error:${step.stepKey}->${step.onErrorNext}`,
-        from: step.stepKey,
-        to: step.onErrorNext,
-        kind: "error",
-        explicit: true,
-      });
-    }
-  }
-
-  // Separate edges that share the same unordered node pair so arrows never overlap.
-  const pairBuckets = new Map();
-  for (const edge of rawEdges) {
-    const pairKey = [edge.from, edge.to].sort().join("<->");
-    const list = pairBuckets.get(pairKey) || [];
-    list.push(edge);
-    pairBuckets.set(pairKey, list);
-  }
-  const edges = rawEdges.map((edge) => {
-    const pairKey = [edge.from, edge.to].sort().join("<->");
-    const group = pairBuckets.get(pairKey) || [edge];
-    const index = group.indexOf(edge);
-    const laneOffset =
-      group.length > 1 ? index - (group.length - 1) / 2 : 0;
-    return { ...edge, laneOffset };
-  });
+  const { activeSteps, activeKeys, rawEdges, edges } = buildLoopEdges(steps);
 
   function startStepDrag(event, step) {
     if (
@@ -2706,15 +2719,82 @@ function LoopGraph({
     ? rubberBandPath(boxes.steps[connecting.sourceKey], connecting.cursor)
     : "";
 
+  const effectiveSelectedEdge =
+    edges.find((edge) => edge.id === selectedEdgeId) || null;
+  const effectiveHoveredEdge =
+    edges.find((edge) => edge.id === hoveredEdgeId) || null;
+  const highlightedEdge = effectiveSelectedEdge || effectiveHoveredEdge || null;
+  const hasSelectedEdge = Boolean(effectiveSelectedEdge);
+
+  const stepByKey = new Map(steps.map((step) => [step.stepKey, step]));
+  const formatEndpointLabel = (nodeKey) => {
+    if (nodeKey === ORCHESTRATOR) return "Orchestrator";
+    const found = stepByKey.get(nodeKey);
+    return found ? stepTitle(found) : `#${nodeKey}`;
+  };
+
+  // Paint non-highlighted connectors first so hovered and selected connectors render cleanly on top.
+  const orderedEdgeGeometries = edgeGeometries.slice().sort((a, b) => {
+    const score = (item) =>
+      effectiveSelectedEdge?.id === item.id
+        ? 2
+        : effectiveHoveredEdge?.id === item.id
+          ? 1
+          : 0;
+    return score(a) - score(b);
+  });
+
+  function handleCanvasBackgroundClick(event) {
+    if (
+      event.target.closest(
+        ".loop-node, .loop-orchestrator, .loop-edge-chip, .loop-edge-seq, .loop-edge-hit, button",
+      )
+    ) {
+      return;
+    }
+    if (selectedEdgeId) onSelectEdge(null);
+  }
+
   return (
     <div className={`loop-workspace ${isFullscreen ? "is-fullscreen" : ""}`}>
       <div className="loop-toolbar">
         <div className="loop-toolbar-hints">
-          <span>
-            Drag <strong>ok →</strong> or <strong>err →</strong> ports between cards to wire routes
-          </span>
-          <span className="loop-sep" aria-hidden="true">·</span>
-          <span>Drag <strong>⠿</strong> handle to move cards</span>
+          {effectiveSelectedEdge ? (
+            <div className={`loop-trace-banner kind-${effectiveSelectedEdge.kind}`}>
+              <span className="loop-trace-badge">
+                {effectiveSelectedEdge.kind === "order"
+                  ? `Order #${effectiveSelectedEdge.sequence}`
+                  : effectiveSelectedEdge.kind === "error"
+                    ? "Error route"
+                    : "Success route"}
+              </span>
+              <span className="loop-trace-path">
+                <strong>{formatEndpointLabel(effectiveSelectedEdge.from)}</strong>
+                <span aria-hidden="true"> → </span>
+                <strong>{formatEndpointLabel(effectiveSelectedEdge.to)}</strong>
+              </span>
+              <button
+                type="button"
+                className="loop-trace-clear"
+                onClick={() => onSelectEdge(null)}
+                title="Clear connector highlight (Esc)"
+              >
+                Clear
+              </button>
+            </div>
+          ) : (
+            <>
+              <span>
+                Click any connector to <strong>trace</strong>
+              </span>
+              <span className="loop-sep" aria-hidden="true">·</span>
+              <span>
+                Drag <strong>ok →</strong> or <strong>err →</strong> to wire
+              </span>
+              <span className="loop-sep" aria-hidden="true">·</span>
+              <span>Drag <strong>⠿</strong> to move</span>
+            </>
+          )}
         </div>
         <div className="loop-toolbar-actions">
           <div className="loop-zoom-controls" role="group" aria-label="Canvas zoom">
@@ -2849,6 +2929,7 @@ function LoopGraph({
         style={{
           backgroundSize: `${Math.round(20 * zoom)}px ${Math.round(20 * zoom)}px`,
         }}
+        onClick={handleCanvasBackgroundClick}
         onDragOver={overCanvas}
         onDragLeave={leaveCanvas}
         onDrop={dropOnCanvas}
@@ -2864,7 +2945,7 @@ function LoopGraph({
             ref={canvasRef}
             className={`loop-canvas ${moving ? "is-moving" : ""} ${
               connecting ? "is-connecting" : ""
-            }`}
+            } ${hasSelectedEdge ? "has-selected-edge" : ""}`}
             style={{
               width: `${stageWidth}px`,
               minHeight: `${svgHeight}px`,
@@ -2895,6 +2976,20 @@ function LoopGraph({
                 />
               </marker>
               <marker
+                id="loop-arrow-success-active"
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="7.5"
+                markerHeight="7.5"
+                orient="auto-start-reverse"
+              >
+                <path
+                  d="M 0 1 L 10 5 L 0 9 z"
+                  className="loop-arrow-head success"
+                />
+              </marker>
+              <marker
                 id="loop-arrow-order"
                 viewBox="0 0 10 10"
                 refX="8.5"
@@ -2904,6 +2999,17 @@ function LoopGraph({
                 orient="auto-start-reverse"
               >
                 <path d="M 0 1 L 10 5 L 0 9 z" className="loop-arrow-head order" />
+              </marker>
+              <marker
+                id="loop-arrow-order-active"
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="7.5"
+                markerHeight="7.5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1 L 10 5 L 0 9 z" className="loop-arrow-head order-active" />
               </marker>
               <marker
                 id="loop-arrow-error"
@@ -2919,16 +3025,55 @@ function LoopGraph({
                   className="loop-arrow-head error"
                 />
               </marker>
-            </defs>
-            {edgeGeometries.map((edge) => {
-              if (!edge.geom) return null;
-              return (
+              <marker
+                id="loop-arrow-error-active"
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="7.5"
+                markerHeight="7.5"
+                orient="auto-start-reverse"
+              >
                 <path
-                  key={edge.id}
-                  className={`loop-edge ${edge.kind}`}
-                  d={edge.geom.d}
-                  markerEnd={`url(#loop-arrow-${edge.kind})`}
+                  d="M 0 1 L 10 5 L 0 9 z"
+                  className="loop-arrow-head error"
                 />
+              </marker>
+            </defs>
+            {orderedEdgeGeometries.map((edge) => {
+              if (!edge.geom) return null;
+              const isSelected = effectiveSelectedEdge?.id === edge.id;
+              const isHovered = effectiveHoveredEdge?.id === edge.id;
+              const isActive = isSelected || isHovered;
+              const isDimmed = hasSelectedEdge && !isSelected && !isHovered;
+              return (
+                <g key={edge.id}>
+                  {isActive && (
+                    <path
+                      className={`loop-edge-halo ${edge.kind} ${isSelected ? "is-selected" : ""}`}
+                      d={edge.geom.d}
+                    />
+                  )}
+                  <path
+                    className={`loop-edge ${edge.kind} ${isSelected ? "is-selected" : ""} ${
+                      isHovered ? "is-hovered" : ""
+                    } ${isDimmed ? "is-dimmed" : ""}`}
+                    d={edge.geom.d}
+                    markerEnd={`url(#loop-arrow-${edge.kind}${isActive ? "-active" : ""})`}
+                  />
+                  <path
+                    className="loop-edge-hit"
+                    d={edge.geom.d}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onSelectEdge(isSelected ? null : edge.id);
+                    }}
+                    onMouseEnter={() => setHoveredEdgeId(edge.id)}
+                    onMouseLeave={() =>
+                      setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))
+                    }
+                  />
+                </g>
               );
             })}
             {connecting && livePreviewD && (
@@ -2943,43 +3088,79 @@ function LoopGraph({
           {/* Sequence badges on orchestrator order links & interactive midpoint tags on explicit ok/err routes */}
           {edgeGeometries.map((edge) => {
             if (!edge.geom) return null;
+            const isSelected = effectiveSelectedEdge?.id === edge.id;
+            const isHovered = effectiveHoveredEdge?.id === edge.id;
+            const isDimmed = hasSelectedEdge && !isSelected && !isHovered;
             if (edge.kind === "order" && edge.sequence != null) {
               return (
-                <span
+                <button
                   key={`seq-${edge.id}`}
-                  className="loop-edge-seq tabular"
+                  type="button"
+                  className={`loop-edge-seq tabular ${isSelected ? "is-selected" : ""} ${
+                    isHovered ? "is-hovered" : ""
+                  } ${isDimmed ? "is-dimmed" : ""}`}
                   style={{
                     left: `${Math.round(edge.geom.midX)}px`,
                     top: `${Math.round(edge.geom.midY)}px`,
                   }}
-                  title={`Orchestrator execution order #${edge.sequence}: ${edge.to}`}
-                  aria-label={`Order ${edge.sequence} to ${edge.to}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSelectEdge(isSelected ? null : edge.id);
+                  }}
+                  onMouseEnter={() => setHoveredEdgeId(edge.id)}
+                  onMouseLeave={() =>
+                    setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))
+                  }
+                  title={`Click to trace Orchestrator order #${edge.sequence}: ${formatEndpointLabel(edge.to)}`}
+                  aria-label={`Trace order ${edge.sequence} to ${formatEndpointLabel(edge.to)}`}
+                  aria-pressed={isSelected}
                 >
                   {edge.sequence}
-                </span>
+                </button>
               );
             }
             if (!edge.explicit) return null;
             return (
-              <button
+              <div
                 key={`chip-${edge.id}`}
-                type="button"
-                className={`loop-edge-chip ${edge.kind}`}
+                className={`loop-edge-chip ${edge.kind} ${isSelected ? "is-selected" : ""} ${
+                  isHovered ? "is-hovered" : ""
+                } ${isDimmed ? "is-dimmed" : ""}`}
                 style={{
                   left: `${Math.round(edge.geom.midX)}px`,
                   top: `${Math.round(edge.geom.midY)}px`,
                 }}
-                disabled={busy}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onClearSingleConnection(edge.from, edge.kind);
-                }}
-                title={`Remove ${edge.kind} route from ${edge.from} to ${edge.to}`}
-                aria-label={`Remove ${edge.kind} route from ${edge.from} to ${edge.to}`}
+                onMouseEnter={() => setHoveredEdgeId(edge.id)}
+                onMouseLeave={() =>
+                  setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))
+                }
               >
-                <span>{edge.kind === "error" ? "err" : "ok"}</span>
-                <span aria-hidden="true">×</span>
-              </button>
+                <button
+                  type="button"
+                  className="loop-edge-chip-label"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSelectEdge(isSelected ? null : edge.id);
+                  }}
+                  aria-pressed={isSelected}
+                  title={`Click to trace ${edge.kind} route: ${formatEndpointLabel(edge.from)} → ${formatEndpointLabel(edge.to)}`}
+                >
+                  {edge.kind === "error" ? "err" : "ok"}
+                </button>
+                <button
+                  type="button"
+                  className="loop-edge-chip-remove"
+                  disabled={busy}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onClearSingleConnection(edge.from, edge.kind);
+                  }}
+                  title={`Remove ${edge.kind} route from ${edge.from} to ${edge.to}`}
+                  aria-label={`Remove ${edge.kind} route from ${edge.from} to ${edge.to}`}
+                >
+                  ×
+                </button>
+              </div>
             );
           })}
 
@@ -2988,8 +3169,21 @@ function LoopGraph({
             data-orchestrator="true"
             className={`loop-orchestrator ${
               dropTarget === ORCHESTRATOR ? "is-drop-target" : ""
-            } ${selectedStepKey ? "" : "is-selected"}`}
-            onClick={onSelectLoop}
+            } ${!selectedStepKey && !hasSelectedEdge ? "is-selected" : ""} ${
+              highlightedEdge?.from === ORCHESTRATOR ? "is-edge-source" : ""
+            } ${
+              highlightedEdge?.to === ORCHESTRATOR ? "is-edge-target" : ""
+            } ${
+              hasSelectedEdge &&
+              highlightedEdge?.from !== ORCHESTRATOR &&
+              highlightedEdge?.to !== ORCHESTRATOR
+                ? "is-edge-dimmed"
+                : ""
+            }`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onSelectLoop();
+            }}
             onDragOver={overOrchestrator}
             onDragLeave={leaveOrchestrator}
             onDrop={dropOnOrchestrator}
@@ -3029,6 +3223,10 @@ function LoopGraph({
               const missingError =
                 step.onErrorNext && !activeKeys.has(step.onErrorNext);
               const isDrop = dropTarget === key;
+              const isEdgeSource = highlightedEdge?.from === key;
+              const isEdgeTarget = highlightedEdge?.to === key;
+              const isEdgeDimmed =
+                hasSelectedEdge && !isEdgeSource && !isEdgeTarget;
               return (
                 <article
                   key={key}
@@ -3042,6 +3240,9 @@ function LoopGraph({
                     "loop-node",
                     `role-${roleValue(step.role)}`,
                     selectedStepKey === key ? "is-selected" : "",
+                    isEdgeSource ? "is-edge-source" : "",
+                    isEdgeTarget ? "is-edge-target" : "",
+                    isEdgeDimmed ? "is-edge-dimmed" : "",
                     inactive ? "is-inactive" : "",
                     isDrop
                       ? dropRoute === "error"
@@ -3075,7 +3276,8 @@ function LoopGraph({
                   onDragOver={(event) => overStep(event, step)}
                   onDragLeave={(event) => leaveStep(event, step)}
                   onDrop={(event) => dropOnStep(event, step)}
-                  onClick={() => {
+                  onClick={(event) => {
+                    event.stopPropagation();
                     const now = Date.now();
                     if (
                       lastClickRef.current.key === key &&
@@ -3108,6 +3310,12 @@ function LoopGraph({
                     </span>
                     {selectedStepKey === key && (
                       <span className="loop-selected-tag">Selected</span>
+                    )}
+                    {isEdgeSource && (
+                      <span className="loop-trace-endpoint-tag from">From</span>
+                    )}
+                    {isEdgeTarget && (
+                      <span className="loop-trace-endpoint-tag to">To</span>
                     )}
                     {step.finalStep && <span className="loop-flag">Final</span>}
                     {step.drainBefore && (
@@ -3602,14 +3810,111 @@ function QuickInspector({
   loop,
   step,
   steps,
+  selectedEdge,
   busy,
   onSelectStep,
+  onClearEdge,
   onConnect,
   onClearSingleConnection,
   onOpenStepModal,
   onOpenLoopSettings,
   onRemoveStep,
 }) {
+  if (selectedEdge) {
+    const sourceStep =
+      selectedEdge.from === ORCHESTRATOR
+        ? null
+        : steps.find((candidate) => candidate.stepKey === selectedEdge.from) || null;
+    const targetStep =
+      steps.find((candidate) => candidate.stepKey === selectedEdge.to) || null;
+    const routeTitle =
+      selectedEdge.kind === "order"
+        ? `Orchestrator order #${selectedEdge.sequence}`
+        : selectedEdge.kind === "error"
+          ? "Failure route (err)"
+          : "Success route (ok)";
+    const routeExplanation =
+      selectedEdge.kind === "order"
+        ? "Default execution step dispatched by the central orchestrator in step order."
+        : selectedEdge.kind === "error"
+          ? "Custom error redirect taken immediately when the source step fails, bypassing retry."
+          : "Custom success redirect taken when the source step finishes, overriding default order.";
+
+    return (
+      <aside className="loop-inspector" aria-label="Connector trace inspector">
+        <div className="loop-inspector-card">
+          <div className="card-head">
+            <h3>Connector trace</h3>
+            <span className={`loop-trace-badge kind-${selectedEdge.kind}`}>
+              {routeTitle}
+            </span>
+          </div>
+          <p className="inspector-desc">{routeExplanation}</p>
+
+          <div className="inspector-trace-flow">
+            <div className="inspector-trace-node">
+              <span className="inspector-trace-role">From</span>
+              {selectedEdge.from === ORCHESTRATOR ? (
+                <div className="inspector-trace-static">
+                  <strong>Orchestrator</strong>
+                  <span className="muted mono">{loop.name}</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="inspector-step-btn"
+                  onClick={() => onSelectStep(selectedEdge.from)}
+                >
+                  <span className="tabular muted">
+                    #{selectedEdge.from}
+                  </span>
+                  <span>
+                    {sourceStep ? stepTitle(sourceStep) : selectedEdge.from}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <div className="inspector-trace-arrow" aria-hidden="true">
+              ↓
+            </div>
+
+            <div className="inspector-trace-node">
+              <span className="inspector-trace-role">To</span>
+              <button
+                type="button"
+                className="inspector-step-btn"
+                onClick={() => onSelectStep(selectedEdge.to)}
+              >
+                <span className="tabular muted">#{selectedEdge.to}</span>
+                <span>{targetStep ? stepTitle(targetStep) : selectedEdge.to}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="form-actions">
+            {selectedEdge.explicit && (
+              <button
+                type="button"
+                className="mini danger"
+                disabled={busy}
+                onClick={() => {
+                  onClearSingleConnection(selectedEdge.from, selectedEdge.kind);
+                  onClearEdge();
+                }}
+              >
+                Remove route
+              </button>
+            )}
+            <button type="button" className="mini" onClick={onClearEdge}>
+              Clear highlight
+            </button>
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
   if (!step) {
     const activeList = steps.filter((s) => s.active !== false);
     return (
@@ -3820,6 +4125,7 @@ export default function LoopPage({
   const [undoStack, setUndoStack] = useState([]);
   const [stepsLoading, setStepsLoading] = useState(false);
   const [selectedStepKey, setSelectedStepKey] = useState(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState(null);
   const [showLoopSettings, setShowLoopSettings] = useState(false);
   const [showStepModal, setShowStepModal] = useState(false);
   const [draggingAgentName, setDraggingAgentName] = useState(null);
@@ -3834,6 +4140,9 @@ export default function LoopPage({
   const selectedLoop = loops.find((loop) => loop.name === selectedName) || null;
   const selectedStep =
     steps.find((step) => step.stepKey === selectedStepKey) || null;
+  const { edges: currentEdges } = buildLoopEdges(steps);
+  const selectedEdge =
+    currentEdges.find((edge) => edge.id === selectedEdgeId) || null;
 
   useEffect(() => {
     const map = new Map();
@@ -4021,6 +4330,7 @@ export default function LoopPage({
     setStepsLoading(false);
     setSelectedName(sampleLoop.name);
     setSelectedStepKey(null);
+    setSelectedEdgeId(null);
     setStatus("ready");
     setError("");
     setNotice(
@@ -4046,6 +4356,7 @@ export default function LoopPage({
       );
     }
     setSelectedStepKey(null);
+    setSelectedEdgeId(null);
     setSelectedName(name);
     setUndoStack([]);
     setError("");
@@ -4763,6 +5074,7 @@ export default function LoopPage({
                 isDirty={isDirty}
                 canUndo={undoStack.length > 0}
                 selectedStepKey={selectedStepKey}
+                selectedEdgeId={selectedEdge?.id || null}
                 draggingAgentName={draggingAgentName}
                 pendingPlacement={pendingPlacement}
                 onClearPendingPlacement={() => setPendingPlacement(null)}
@@ -4771,12 +5083,23 @@ export default function LoopPage({
                 onUndo={handleUndo}
                 onReset={handleReset}
                 onSave={() => void handleSaveAll()}
-                onSelectStep={setSelectedStepKey}
+                onSelectStep={(key) => {
+                  setSelectedStepKey(key);
+                  setSelectedEdgeId(null);
+                }}
+                onSelectEdge={(edgeId) => {
+                  setSelectedEdgeId(edgeId);
+                  if (edgeId) setSelectedStepKey(null);
+                }}
                 onEditStep={(key) => {
                   setSelectedStepKey(key);
+                  setSelectedEdgeId(null);
                   setShowStepModal(true);
                 }}
-                onSelectLoop={() => setSelectedStepKey(null)}
+                onSelectLoop={() => {
+                  setSelectedStepKey(null);
+                  setSelectedEdgeId(null);
+                }}
                 onConnect={connectStepsDraft}
                 onClearConnection={clearConnectionDraft}
                 onClearSingleConnection={clearSingleConnectionDraft}
@@ -4786,8 +5109,13 @@ export default function LoopPage({
                 loop={selectedLoop}
                 step={selectedStep}
                 steps={steps}
+                selectedEdge={selectedEdge}
                 busy={busy}
-                onSelectStep={setSelectedStepKey}
+                onSelectStep={(key) => {
+                  setSelectedStepKey(key);
+                  setSelectedEdgeId(null);
+                }}
+                onClearEdge={() => setSelectedEdgeId(null)}
                 onConnect={connectStepsDraft}
                 onClearSingleConnection={clearSingleConnectionDraft}
                 onOpenStepModal={() => setShowStepModal(true)}
