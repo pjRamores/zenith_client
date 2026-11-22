@@ -213,8 +213,51 @@ function hasType(event, type) {
   return Array.from(event.dataTransfer?.types || []).includes(type);
 }
 
-function cubicMidpoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty) {
-  const t = 0.5;
+function clamp(value, min, max) {
+  return min <= max ? Math.max(min, Math.min(max, value)) : (min + max) / 2;
+}
+
+function pointInBox(x, y, box, pad = 0) {
+  return (
+    x > box.x - pad &&
+    x < box.x + box.w + pad &&
+    y > box.y - pad &&
+    y < box.y + box.h + pad
+  );
+}
+
+function segmentHitsBox(x1, y1, x2, y2, box, pad = 0) {
+  const left = box.x - pad;
+  const right = box.x + box.w + pad;
+  const top = box.y - pad;
+  const bottom = box.y + box.h + pad;
+  if (Math.abs(y1 - y2) < 0.05) {
+    return (
+      y1 > top &&
+      y1 < bottom &&
+      Math.max(x1, x2) > left &&
+      Math.min(x1, x2) < right
+    );
+  }
+  if (Math.abs(x1 - x2) < 0.05) {
+    return (
+      x1 > left &&
+      x1 < right &&
+      Math.max(y1, y2) > top &&
+      Math.min(y1, y2) < bottom
+    );
+  }
+  const steps = 16;
+  for (let i = 1; i < steps; i += 1) {
+    const t = i / steps;
+    const px = x1 + (x2 - x1) * t;
+    const py = y1 + (y2 - y1) * t;
+    if (px > left && px < right && py > top && py < bottom) return true;
+  }
+  return false;
+}
+
+function cubicPoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty, t) {
   const u = 1 - t;
   return {
     x:
@@ -230,91 +273,477 @@ function cubicMidpoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty) {
   };
 }
 
+function cubicMidpoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty) {
+  return cubicPoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty, 0.5);
+}
+
+function getSidePort(box, side, laneOffset = 0) {
+  const shift = laneOffset * 20;
+  switch (side) {
+    case "top":
+      return {
+        side,
+        x: clamp(box.x + box.w / 2 + shift, box.x + 18, box.x + box.w - 18),
+        y: box.y,
+        nx: 0,
+        ny: -1,
+      };
+    case "right":
+      return {
+        side,
+        x: box.x + box.w,
+        y: clamp(box.y + box.h / 2 + shift, box.y + 18, box.y + box.h - 18),
+        nx: 1,
+        ny: 0,
+      };
+    case "bottom":
+      return {
+        side,
+        x: clamp(box.x + box.w / 2 + shift, box.x + 18, box.x + box.w - 18),
+        y: box.y + box.h,
+        nx: 0,
+        ny: 1,
+      };
+    case "left":
+    default:
+      return {
+        side: "left",
+        x: box.x,
+        y: clamp(box.y + box.h / 2 + shift, box.y + 18, box.y + box.h - 18),
+        nx: -1,
+        ny: 0,
+      };
+  }
+}
+
+function buildRoundedSvgPath(points, radius = 12) {
+  if (!points || points.length < 2) return null;
+  const clean = [points[0]];
+  for (let i = 1; i < points.length; i += 1) {
+    const prev = clean[clean.length - 1];
+    const curr = points[i];
+    if (Math.hypot(curr.x - prev.x, curr.y - prev.y) < 0.5) continue;
+    if (clean.length >= 2) {
+      const p0 = clean[clean.length - 2];
+      const cross =
+        (prev.x - p0.x) * (curr.y - prev.y) - (prev.y - p0.y) * (curr.x - prev.x);
+      const dot =
+        (prev.x - p0.x) * (curr.x - prev.x) + (prev.y - p0.y) * (curr.y - prev.y);
+      if (Math.abs(cross) < 0.5 && dot >= 0) {
+        clean[clean.length - 1] = curr;
+        continue;
+      }
+    }
+    clean.push(curr);
+  }
+  if (clean.length < 2) return null;
+
+  let d = `M ${clean[0].x.toFixed(1)} ${clean[0].y.toFixed(1)}`;
+  for (let i = 1; i < clean.length - 1; i += 1) {
+    const pPrev = clean[i - 1];
+    const pCurr = clean[i];
+    const pNext = clean[i + 1];
+    const len1 = Math.hypot(pCurr.x - pPrev.x, pCurr.y - pPrev.y);
+    const len2 = Math.hypot(pNext.x - pCurr.x, pNext.y - pCurr.y);
+    const r = Math.min(radius, len1 * 0.45, len2 * 0.45);
+    if (r < 1) {
+      d += ` L ${pCurr.x.toFixed(1)} ${pCurr.y.toFixed(1)}`;
+      continue;
+    }
+    const ax = pCurr.x - ((pCurr.x - pPrev.x) / len1) * r;
+    const ay = pCurr.y - ((pCurr.y - pPrev.y) / len1) * r;
+    const bx = pCurr.x + ((pNext.x - pCurr.x) / len2) * r;
+    const by = pCurr.y + ((pNext.y - pCurr.y) / len2) * r;
+    d += ` L ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${pCurr.x.toFixed(1)} ${pCurr.y.toFixed(1)}, ${bx.toFixed(1)} ${by.toFixed(1)}`;
+  }
+  const last = clean[clean.length - 1];
+  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+
+  // Place midpoint chip on the longest interior segment (or longest overall) so it stays clear of cards.
+  let bestLen = -1;
+  let midX = (clean[0].x + last.x) / 2;
+  let midY = (clean[0].y + last.y) / 2;
+  let maxX = clean[0].x;
+  let maxY = clean[0].y;
+  for (let i = 0; i < clean.length; i += 1) {
+    maxX = Math.max(maxX, clean[i].x);
+    maxY = Math.max(maxY, clean[i].y);
+    if (i < clean.length - 1) {
+      const a = clean[i];
+      const b = clean[i + 1];
+      const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+      const interiorWeight = i > 0 && i < clean.length - 2 ? 1.25 : 1;
+      if (segLen * interiorWeight > bestLen) {
+        bestLen = segLen * interiorWeight;
+        midX = (a.x + b.x) / 2;
+        midY = (a.y + b.y) / 2;
+      }
+    }
+  }
+
+  return { d, midX, midY, maxX: maxX + 18, maxY: maxY + 18 };
+}
+
+function addCorridorMidpoints(intervals, coords) {
+  const sorted = intervals.slice().sort((a, b) => a[0] - b[0]);
+  let maxEnd = -Infinity;
+  for (const [start, end] of sorted) {
+    if (maxEnd > -Infinity && start > maxEnd + 2) {
+      coords.push((maxEnd + start) / 2);
+    }
+    maxEnd = Math.max(maxEnd, end);
+  }
+}
+
+function findOrthogonalShortestPath(
+  from,
+  to,
+  obstacles,
+  laneOffset,
+  pad,
+) {
+  const otherObstacles = obstacles.filter((obs) => obs !== from && obs !== to);
+  const sides = ["top", "right", "bottom", "left"];
+  const stubDist = 14 + Math.abs(laneOffset) * 6;
+  const laneShift = laneOffset * 6;
+
+  const starts = [];
+  const goals = [];
+  for (const side of sides) {
+    const fp = getSidePort(from, side, laneOffset);
+    const fs = {
+      x: Math.round((fp.x + fp.nx * stubDist) * 2) / 2,
+      y: Math.round((fp.y + fp.ny * stubDist) * 2) / 2,
+      port: fp,
+      dirX: fp.nx,
+      dirY: fp.ny,
+    };
+    if (!otherObstacles.some((obs) => pointInBox(fs.x, fs.y, obs, Math.max(2, pad - 2)))) {
+      starts.push(fs);
+    }
+
+    const tp = getSidePort(to, side, laneOffset);
+    const ts = {
+      x: Math.round((tp.x + tp.nx * stubDist) * 2) / 2,
+      y: Math.round((tp.y + tp.ny * stubDist) * 2) / 2,
+      port: tp,
+      dirX: -tp.nx,
+      dirY: -tp.ny,
+    };
+    if (!otherObstacles.some((obs) => pointInBox(ts.x, ts.y, obs, Math.max(2, pad - 2)))) {
+      goals.push(ts);
+    }
+  }
+  if (starts.length === 0 || goals.length === 0) return null;
+
+  let minX = Math.min(from.x, to.x);
+  let maxX = Math.max(from.x + from.w, to.x + to.w);
+  let minY = Math.min(from.y, to.y);
+  let maxY = Math.max(from.y + from.h, to.y + to.h);
+  for (const obs of obstacles) {
+    minX = Math.min(minX, obs.x);
+    maxX = Math.max(maxX, obs.x + obs.w);
+    minY = Math.min(minY, obs.y);
+    maxY = Math.max(maxY, obs.y + obs.h);
+  }
+
+  const corridorPad = pad + 6;
+  const rawXs = [
+    Math.max(8, minX - 28 + laneShift),
+    maxX + 28 + laneShift,
+  ];
+  const rawYs = [
+    Math.max(8, minY - 28 + laneShift),
+    maxY + 28 + laneShift,
+  ];
+  const xIntervals = [];
+  const yIntervals = [];
+
+  for (const obs of obstacles) {
+    rawXs.push(Math.max(6, obs.x - corridorPad + laneShift));
+    rawXs.push(obs.x + obs.w + corridorPad + laneShift);
+    rawYs.push(Math.max(6, obs.y - corridorPad + laneShift));
+    rawYs.push(obs.y + obs.h + corridorPad + laneShift);
+    xIntervals.push([obs.x, obs.x + obs.w]);
+    yIntervals.push([obs.y, obs.y + obs.h]);
+  }
+  addCorridorMidpoints(xIntervals, rawXs);
+  addCorridorMidpoints(yIntervals, rawYs);
+
+  for (const s of starts) {
+    rawXs.push(s.x);
+    rawYs.push(s.y);
+  }
+  for (const g of goals) {
+    rawXs.push(g.x);
+    rawYs.push(g.y);
+  }
+
+  const dedupeSorted = (arr) => {
+    const sorted = arr.slice().sort((a, b) => a - b);
+    const out = [];
+    for (const v of sorted) {
+      if (out.length === 0 || v - out[out.length - 1] > 1.5) out.push(v);
+    }
+    return out;
+  };
+  const xs = dedupeSorted(rawXs);
+  const ys = dedupeSorted(rawYs);
+
+  const findIndex = (arr, target) => {
+    let best = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < arr.length; i += 1) {
+      const diff = Math.abs(arr[i] - target);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = i;
+      }
+    }
+    return best;
+  };
+
+  const blockedAt = (x1, y1, x2, y2) => {
+    for (const obs of obstacles) {
+      const obsPad = obs === from || obs === to ? 2 : pad;
+      if (segmentHitsBox(x1, y1, x2, y2, obs, obsPad)) return true;
+    }
+    return false;
+  };
+
+  const cols = xs.length;
+  const rows = ys.length;
+  const goalMap = new Map();
+  for (const g of goals) {
+    const gx = findIndex(xs, g.x);
+    const gy = findIndex(ys, g.y);
+    const list = goalMap.get(gy * cols + gx) || [];
+    list.push(g);
+    goalMap.set(gy * cols + gx, list);
+  }
+
+  const minGoalDist = (x, y) => {
+    let best = Infinity;
+    for (const g of goals) {
+      const d = Math.abs(x - g.x) + Math.abs(y - g.y);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  // State key encodes (iy * cols + ix) * 4 + dirIndex
+  const DIRS = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const dirIndexFor = (dx, dy) =>
+    dx > 0 ? 0 : dx < 0 ? 1 : dy > 0 ? 2 : 3;
+
+  const dist = new Map();
+  const prev = new Map();
+  const open = [];
+
+  for (const s of starts) {
+    const sx = findIndex(xs, s.x);
+    const sy = findIndex(ys, s.y);
+    const dIdx = dirIndexFor(s.dirX, s.dirY);
+    const state = (sy * cols + sx) * 4 + dIdx;
+    dist.set(state, stubDist);
+    prev.set(state, { parent: -1, startPort: s.port });
+    open.push({
+      state,
+      ix: sx,
+      iy: sy,
+      dIdx,
+      g: stubDist,
+      f: stubDist + minGoalDist(xs[sx], ys[sy]),
+    });
+  }
+
+  const closed = new Set();
+  while (open.length > 0) {
+    let bestIdx = 0;
+    for (let i = 1; i < open.length; i += 1) {
+      if (open[i].f < open[bestIdx].f) bestIdx = i;
+    }
+    const current = open.splice(bestIdx, 1)[0];
+    if (closed.has(current.state)) continue;
+    closed.add(current.state);
+
+    const cellKey = current.iy * cols + current.ix;
+    const cellGoals = goalMap.get(cellKey);
+    if (cellGoals) {
+      let chosenGoal = cellGoals[0];
+      let minEndTurn = Infinity;
+      for (const g of cellGoals) {
+        const gDir = dirIndexFor(g.dirX, g.dirY);
+        const turnPenalty = gDir === current.dIdx ? 0 : 12;
+        if (turnPenalty < minEndTurn) {
+          minEndTurn = turnPenalty;
+          chosenGoal = g;
+        }
+      }
+      const pathPts = [];
+      let cursor = current.state;
+      let startPort = null;
+      while (cursor !== -1) {
+        const cell = Math.floor(cursor / 4);
+        const iy = Math.floor(cell / cols);
+        const ix = cell % cols;
+        pathPts.unshift({ x: xs[ix], y: ys[iy] });
+        const meta = prev.get(cursor);
+        if (meta?.startPort) startPort = meta.startPort;
+        cursor = meta?.parent ?? -1;
+      }
+      if (startPort) pathPts.unshift({ x: startPort.x, y: startPort.y });
+      pathPts.push({ x: chosenGoal.port.x, y: chosenGoal.port.y });
+      return buildRoundedSvgPath(pathPts, 12);
+    }
+
+    const cx = xs[current.ix];
+    const cy = ys[current.iy];
+
+    for (let nextDir = 0; nextDir < 4; nextDir += 1) {
+      const [dx, dy] = DIRS[nextDir];
+      const nx = current.ix + dx;
+      const ny = current.iy + dy;
+      if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+      const tx = xs[nx];
+      const ty = ys[ny];
+      if (blockedAt(cx, cy, tx, ty)) continue;
+
+      const stepCost = Math.abs(tx - cx) + Math.abs(ty - cy);
+      const turnCost = nextDir === current.dIdx ? 0 : 18;
+      const nextG = current.g + stepCost + turnCost;
+      const nextState = (ny * cols + nx) * 4 + nextDir;
+      if (nextG < (dist.get(nextState) ?? Infinity)) {
+        dist.set(nextState, nextG);
+        prev.set(nextState, { parent: current.state });
+        open.push({
+          state: nextState,
+          ix: nx,
+          iy: ny,
+          dIdx: nextDir,
+          g: nextG,
+          f: nextG + minGoalDist(tx, ty),
+        });
+      }
+    }
+  }
+  return null;
+}
+
 /**
- * Computes an SVG cubic Bezier path and its midpoint between two node boxes.
- * `laneOffset` separates parallel or opposing edges between the same pair.
+ * Computes the shortest collision-free SVG route and midpoint between two node boxes.
+ * Uses direct smooth Bezier when clear, and automatically routes around obstacle cards
+ * via an orthogonal corridor shortest-path finder when cards would otherwise overlap.
  */
-function computeEdgeGeometry(from, to, laneOffset = 0) {
+function computeEdgeGeometry(from, to, obstacles = [], laneOffset = 0) {
   if (!from || !to) return null;
+  const allObstacles = obstacles.length > 0 ? obstacles : [from, to];
+  const otherObstacles = allObstacles.filter((obs) => obs !== from && obs !== to);
+
   if (from === to) {
+    const spread = 68 + Math.abs(laneOffset) * 20;
     const sx = from.x + from.w - 28;
-    const sy = from.y + 18;
+    const sy = from.y;
     const tx = from.x + from.w;
-    const ty = from.y + from.h * 0.58;
-    const spread = 76 + laneOffset * 24;
+    const ty = from.y + from.h * 0.56;
     const c1x = from.x + from.w + spread;
-    const c1y = sy - 34;
+    const c1y = sy - 38;
     const c2x = from.x + from.w + spread;
-    const c2y = ty + 34;
+    const c2y = ty + 24;
     const mid = cubicMidpoint(sx, sy, c1x, c1y, c2x, c2y, tx, ty);
     return {
       d: `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${ty}`,
       midX: mid.x,
       midY: mid.y,
+      maxX: Math.max(c1x, c2x) + 16,
+      maxY: Math.max(sy, ty, c2y) + 16,
     };
   }
 
-  const fromCenterY = from.y + from.h / 2;
-  const toCenterY = to.y + to.h / 2;
-  const horizontalBand = Math.abs(toCenterY - fromCenterY) < 52;
+  // Phase 1: Try direct smooth Bezier across candidate port pairs that don't intersect any card.
+  const sides = ["top", "right", "bottom", "left"];
+  let bestDirect = null;
+  let bestDirectScore = Infinity;
 
-  if (horizontalBand) {
-    const yShift = laneOffset * 20;
-    const fromMid = fromCenterY + yShift;
-    const toMid = toCenterY + yShift;
-    if (to.x >= from.x) {
-      const sx = from.x + from.w;
-      const tx = to.x;
-      const bend = Math.max(28, (tx - sx) * 0.48);
-      const c1x = sx + bend;
-      const c2x = tx - bend;
-      const mid = cubicMidpoint(sx, fromMid, c1x, fromMid, c2x, toMid, tx, toMid);
-      return {
-        d: `M ${sx} ${fromMid} C ${c1x} ${fromMid}, ${c2x} ${toMid}, ${tx} ${toMid}`,
-        midX: mid.x,
-        midY: mid.y,
-      };
+  for (const fSide of sides) {
+    const fp = getSidePort(from, fSide, laneOffset);
+    for (const tSide of sides) {
+      const tp = getSidePort(to, tSide, laneOffset);
+      const dx = tp.x - fp.x;
+      const dy = tp.y - fp.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 1) continue;
+
+      const bend = clamp(dist * 0.44, 24, 96);
+      const c1x = fp.x + fp.nx * bend;
+      const c1y = fp.y + fp.ny * bend;
+      const c2x = tp.x + tp.nx * bend;
+      const c2y = tp.y + tp.ny * bend;
+
+      let collided = false;
+      let maxX = Math.max(fp.x, tp.x);
+      let maxY = Math.max(fp.y, tp.y);
+      const samples = 26;
+      for (let i = 1; i < samples; i += 1) {
+        const pt = cubicPoint(fp.x, fp.y, c1x, c1y, c2x, c2y, tp.x, tp.y, i / samples);
+        maxX = Math.max(maxX, pt.x);
+        maxY = Math.max(maxY, pt.y);
+        if (pointInBox(pt.x, pt.y, from, 2) || pointInBox(pt.x, pt.y, to, 2)) {
+          collided = true;
+          break;
+        }
+        for (const obs of otherObstacles) {
+          if (pointInBox(pt.x, pt.y, obs, 11)) {
+            collided = true;
+            break;
+          }
+        }
+        if (collided) break;
+      }
+      if (collided) continue;
+
+      const outDot = fp.nx * dx + fp.ny * dy;
+      const inDot = -(tp.nx * dx + tp.ny * dy);
+      const penalty = (outDot < -4 ? 48 : 0) + (inDot < -4 ? 48 : 0);
+      const score = dist + penalty;
+      if (score < bestDirectScore) {
+        bestDirectScore = score;
+        const mid = cubicMidpoint(fp.x, fp.y, c1x, c1y, c2x, c2y, tp.x, tp.y);
+        bestDirect = {
+          d: `M ${fp.x.toFixed(1)} ${fp.y.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${tp.x.toFixed(1)} ${tp.y.toFixed(1)}`,
+          midX: mid.x,
+          midY: mid.y,
+          maxX: maxX + 16,
+          maxY: maxY + 16,
+        };
+      }
     }
-    const sx = from.x;
-    const tx = to.x + to.w;
-    const bend = Math.max(28, (sx - tx) * 0.48);
-    const c1x = sx - bend;
-    const c2x = tx + bend;
-    const mid = cubicMidpoint(sx, fromMid, c1x, fromMid, c2x, toMid, tx, toMid);
-    return {
-      d: `M ${sx} ${fromMid} C ${c1x} ${fromMid}, ${c2x} ${toMid}, ${tx} ${toMid}`,
-      midX: mid.x,
-      midY: mid.y,
-    };
   }
 
-  const xShift = laneOffset * 26;
-  const sx = from.x + from.w / 2 + xShift;
-  const sy = from.y + from.h;
-  const tx = to.x + to.w / 2 + xShift;
-  const ty = to.y;
+  if (bestDirect) return bestDirect;
 
-  if (ty <= sy + 8) {
-    const lift = Math.max(64, (sy - ty) * 0.45 + 42) + Math.abs(laneOffset) * 22;
-    const midY = Math.min(sy, ty) - lift;
-    const c1x = sx + (sx <= tx ? -36 : 36);
-    const c2x = tx + (sx <= tx ? 36 : -36);
-    const mid = cubicMidpoint(sx, sy, c1x, midY, c2x, midY, tx, ty);
-    return {
-      d: `M ${sx} ${sy} C ${c1x} ${midY}, ${c2x} ${midY}, ${tx} ${ty}`,
-      midX: mid.x,
-      midY: mid.y,
-    };
-  }
+  // Phase 2: Route around obstacle cards using shortest orthogonal corridor path.
+  const routed =
+    findOrthogonalShortestPath(from, to, allObstacles, laneOffset, 9) ||
+    findOrthogonalShortestPath(from, to, allObstacles, laneOffset, 3);
+  if (routed) return routed;
 
-  const bend = Math.max(28, (ty - sy) * 0.48);
-  const c1y = sy + bend;
-  const c2y = ty - bend;
-  const mid = cubicMidpoint(sx, sy, sx, c1y, tx, c2y, tx, ty);
+  // Phase 3: Ultimate fallback if cards overlap directly on top of each other.
+  const fp = getSidePort(from, "bottom", laneOffset);
+  const tp = getSidePort(to, "top", laneOffset);
+  const midY = Math.min(fp.y, tp.y) - 56 - Math.abs(laneOffset) * 18;
+  const mid = cubicMidpoint(fp.x, fp.y, fp.x, midY, tp.x, midY, tp.x, tp.y);
   return {
-    d: `M ${sx} ${sy} C ${sx} ${c1y}, ${tx} ${c2y}, ${tx} ${ty}`,
+    d: `M ${fp.x} ${fp.y} C ${fp.x} ${midY}, ${tp.x} ${midY}, ${tp.x} ${tp.y}`,
     midX: mid.x,
     midY: mid.y,
+    maxX: Math.max(fp.x, tp.x) + 18,
+    maxY: Math.max(fp.y, tp.y) + 18,
   };
 }
 
@@ -628,6 +1057,7 @@ function LoopGraph({
     height: 480,
   });
   const [zoom, setZoom] = useState(1);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [dragging, setDragging] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
   const [dropRoute, setDropRoute] = useState("success");
@@ -651,6 +1081,17 @@ function LoopGraph({
     const clamped = Math.min(1.5, Math.max(0.5, next));
     setZoom(Math.round(clamped * 10) / 10);
   }
+
+  useEffect(() => {
+    if (!isFullscreen) return undefined;
+    function onKeyDown(event) {
+      if (event.key === "Escape") {
+        setIsFullscreen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isFullscreen]);
 
   useEffect(() => {
     layoutRef.current = layout;
@@ -1148,18 +1589,10 @@ function LoopGraph({
     }
   }
 
-  const baseViewportW = Math.max(480, Math.floor(viewportSize.width / zoom));
-  const baseViewportH = Math.max(420, Math.floor(viewportSize.height / zoom));
-  const maxLayoutRight = hasLayout
-    ? steps.reduce((max, step) => {
-        const pos = layout[step.stepKey];
-        return pos ? Math.max(max, pos.x + 280) : max;
-      }, 0)
-    : 0;
-  const stageWidth = Math.max(baseViewportW, maxLayoutRight);
-  const svgWidth = Math.max(stageWidth, Math.ceil(boxes.maxRight || 0));
-  const svgHeight = Math.max(baseViewportH, Math.ceil(boxes.maxBottom || 0));
-  const zoomPercent = Math.round(zoom * 100);
+  const obstacles = [
+    boxes.orchestrator,
+    ...Object.values(boxes.steps || {}),
+  ].filter(Boolean);
 
   const edgeGeometries = edges.map((edge) => {
     const from =
@@ -1169,23 +1602,45 @@ function LoopGraph({
     const to = boxes.steps[edge.to];
     return {
       ...edge,
-      geom: computeEdgeGeometry(from, to, edge.laneOffset),
+      geom: computeEdgeGeometry(from, to, obstacles, edge.laneOffset),
     };
   });
+
+  const maxEdgeX = edgeGeometries.reduce(
+    (max, item) => Math.max(max, item.geom?.maxX || 0),
+    0,
+  );
+  const maxEdgeY = edgeGeometries.reduce(
+    (max, item) => Math.max(max, item.geom?.maxY || 0),
+    0,
+  );
+
+  const baseViewportW = Math.max(480, Math.floor(viewportSize.width / zoom));
+  const baseViewportH = Math.max(420, Math.floor(viewportSize.height / zoom));
+  const maxLayoutRight = hasLayout
+    ? steps.reduce((max, step) => {
+        const pos = layout[step.stepKey];
+        return pos ? Math.max(max, pos.x + 280) : max;
+      }, 0)
+    : 0;
+  const stageWidth = Math.max(baseViewportW, maxLayoutRight);
+  const svgWidth = Math.max(stageWidth, Math.ceil(boxes.maxRight || 0), Math.ceil(maxEdgeX));
+  const svgHeight = Math.max(baseViewportH, Math.ceil(boxes.maxBottom || 0), Math.ceil(maxEdgeY));
+  const zoomPercent = Math.round(zoom * 100);
 
   const livePreviewD = connecting
     ? rubberBandPath(boxes.steps[connecting.sourceKey], connecting.cursor)
     : "";
 
   return (
-    <div className="loop-workspace">
+    <div className={`loop-workspace ${isFullscreen ? "is-fullscreen" : ""}`}>
       <div className="loop-toolbar">
         <div className="loop-toolbar-hints">
           <span>
             Drag <strong>ok →</strong> or <strong>err →</strong> ports between cards to wire routes
           </span>
           <span className="loop-sep" aria-hidden="true">·</span>
-          <span>Drag <strong>⠿</strong> to reposition cards</span>
+          <span>Drag <strong>⠿</strong> handle to move cards</span>
         </div>
         <div className="loop-toolbar-actions">
           <div className="loop-zoom-controls" role="group" aria-label="Canvas zoom">
@@ -1225,6 +1680,56 @@ function LoopGraph({
               Auto-arrange
             </button>
           )}
+          <button
+            type="button"
+            className={`mini loop-fullscreen-btn ${isFullscreen ? "is-active" : ""}`}
+            onClick={() => setIsFullscreen((value) => !value)}
+            aria-pressed={isFullscreen}
+            aria-label={isFullscreen ? "Exit full screen" : "Full screen canvas"}
+            title={isFullscreen ? "Exit full screen (Esc)" : "Full screen canvas"}
+          >
+            {isFullscreen ? (
+              <>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="6 2 6 6 2 6" />
+                  <polyline points="14 10 10 10 10 14" />
+                  <polyline points="10 2 10 6 14 6" />
+                  <polyline points="2 10 6 10 6 14" />
+                </svg>
+                <span>Exit full screen</span>
+              </>
+            ) : (
+              <>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="2 6 2 2 6 2" />
+                  <polyline points="10 2 14 2 14 6" />
+                  <polyline points="14 10 14 14 10 14" />
+                  <polyline points="6 14 2 14 2 10" />
+                </svg>
+                <span>Full screen</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
@@ -1463,7 +1968,12 @@ function LoopGraph({
                     }
                   }}
                   tabIndex={0}
-                  aria-label={`Step ${stepTitle(step)}. Drag ok or err port to another step to connect.`}
+                  title={
+                    inactive
+                      ? "Inactive step — click to inspect"
+                      : "Click to select · Double-click to edit"
+                  }
+                  aria-label={`Step ${stepTitle(step)}. Use the drag handle to move, or drag ok or err port to connect.`}
                 >
                   <header className="loop-node-head">
                     <span className={`loop-role role-${roleValue(step.role)}`}>
@@ -1477,6 +1987,7 @@ function LoopGraph({
                     <button
                       type="button"
                       className="loop-move-handle"
+                      disabled={busy}
                       onPointerDown={(event) => startMove(event, step)}
                       onClick={(event) => event.stopPropagation()}
                       title="Drag to move card on canvas"
@@ -1534,7 +2045,7 @@ function LoopGraph({
                           startPortConnect(event, step, "success")
                         }
                         onClick={(event) => event.stopPropagation()}
-                        title="Drag to another step card to set Success route"
+                        title="Drag to another card to set Success route (or Orchestrator to reset)"
                       >
                         <span className="loop-port-dot" aria-hidden="true" />
                         ok →
@@ -1547,7 +2058,7 @@ function LoopGraph({
                           startPortConnect(event, step, "error")
                         }
                         onClick={(event) => event.stopPropagation()}
-                        title="Drag to another step card to set Error route"
+                        title="Drag to another card to set Error route (or Orchestrator to reset)"
                       >
                         <span className="loop-port-dot" aria-hidden="true" />
                         err →
@@ -2157,7 +2668,11 @@ function QuickInspector({
   );
 }
 
-export default function LoopPage({ apiBase, health }) {
+export default function LoopPage({
+  apiBase,
+  health,
+  sidebarCollapsed = false,
+}) {
   const [loops, setLoops] = useState([]);
   const [agents, setAgents] = useState([]);
   const [status, setStatus] = useState("loading");
@@ -2170,7 +2685,6 @@ export default function LoopPage({ apiBase, health }) {
   const [selectedStepKey, setSelectedStepKey] = useState(null);
   const [showLoopSettings, setShowLoopSettings] = useState(false);
   const [showStepModal, setShowStepModal] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [draggingAgentName, setDraggingAgentName] = useState(null);
   const [pendingPlacement, setPendingPlacement] = useState(null);
   const [sandboxMode, setSandboxMode] = useState(false);
@@ -2691,16 +3205,6 @@ export default function LoopPage({ apiBase, health }) {
 
   return (
     <div className={`loop-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
-      <button
-        type="button"
-        className="panel-toggle"
-        onClick={() => setSidebarCollapsed((value) => !value)}
-        aria-expanded={!sidebarCollapsed}
-        aria-label={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
-        title={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
-      >
-        {sidebarCollapsed ? "›" : "‹"}
-      </button>
       <aside className="loop-sidebar" aria-label="Agentic loops and agents">
         <h2>Agentic loops</h2>
         <p className="side-note">

@@ -17,6 +17,16 @@ import AgentsPage from "./AgentsPage.jsx";
 import LoopPage from "./LoopPage.jsx";
 import "./App.css";
 
+const SIDEBAR_COLLAPSED_KEY = "zenith:sidebar-collapsed";
+
+function readSidebarCollapsed() {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 function newConversationId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) {
     return crypto.randomUUID();
@@ -389,7 +399,7 @@ function saveSelection(base, projectId, sessionId) {
 
 function App() {
   const [view, setView] = useState("chat");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [apiBase, setApiBase] = useState(getDefaultApiBase());
   const [health, setHealth] = useState({ state: "checking", agent: "" });
   const [messages, setMessages] = useState([]);
@@ -424,6 +434,17 @@ function App() {
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SIDEBAR_COLLAPSED_KEY,
+        sidebarCollapsed ? "true" : "false",
+      );
+    } catch {
+      // Best-effort persistence.
+    }
+  }, [sidebarCollapsed]);
 
   useEffect(() => {
     apiBaseRef.current = apiBase;
@@ -1139,6 +1160,29 @@ function App() {
   return (
     <div className="app-root">
       <nav className="app-nav" aria-label="Sections">
+        <button
+          type="button"
+          className={`nav-panel-toggle ${sidebarCollapsed ? "is-collapsed" : ""}`}
+          onClick={() => setSidebarCollapsed((value) => !value)}
+          aria-expanded={!sidebarCollapsed}
+          aria-label={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
+          title={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="1.75" y="2.5" width="12.5" height="11" rx="2" />
+            <line x1="6" y1="2.5" x2="6" y2="13.5" />
+          </svg>
+        </button>
         <span className="app-brand">Zenith</span>
         <div className="nav-tabs" aria-label="Pages">
           <button
@@ -1180,21 +1224,19 @@ function App() {
       </nav>
 
       {view === "agents" ? (
-        <AgentsPage apiBase={apiBase} health={health} />
+        <AgentsPage
+          apiBase={apiBase}
+          health={health}
+          sidebarCollapsed={sidebarCollapsed}
+        />
       ) : view === "loops" ? (
-        <LoopPage apiBase={apiBase} health={health} />
+        <LoopPage
+          apiBase={apiBase}
+          health={health}
+          sidebarCollapsed={sidebarCollapsed}
+        />
       ) : (
         <div className={`app-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
-          <button
-            type="button"
-            className="panel-toggle"
-            onClick={() => setSidebarCollapsed((value) => !value)}
-            aria-expanded={!sidebarCollapsed}
-            aria-label={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
-            title={sidebarCollapsed ? "Show left panel" : "Hide left panel"}
-          >
-            {sidebarCollapsed ? "›" : "‹"}
-          </button>
           <aside className="sidebar" aria-label="Projects and sessions">
             <div className="sidebar-head">
               <h2>Library</h2>
