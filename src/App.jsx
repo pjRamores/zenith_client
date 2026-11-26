@@ -8,7 +8,6 @@ import {
   listSessionMessages,
   listSessionTurns,
   listSessions,
-  postChat,
   renameProject,
   renameSession,
   streamChat,
@@ -80,58 +79,6 @@ function newSessionId() {
   return `session-${Date.now()}`;
 }
 
-/**
- * Short label for one SSE stage, kept in the reply timeline. Covers the
- * additive vocabulary: accepted, planned, running, progress, done (completed,
- * result, preview and failed are handled elsewhere).
- */
-function stepLabel(event, data) {
-  const detail = (data?.detail || data?.message || "").trim();
-  switch (event) {
-    // The first acknowledgement; the optimistic step already reads Analyzing.
-    case "accepted":
-    case "status":
-      return "Analyzing";
-    case "planned":
-      if (detail.startsWith("DELEGATE")) {
-        const agent = detail.slice("DELEGATE".length).trim();
-        return agent ? `Delegating to ${agent}` : "Delegating";
-      }
-      if (detail.startsWith("REPLY_")) return "Answering directly";
-      if (detail === "CONVERSE") return "Generating reply";
-      return "Planning";
-    case "running":
-      if (!detail) return "Working";
-      return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
-    // Per-agent lines such as "IosQaAgent is working".
-    case "progress": {
-      const line = (data?.detail || "").trim();
-      if (line) return line;
-      const working = agentName(data);
-      return working ? `${working} is working` : "Working";
-    }
-    case "done": {
-      const line = (data?.detail || "").trim();
-      if (line) return line;
-      const finished = agentName(data);
-      return finished ? `${finished} is done` : "Finishing";
-    }
-    default:
-      return "";
-  }
-}
-
-/** Best-effort agent name on an event, for servers that send it separately. */
-function agentName(data) {
-  const name =
-    typeof data?.agent === "string"
-      ? data.agent
-      : typeof data?.agentName === "string"
-        ? data.agentName
-        : "";
-  return name.trim();
-}
-
 /** Compact duration, such as "0.8s", "12s", or "1m 5s". */
 function elapsedLabel(ms) {
   if (!Number.isFinite(ms) || ms < 0) return "";
@@ -149,38 +96,6 @@ function appendStep(steps, label, at) {
   const last = steps[steps.length - 1];
   if (last && last.label.toLowerCase() === label.toLowerCase()) return steps;
   return [...steps, { label, at }];
-}
-
-/** Marks the middle of a "<Agent> completed the task: …" progress line. */
-const COMPLETED_MARKER = "completed the task:";
-
-/** Agent named by a completed detail, or "" when the line has no marker. */
-function completedAgent(detail) {
-  const index = detail.indexOf(COMPLETED_MARKER);
-  return index > 0 ? detail.slice(0, index).trim() : "";
-}
-
-/**
- * Applies a `completed` stage: rewrites the agent's most recent working line
- * in place so its elapsed time keeps covering the work, or appends the line
- * when nothing is waiting. The final reply is a separate message and is never
- * touched here.
- */
-function applyCompleted(steps, detail, at) {
-  const text = (detail || "").trim();
-  if (!text) return steps;
-  const agent = completedAgent(text);
-  if (agent) {
-    const prefix = `${agent} is working`;
-    for (let i = steps.length - 1; i >= 0; i -= 1) {
-      const step = steps[i];
-      if (!step || step.final || !step.label.startsWith(prefix)) continue;
-      const next = steps.slice();
-      next[i] = { ...step, label: text };
-      return next;
-    }
-  }
-  return appendStep(steps, text, at);
 }
 
 /** Time spent in one milestone: from its start to the next (or the end). */
@@ -220,16 +135,6 @@ function progressBodyLabel(body) {
   if (detail.startsWith("REPLY_")) return "Answering directly";
   if (detail === "CONVERSE") return "Generating reply";
   return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
-}
-
-/** True when the backend does not expose the streaming endpoint. */
-function isStreamUnavailable(error) {
-  return (
-    error.streamUnsupported === true ||
-    error.status === 404 ||
-    error.status === 405 ||
-    error.status === 501
-  );
 }
 
 /** True when the backend lacks the turn-history endpoint. */
@@ -348,71 +253,6 @@ function sessionMessagesToChat(rows) {
   return messages;
 }
 
-/** True when a history row holds a turn's final Zenith reply. */
-function isFinalReplyRow(row) {
-  if (!row || (row.author || "").toLowerCase() !== "zenith") return false;
-  const kind = rowKind(row);
-  if (kind) return kind === "final";
-  // Rows written before `kind` existed: skip the milestone shapes.
-  if (isProgressRow(row)) return false;
-  const body = (row.body || "").trim();
-  return !body.endsWith(" is working") && !body.includes(COMPLETED_MARKER);
-}
-
-/** Waits `ms`, waking early when the turn is cancelled. */
-function sleep(ms, signal) {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve();
-      return;
-    }
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", done, { once: true });
-  });
-}
-
-/** How long a closed stream is given to produce its saved reply. */
-const RECOVER_MAX_MS = 30 * 60 * 1000;
-const RECOVER_POLL_MS = 5_000;
-
-/**
- * Recovers a turn whose live stream closed before `result` arrived. The server
- * emitter has a fixed lifetime that heartbeats do not extend, so a long turn
- * can outlive its stream while the worker keeps running and persists the final
- * reply. Polls the stored transcript until that reply lands and returns the
- * rows through it, or null when the turn is cancelled or still unfinished.
- */
-async function awaitStoredReply(base, sessionId, message, startedAt, signal) {
-  const deadline = startedAt + RECOVER_MAX_MS;
-  while (!signal?.aborted) {
-    const rows = await listSessionMessages(base, sessionId, 200);
-    const list = Array.isArray(rows) ? rows : [];
-    // The current turn is the latest user row with this exact text.
-    let userIndex = -1;
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      const row = list[i];
-      if ((row?.author || "").toLowerCase() === "user" && row.body === message) {
-        userIndex = i;
-        break;
-      }
-    }
-    if (userIndex >= 0) {
-      const replyIndex = list.findIndex(
-        (row, i) => i > userIndex && isFinalReplyRow(row),
-      );
-      if (replyIndex >= 0) return list.slice(0, replyIndex + 1);
-    }
-    if (Date.now() >= deadline) return null;
-    await sleep(RECOVER_POLL_MS, signal);
-  }
-  return null;
-}
-
 /** Remembers the open conversation so a page reload returns to it. */
 const SELECTION_KEY = "zenith:selection";
 
@@ -454,8 +294,10 @@ function App() {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [fallbackSessionId, setFallbackSessionId] = useState(newSessionId);
-  const [provider, setProvider] = useState("");
-  const [model, setModel] = useState("");
+  // v2 generates the project id server-side and returns it in the
+  // X-Project-Id header; adopted after the first turn so follow-ups stay
+  // in the same conversation scope.
+  const [fallbackProjectId, setFallbackProjectId] = useState(null);
   const [error, setError] = useState("");
   const [libStatus, setLibStatus] = useState("unknown");
   const [projects, setProjects] = useState([]);
@@ -845,7 +687,9 @@ function App() {
     setError("");
     setInput("");
     const startedAt = Date.now();
-    let steps = appendStep([], "Analyzing", 0);
+    // v2 streams raw model text with no planning milestones, so the only
+    // step is the generation itself.
+    let steps = appendStep([], "Generating", 0);
     let streamSessionId = null;
     let previewText = "";
     let previewPaintedAt = 0;
@@ -862,14 +706,15 @@ function App() {
     try {
       const base = apiBaseRef.current;
       const payload = { message: text };
-      if (provider.trim()) payload.provider = provider.trim();
-      if (model.trim()) payload.model = model.trim();
       let target = null;
       if (libStatus === "ready") {
         target = await ensureTarget(base);
         payload.projectId = target.projectId;
         payload.sessionId = target.sessionId;
       } else {
+        // Without the project library the v2 ids live only in the stream
+        // response headers; reuse the adopted ones so turns share one scope.
+        if (fallbackProjectId) payload.projectId = fallbackProjectId;
         payload.sessionId = fallbackSessionId;
       }
       // Tag the in-flight stream with its session so live progress bubbles
@@ -891,83 +736,29 @@ function App() {
         setMessages(withUser);
       }
 
-      let data;
-      try {
-        data = await streamChat(base, payload, {
-          signal: controller.signal,
-          onEvent: (event, eventData) => {
-            // Model text arrives as deltas; a reset replaces the preview.
-            if (event === "preview" || event === "preview-reset") {
-              const chunk =
-                typeof eventData?.detail === "string" ? eventData.detail : "";
-              previewText = trimPreview(
-                event === "preview-reset" ? chunk : previewText + chunk,
-              );
-              // Tokens can arrive very fast; repaint at most every ~80ms.
-              const nowMs = Date.now();
-              if (event === "preview-reset" || nowMs - previewPaintedAt > 80) {
-                previewPaintedAt = nowMs;
-                setPreview({ text: previewText, sessionId: streamSessionId });
-              }
-              return;
-            }
-            // A finished agent rewrites its own working line; the reply row
-            // is separate, so this can never remove it.
-            if (event === "completed") {
-              const detail =
-                typeof eventData?.detail === "string"
-                  ? eventData.detail
-                  : typeof eventData?.message === "string"
-                    ? eventData.message
-                    : "";
-              steps = applyCompleted(
-                steps,
-                detail,
-                Date.now() - startedAt,
-              );
-              setProgress({ startedAt, steps, sessionId: streamSessionId });
-              return;
-            }
-            // Milestones accumulate so the final reply keeps the full trail.
-            steps = appendStep(
-              steps,
-              stepLabel(event, eventData),
-              Date.now() - startedAt,
-            );
-            setProgress({ startedAt, steps, sessionId: streamSessionId });
-          },
-        });
-        if (!data) {
-          // The stream outlived the server's emitter timeout (or was closed
-          // early) while the turn kept running. Recover the persisted reply
-          // instead of reporting a failure the backend never raised.
-          if (target) {
-            const rows = await awaitStoredReply(
-              base,
-              target.sessionId,
-              text,
-              startedAt,
-              controller.signal,
-            );
-            if (rows) {
-              const history = sessionMessagesToChat(rows);
-              transcripts.current[target.sessionId] = history;
-              if (activeSessionIdRef.current === target.sessionId) {
-                messagesRef.current = history;
-                setMessages(history);
-              }
-              await refreshLibrary(base, target.projectId);
-              return;
-            }
+      // v2 answers every chat POST (including /api/chat itself) with the
+      // same text/event-stream of raw model slices, closed by the server
+      // when the message completes — no result envelope to wait for.
+      const data = await streamChat(base, payload, {
+        signal: controller.signal,
+        onChunk: (chunk) => {
+          previewText = trimPreview(previewText + chunk);
+          // Tokens can arrive very fast; repaint at most every ~80ms.
+          const nowMs = Date.now();
+          if (nowMs - previewPaintedAt > 80) {
+            previewPaintedAt = nowMs;
+            setPreview({ text: previewText, sessionId: streamSessionId });
           }
-          throw new Error("The chat stream ended without a reply.");
+        },
+      });
+      if (!target) {
+        // Adopt server-generated ids so the next turn stays in this scope.
+        if (data.projectId && data.projectId !== fallbackProjectId) {
+          setFallbackProjectId(data.projectId);
         }
-      } catch (err) {
-        if (controller.signal.aborted) throw err;
-        // Older backends may not expose the streaming twin; the blocking
-        // endpoint returns the same payload, so keep the app usable there.
-        if (!isStreamUnavailable(err)) throw err;
-        data = await postChat(base, payload);
+        if (data.sessionId && data.sessionId !== fallbackSessionId) {
+          setFallbackSessionId(data.sessionId);
+        }
       }
       setProgress(null);
       setPreview(null);
@@ -1024,6 +815,7 @@ function App() {
       setMessages([]);
       messagesRef.current = [];
       setFallbackSessionId(newSessionId());
+      setFallbackProjectId(null);
       return;
     }
     try {
@@ -1463,29 +1255,6 @@ function App() {
                   spellCheck={false}
                 />
               </label>
-              <details>
-                <summary>Model overrides (optional)</summary>
-                <div className="overrides">
-                  <label>
-                    Provider
-                    <input
-                      value={provider}
-                      onChange={(e) => setProvider(e.target.value)}
-                      placeholder="e.g. ollama"
-                      spellCheck={false}
-                    />
-                  </label>
-                  <label>
-                    Model
-                    <input
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      placeholder="e.g. qwen3-coder:30b"
-                      spellCheck={false}
-                    />
-                  </label>
-                </div>
-              </details>
             </section>
     
             <main ref={listRef} className="messages" aria-live="polite">
