@@ -73,11 +73,11 @@ if (typeof document !== "undefined") {
   document.documentElement.dataset.colorMode = readColorMode();
 }
 
-function newConversationId() {
+function newSessionId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) {
     return crypto.randomUUID();
   }
-  return `conv-${Date.now()}`;
+  return `session-${Date.now()}`;
 }
 
 /**
@@ -453,7 +453,7 @@ function App() {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
-  const [conversationId, setConversationId] = useState(newConversationId());
+  const [fallbackSessionId, setFallbackSessionId] = useState(newSessionId);
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
   const [error, setError] = useState("");
@@ -869,9 +869,8 @@ function App() {
         target = await ensureTarget(base);
         payload.projectId = target.projectId;
         payload.sessionId = target.sessionId;
-        payload.conversationId = target.sessionId;
       } else {
-        payload.conversationId = conversationId;
+        payload.sessionId = fallbackSessionId;
       }
       // Tag the in-flight stream with its session so live progress bubbles
       // only show on that conversation, wherever the user navigates.
@@ -1024,7 +1023,7 @@ function App() {
       activeSessionIdRef.current = null;
       setMessages([]);
       messagesRef.current = [];
-      setConversationId(newConversationId());
+      setFallbackSessionId(newSessionId());
       return;
     }
     try {
