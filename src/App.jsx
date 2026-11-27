@@ -328,7 +328,6 @@ function App() {
   const [progress, setProgress] = useState(null);
   const [preview, setPreview] = useState(null);
   const [liveBubbles, setLiveBubbles] = useState(null);
-  const [now, setNow] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
   const previewRef = useRef(null);
@@ -398,13 +397,6 @@ function App() {
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [messages, sending, liveBubbles]);
-
-  // Keep the live elapsed timer ticking while a reply is in flight.
-  useEffect(() => {
-    if (!sending) return undefined;
-    const timer = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [sending]);
 
   // Follow the newest streamed text so the preview reads like a ticker.
   useEffect(() => {
@@ -708,20 +700,15 @@ function App() {
     setError("");
     setInput("");
     const startedAt = Date.now();
-    // v2 streams raw model text with no planning milestones, so the only
-    // step is the generation itself.
-    let steps = appendStep([], "Generating", 0);
     let streamSessionId = null;
     let previewText = "";
     let previewPaintedAt = 0;
     let bubblesSnapshot = null;
     let bubblesPaintedAt = 0;
-    setNow(startedAt);
     setPreview(null);
     setLiveBubbles(null);
     setProgress({
       startedAt,
-      steps,
       sessionId: activeSessionIdRef.current ?? null,
     });
     setSending(true);
@@ -744,7 +731,7 @@ function App() {
       // Tag the in-flight stream with its session so live progress bubbles
       // only show on that conversation, wherever the user navigates.
       streamSessionId = target?.sessionId ?? null;
-      setProgress({ startedAt, steps, sessionId: streamSessionId });
+      setProgress({ startedAt, sessionId: streamSessionId });
 
       // If the user moved elsewhere while the target was being created, keep
       // the user bubble with its own session instead of the visible one.
@@ -799,11 +786,7 @@ function App() {
 
       const durationMs = Date.now() - startedAt;
       const bubbleMessages = bubblesToMessages(bubblesSnapshot);
-      const withReply = [
-        ...withUser,
-        ...progressMessages(steps, durationMs),
-        ...bubbleMessages,
-      ];
+      const withReply = [...withUser, ...bubbleMessages];
       // Untagged stream text stays its own reply; without any content at
       // all the turn keeps the empty placeholder instead of vanishing.
       const untagged = data.reply.trim();
@@ -1365,37 +1348,6 @@ function App() {
                   )}
                 </article>
               ))}
-              {sending &&
-                progress &&
-                (progress.sessionId == null ||
-                  progress.sessionId === activeSessionId) &&
-                progress.steps.map((step, j) => {
-                  const isCurrent = j === progress.steps.length - 1;
-                  return (
-                    <article
-                      key={`progress-${j}`}
-                      className="msg msg-assistant msg-progress"
-                    >
-                      <div
-                        className={`bubble progress${isCurrent ? " is-current" : ""}`}
-                      >
-                        {isCurrent && (
-                          <span className="pulse-dot" aria-hidden="true" />
-                        )}
-                        <span>{step.label}</span>
-                        <span className="elapsed" aria-live="off">
-                          {elapsedLabel(
-                            stageElapsedMs(
-                              progress.steps,
-                              j,
-                              now - progress.startedAt,
-                            ),
-                          )}
-                        </span>
-                      </div>
-                    </article>
-                  );
-                })}
               {sending &&
                 liveBubbles?.snapshot?.groups?.length > 0 &&
                 (liveBubbles.sessionId == null ||
