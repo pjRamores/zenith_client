@@ -165,6 +165,26 @@ function turnsToMessages(turns) {
   return messages;
 }
 
+/** Display text of one bubble group: the summary replaces the live text. */
+function bubbleDisplay(group) {
+  const text = group.summary ?? group.text;
+  return text.trim() || "(empty reply)";
+}
+
+/**
+ * Turns one turn's bubble snapshot into reply bubbles ordered by index.
+ * Loader groups resolve to their summary; Preview groups keep their title
+ * as the bubble header over the summary (or the live text when unfinished).
+ */
+function bubblesToMessages(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.groups)) return [];
+  return snapshot.groups.map((group) => ({
+    role: "assistant",
+    ...(group.title ? { title: group.title } : {}),
+    content: bubbleDisplay(group),
+  }));
+}
+
 /** True when a history row is a persisted progress milestone, not a reply. */
 function isProgressRow(row) {
   if (row.provider || row.model) return false;
@@ -307,6 +327,7 @@ function App() {
   const [editing, setEditing] = useState(null);
   const [progress, setProgress] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [liveBubbles, setLiveBubbles] = useState(null);
   const [now, setNow] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
@@ -376,7 +397,7 @@ function App() {
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages, sending]);
+  }, [messages, sending, liveBubbles]);
 
   // Keep the live elapsed timer ticking while a reply is in flight.
   useEffect(() => {
@@ -693,8 +714,11 @@ function App() {
     let streamSessionId = null;
     let previewText = "";
     let previewPaintedAt = 0;
+    let bubblesSnapshot = null;
+    let bubblesPaintedAt = 0;
     setNow(startedAt);
     setPreview(null);
+    setLiveBubbles(null);
     setProgress({
       startedAt,
       steps,
@@ -738,7 +762,8 @@ function App() {
 
       // v2 answers every chat POST (including /api/chat itself) with the
       // same text/event-stream of raw model slices, closed by the server
-      // when the message completes — no result envelope to wait for.
+      // when the message completes — no result envelope to wait for. Slices
+      // may carry bubble groups; those render as their own live messages.
       const data = await streamChat(base, payload, {
         signal: controller.signal,
         onChunk: (chunk) => {
@@ -748,6 +773,14 @@ function App() {
           if (nowMs - previewPaintedAt > 80) {
             previewPaintedAt = nowMs;
             setPreview({ text: previewText, sessionId: streamSessionId });
+          }
+        },
+        onBubbles: (snapshot) => {
+          bubblesSnapshot = snapshot;
+          const nowMs = Date.now();
+          if (nowMs - bubblesPaintedAt > 80) {
+            bubblesPaintedAt = nowMs;
+            setLiveBubbles({ snapshot, sessionId: streamSessionId });
           }
         },
       });
@@ -762,20 +795,28 @@ function App() {
       }
       setProgress(null);
       setPreview(null);
+      setLiveBubbles(null);
 
       const durationMs = Date.now() - startedAt;
+      const bubbleMessages = bubblesToMessages(bubblesSnapshot);
       const withReply = [
         ...withUser,
         ...progressMessages(steps, durationMs),
-        {
-          role: "assistant",
-          content: data.reply || "(empty reply)",
-          actions: data.actions || [],
-          provider: data.provider || "",
-          model: data.model || "",
-          durationMs,
-        },
+        ...bubbleMessages,
       ];
+      // Untagged stream text stays its own reply; without any content at
+      // all the turn keeps the empty placeholder instead of vanishing.
+      const untagged = data.reply.trim();
+      if (untagged || bubbleMessages.length === 0) {
+        withReply.push({
+          role: "assistant",
+          content: untagged || "(empty reply)",
+          actions: [],
+          provider: "",
+          model: "",
+          durationMs,
+        });
+      }
       if (target) {
         transcripts.current[target.sessionId] = withReply;
         // Keep the reply off the screen if the user moved to another session.
@@ -799,6 +840,7 @@ function App() {
       abortRef.current = null;
       setProgress(null);
       setPreview(null);
+      setLiveBubbles(null);
       setSending(false);
     }
   }
@@ -1293,6 +1335,7 @@ function App() {
                     </div>
                   ) : (
                     <div className="bubble">
+                      {m.title && <h4 className="bubble-title">{m.title}</h4>}
                       <p className="body">{m.content}</p>
                       {m.role === "assistant" &&
                         (m.provider || m.model || m.durationMs != null) && (
@@ -1353,6 +1396,41 @@ function App() {
                     </article>
                   );
                 })}
+              {sending &&
+                liveBubbles?.snapshot?.groups?.length > 0 &&
+                (liveBubbles.sessionId == null ||
+                  liveBubbles.sessionId === activeSessionId) &&
+                liveBubbles.snapshot.groups.map((group) => (
+                  <article
+                    key={`bubble-${group.index}`}
+                    className="msg msg-assistant"
+                  >
+                    {group.type === "Loader" && !group.complete ? (
+                      <div className="bubble progress is-current">
+                        <span className="pulse-dot" aria-hidden="true" />
+                        <span>{group.text.trim() || "Working…"}</span>
+                      </div>
+                    ) : group.type === "Preview" && !group.complete ? (
+                      <div className="bubble preview">
+                        <div className="preview-head">
+                          <span className="pulse-dot" aria-hidden="true" />
+                          <span>{group.title || "Preview"}</span>
+                          <span className="preview-hint">live preview</span>
+                        </div>
+                        <pre className="preview-text">
+                          {trimPreview(group.text) || "…"}
+                        </pre>
+                      </div>
+                    ) : (
+                      <div className="bubble">
+                        {group.title && (
+                          <h4 className="bubble-title">{group.title}</h4>
+                        )}
+                        <p className="body">{bubbleDisplay(group)}</p>
+                      </div>
+                    )}
+                  </article>
+                ))}
               {sending &&
                 preview?.text?.trim() &&
                 (preview.sessionId == null ||

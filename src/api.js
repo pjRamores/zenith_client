@@ -72,6 +72,186 @@ function responseSession(res) {
   };
 }
 
+/**
+ * Wire grammar for grouped chat content (see BubbleTags on the server):
+ * `<bubble-0 type=Loader>…</bubble-0>`, with `<TITLE>…</TITLE>` heading a
+ * Preview group and `<SUMMARY>…</SUMMARY>` replacing a group's live text
+ * once it finishes. Text outside any group is a plain reply.
+ */
+const BUBBLE_TOKEN =
+  /<bubble-(\d+)\s+type=(Loader|Preview)>|<\/bubble-(\d+)>|<(TITLE|SUMMARY)>|<\/(TITLE|SUMMARY)>/gi;
+
+/** A `<` this close to the buffer end may still become a tag; hold it. */
+const TAG_LOOKBEHIND = 64;
+
+/**
+ * Incremental parser for the bubble wire grammar. Groups may span many
+ * pushes and tags may split across pushes; a group is incomplete until its
+ * closing tag arrives. Unknown or malformed `<…>` sequences pass through as
+ * literal text. `push()` returns the plain (untagged) text in that slice so
+ * callers can keep a tag-free ticker; `snapshot()` returns the current
+ * `{ plain, groups }` view with groups ordered by index.
+ */
+export function createBubbleParser() {
+  const groups = new Map();
+  const stack = [];
+  let plain = "";
+  let buffer = "";
+  let sub = null;
+
+  function currentGroup() {
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      const group = groups.get(stack[i]);
+      if (group && !group.complete) return group;
+    }
+    return null;
+  }
+
+  /** Routes text to the open subtag, group, or plain reply; returns plain. */
+  function emitText(text) {
+    if (!text) return "";
+    if (sub) {
+      sub.text += text;
+      return "";
+    }
+    const target = currentGroup();
+    if (target) {
+      target.text += text;
+      return "";
+    }
+    plain += text;
+    return text;
+  }
+
+  function openGroup(index, type) {
+    // Every frame repeats its open tag, so reopening the same incomplete
+    // group with the same type continues it (title and text are kept); a
+    // completed group, an unknown index, or a changed type starts it over.
+    const current = groups.get(index);
+    if (current && !current.complete && current.type === type) {
+      const at = stack.indexOf(index);
+      if (at !== -1) stack.splice(at, 1);
+      stack.push(index);
+      return "";
+    }
+    // A new group interrupts subtags.
+    sub = null;
+    const group = {
+      index,
+      type,
+      title: "",
+      text: "",
+      summary: null,
+      complete: false,
+      hasTitle: false,
+      hasSummary: false,
+    };
+    groups.set(index, group);
+    const at = stack.indexOf(index);
+    if (at !== -1) stack.splice(at, 1);
+    stack.push(index);
+    return "";
+  }
+
+  function closeGroup(index, raw) {
+    const group = groups.get(index);
+    if (!group) return emitText(raw);
+    if (sub && sub.group === group) {
+      group.text += sub.text;
+      sub = null;
+    }
+    group.complete = true;
+    const at = stack.lastIndexOf(index);
+    if (at !== -1) stack.splice(at, 1);
+    return "";
+  }
+
+  function openSub(kind, raw) {
+    const target = currentGroup();
+    if (sub || !target || (kind === "TITLE" ? target.hasTitle : target.hasSummary)) {
+      return emitText(raw);
+    }
+    sub = { kind, group: target, text: "" };
+    return "";
+  }
+
+  function closeSub(kind, raw) {
+    if (!sub || sub.kind !== kind) return emitText(raw);
+    if (kind === "TITLE") {
+      sub.group.title = sub.text;
+      sub.group.hasTitle = true;
+    } else {
+      sub.group.summary = sub.text;
+      sub.group.hasSummary = true;
+    }
+    sub = null;
+    return "";
+  }
+
+  function handleToken(match) {
+    if (match[1] !== undefined) {
+      openGroup(Number(match[1]), match[2]);
+      return "";
+    }
+    if (match[3] !== undefined) return closeGroup(Number(match[3]), match[0]);
+    // Subtag names match case-insensitively; the stored kind is canonical.
+    if (match[4] !== undefined) return openSub(match[4].toUpperCase(), match[0]);
+    return closeSub(match[5].toUpperCase(), match[0]);
+  }
+
+  function scan(holdPartial) {
+    let stripped = "";
+    let pos = 0;
+    // Fresh regex per scan (the shared one is stateful); keep its flags.
+    const token = new RegExp(BUBBLE_TOKEN.source, BUBBLE_TOKEN.flags);
+    let match;
+    while ((match = token.exec(buffer)) !== null) {
+      stripped += emitText(buffer.slice(pos, match.index));
+      stripped += handleToken(match);
+      pos = token.lastIndex;
+    }
+    const tail = buffer.slice(pos);
+    if (holdPartial) {
+      const angle = tail.lastIndexOf("<");
+      if (angle !== -1 && tail.length - angle <= TAG_LOOKBEHIND) {
+        buffer = tail.slice(angle);
+        return stripped + emitText(tail.slice(0, angle));
+      }
+    }
+    buffer = "";
+    return stripped + emitText(tail);
+  }
+
+  function snapshot() {
+    return {
+      plain,
+      groups: [...groups.values()]
+        .sort((a, b) => a.index - b.index)
+        .map((group) => ({
+          index: group.index,
+          type: group.type,
+          title: group.title,
+          text: group.text,
+          summary: group.summary,
+          complete: group.complete,
+        })),
+    };
+  }
+
+  return {
+    /** Feeds one raw slice; returns the plain text it carried. */
+    push(chunk) {
+      buffer += chunk;
+      return scan(true);
+    },
+    /** Flushes a trailing partial tag as literal text. */
+    end() {
+      return scan(false);
+    },
+    snapshot,
+  };
+}
+
 async function readResponseBody(res) {
   const text = await res.text().catch(() => "");
   if (!text) return null;
@@ -136,13 +316,15 @@ function createTextStreamParser(onChunk) {
 }
 
 /**
- * Runs one chat turn over `POST /api/chat/stream` and resolves with the full
- * reply plus the session ids from the response headers:
- * `{ reply, projectId, sessionId }`. `onChunk` receives each raw text slice
- * as it arrives so the UI can paint a live preview.
+ * Runs one chat turn over `POST /api/chat/stream` and resolves with the
+ * plain (untagged) reply plus the session ids from the response headers:
+ * `{ reply, projectId, sessionId }`. `onChunk` receives each slice's plain
+ * text so the UI can paint a live ticker, while `onBubbles` receives the
+ * bubble snapshot (`{ plain, groups }`, groups ordered by index) whenever
+ * the grouped content changes.
  */
 export async function streamChat(base, payload, options = {}) {
-  const { onChunk, signal } = options;
+  const { onChunk, onBubbles, signal } = options;
   const root = normalizeBase(base);
   const res = await fetch(`${root}/api/chat/stream`, {
     method: "POST",
@@ -176,9 +358,16 @@ export async function streamChat(base, payload, options = {}) {
   }
 
   let reply = "";
+  const bubbles = createBubbleParser();
+  const emit = (stripped) => {
+    if (stripped) {
+      reply += stripped;
+      onChunk?.(stripped);
+    }
+    onBubbles?.(bubbles.snapshot());
+  };
   const parser = createTextStreamParser((chunk) => {
-    reply += chunk;
-    onChunk?.(chunk);
+    emit(bubbles.push(chunk));
   });
 
   if (!res.body || typeof res.body.getReader !== "function") {
@@ -204,6 +393,7 @@ export async function streamChat(base, payload, options = {}) {
     }
   }
 
+  emit(bubbles.end());
   return { reply, ...session };
 }
 

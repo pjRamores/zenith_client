@@ -952,6 +952,13 @@ textarea:focus-visible,
   mask-image: linear-gradient(to bottom, transparent, #000 18px);
 }
 
+.bubble-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
 .elapsed {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
