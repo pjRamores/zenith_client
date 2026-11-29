@@ -328,6 +328,7 @@ function App() {
   const [progress, setProgress] = useState(null);
   const [preview, setPreview] = useState(null);
   const [liveBubbles, setLiveBubbles] = useState(null);
+  const [waiting, setWaiting] = useState(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
   const previewRef = useRef(null);
@@ -707,6 +708,7 @@ function App() {
     let bubblesPaintedAt = 0;
     setPreview(null);
     setLiveBubbles(null);
+    setWaiting({ sessionId: activeSessionIdRef.current ?? null });
     setProgress({
       startedAt,
       sessionId: activeSessionIdRef.current ?? null,
@@ -732,6 +734,7 @@ function App() {
       // only show on that conversation, wherever the user navigates.
       streamSessionId = target?.sessionId ?? null;
       setProgress({ startedAt, sessionId: streamSessionId });
+      setWaiting({ sessionId: streamSessionId });
 
       // If the user moved elsewhere while the target was being created, keep
       // the user bubble with its own session instead of the visible one.
@@ -751,9 +754,19 @@ function App() {
       // same text/event-stream of raw model slices, closed by the server
       // when the message completes — no result envelope to wait for. Slices
       // may carry bubble groups; those render as their own live messages.
+      // The waiting bubble shows until the first real content arrives,
+      // then the live ticker/bubbles take over.
+      let firstData = false;
+      const markFirstData = () => {
+        if (!firstData) {
+          firstData = true;
+          setWaiting(null);
+        }
+      };
       const data = await streamChat(base, payload, {
         signal: controller.signal,
         onChunk: (chunk) => {
+          markFirstData();
           previewText = trimPreview(previewText + chunk);
           // Tokens can arrive very fast; repaint at most every ~80ms.
           const nowMs = Date.now();
@@ -763,6 +776,9 @@ function App() {
           }
         },
         onBubbles: (snapshot) => {
+          if (snapshot?.groups?.length > 0 || snapshot?.plain?.trim()) {
+            markFirstData();
+          }
           bubblesSnapshot = snapshot;
           const nowMs = Date.now();
           if (nowMs - bubblesPaintedAt > 80) {
@@ -824,6 +840,7 @@ function App() {
       setProgress(null);
       setPreview(null);
       setLiveBubbles(null);
+      setWaiting(null);
       setSending(false);
     }
   }
@@ -1383,6 +1400,19 @@ function App() {
                     )}
                   </article>
                 ))}
+              {sending &&
+                waiting &&
+                (waiting.sessionId == null ||
+                  waiting.sessionId === activeSessionId) &&
+                !(liveBubbles?.snapshot?.groups?.length > 0) &&
+                !preview?.text?.trim() && (
+                  <article className="msg msg-assistant">
+                    <div className="bubble progress is-current">
+                      <span className="pulse-dot" aria-hidden="true" />
+                      <span>Thinking…</span>
+                    </div>
+                  </article>
+                )}
               {sending &&
                 preview?.text?.trim() &&
                 (preview.sessionId == null ||
