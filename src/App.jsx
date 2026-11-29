@@ -180,7 +180,8 @@ function bubblesToMessages(snapshot) {
   if (!snapshot || !Array.isArray(snapshot.groups)) return [];
   return snapshot.groups.map((group) => ({
     role: "assistant",
-    ...(group.title ? { title: group.title } : {}),
+    // A finished group shows its summary with no title header.
+    ...(group.title && group.summary == null ? { title: group.title } : {}),
     content: bubbleDisplay(group),
   }));
 }
@@ -1392,7 +1393,7 @@ function App() {
                       </div>
                     ) : (
                       <div className="bubble">
-                        {group.title && (
+                        {group.title && group.summary == null && (
                           <h4 className="bubble-title">{group.title}</h4>
                         )}
                         <p className="body">{bubbleDisplay(group)}</p>
