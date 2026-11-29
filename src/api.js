@@ -422,11 +422,6 @@ function projectBody(name, rootFolder) {
   return body;
 }
 
-export async function listDirectories(base, path) {
-  const query = path ? `?path=${encodeURIComponent(path)}` : "";
-  return request(base, `/api/filesystem/directories${query}`);
-}
-
 export async function renameProject(base, id, name) {
   return request(base, `/api/projects/${encodeURIComponent(id)}`, {
     method: "PATCH",
