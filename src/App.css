@@ -3196,6 +3196,66 @@ textarea:focus-visible,
   border-top: 1px solid var(--border);
 }
 
+.project-form .form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.project-form .form-row label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-muted);
+}
+
+.project-form .form-row .muted {
+  margin: 0;
+  font-size: 12px;
+}
+
+.folder-row {
+  display: flex;
+  gap: 8px;
+}
+
+.folder-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.browser-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 52ch;
+}
+
+.browser-nav {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.browser-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  max-height: 300px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.browser-list .row {
+  padding: 2px 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.browser-list .row:last-child {
+  border-bottom: none;
+}
+
 /* --- Responsive Rules ---------------------------------------------------- */
 
 @media (max-width: 1180px) {

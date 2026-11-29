@@ -409,11 +409,22 @@ export async function listProjects(base) {
   return request(base, "/api/projects");
 }
 
-export async function createProject(base, name) {
+export async function createProject(base, name, rootFolder) {
   return request(base, "/api/projects", {
     method: "POST",
-    body: JSON.stringify(nameBody(name)),
+    body: JSON.stringify(projectBody(name, rootFolder)),
   });
+}
+
+function projectBody(name, rootFolder) {
+  const body = nameBody(name);
+  if (rootFolder && rootFolder.trim()) body.rootFolder = rootFolder.trim();
+  return body;
+}
+
+export async function listDirectories(base, path) {
+  const query = path ? `?path=${encodeURIComponent(path)}` : "";
+  return request(base, `/api/filesystem/directories${query}`);
 }
 
 export async function renameProject(base, id, name) {

@@ -4,6 +4,7 @@ import {
   createProject,
   createSession,
   getDefaultApiBase,
+  listDirectories,
   listProjects,
   listSessionMessages,
   listSessionTurns,
@@ -330,6 +331,14 @@ function App() {
   const [preview, setPreview] = useState(null);
   const [liveBubbles, setLiveBubbles] = useState(null);
   const [waiting, setWaiting] = useState(null);
+  const [showNewProject, setShowNewProject] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectRoot, setNewProjectRoot] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [showFolderBrowser, setShowFolderBrowser] = useState(false);
+  const [browseListing, setBrowseListing] = useState(null);
+  const [browsing, setBrowsing] = useState(false);
+  const [browseError, setBrowseError] = useState("");
   const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
   const previewRef = useRef(null);
@@ -891,12 +900,46 @@ function App() {
     }
   }
 
-  async function startNewProject() {
+  function startNewProject() {
+    setError("");
+    setNewProjectName("");
+    setNewProjectRoot("");
+    setShowNewProject(true);
+  }
+
+  async function loadBrowseDir(path) {
+    setBrowsing(true);
+    setBrowseError("");
+    try {
+      const listing = await listDirectories(apiBaseRef.current, path || undefined);
+      setBrowseListing(listing);
+    } catch (err) {
+      setBrowseListing(null);
+      setBrowseError(err.message || "Could not list that folder.");
+    } finally {
+      setBrowsing(false);
+    }
+  }
+
+  function openFolderBrowser() {
+    setShowFolderBrowser(true);
+    void loadBrowseDir(newProjectRoot.trim() || undefined);
+  }
+
+  async function confirmNewProject(e) {
+    e.preventDefault();
+    if (creatingProject) return;
+    setCreatingProject(true);
     setError("");
     selectionRef.current += 1;
     try {
       const base = apiBaseRef.current;
-      const project = await createProject(base, "");
+      const rootFolder = newProjectRoot.trim();
+      const project = await createProject(
+        base,
+        newProjectName.trim(),
+        rootFolder || undefined,
+      );
       const session = await createSession(base, project.id, "");
       stashTranscript(activeSessionId);
       historyRequestRef.current += 1;
@@ -910,10 +953,11 @@ function App() {
       transcripts.current[session.id] = [];
       setMessages([]);
       messagesRef.current = [];
-      // Invite a real name right away; the id is only temporary.
-      setEditing({ kind: "project", id: project.id, value: project.name });
+      setShowNewProject(false);
     } catch (err) {
       setError(err.message || "Could not create a project.");
+    } finally {
+      setCreatingProject(false);
     }
   }
 
@@ -1492,6 +1536,189 @@ function App() {
                 </button>
               )}
             </form>
+            {showNewProject && (
+              <div
+                className="loop-modal-backdrop"
+                onClick={() => {
+                  if (!creatingProject) setShowNewProject(false);
+                }}
+              >
+                <div
+                  className="loop-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="New project"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="loop-modal-head">
+                    <div>
+                      <h3>New project</h3>
+                      <p className="muted mono loop-modal-subtitle">
+                        Name it and point it at its working folder.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={creatingProject}
+                      onClick={() => setShowNewProject(false)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <form className="project-form" onSubmit={confirmNewProject}>
+                    <div className="form-row">
+                      <label htmlFor="new-project-name">Name</label>
+                      <input
+                        id="new-project-name"
+                        autoFocus
+                        value={newProjectName}
+                        onChange={(event) => setNewProjectName(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") setShowNewProject(false);
+                        }}
+                        placeholder="My project"
+                        spellCheck={false}
+                        disabled={creatingProject}
+                      />
+                    </div>
+                    <div className="form-row">
+                      <label htmlFor="new-project-root">Root folder</label>
+                      <div className="folder-row">
+                        <input
+                          id="new-project-root"
+                          value={newProjectRoot}
+                          onChange={(event) => setNewProjectRoot(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") setShowNewProject(false);
+                          }}
+                          placeholder="/Users/you/projects/my-app"
+                          spellCheck={false}
+                          disabled={creatingProject}
+                        />
+                        <button
+                          type="button"
+                          className="mini"
+                          disabled={creatingProject}
+                          onClick={openFolderBrowser}
+                        >
+                          Browse…
+                        </button>
+                      </div>
+                      <p className="muted">
+                        Absolute path on the machine running the API — the
+                        agent works here. Leave blank for no folder.
+                      </p>
+                    </div>
+                    <div className="form-actions">
+                      <button
+                        type="button"
+                        className="mini"
+                        disabled={creatingProject}
+                        onClick={() => setShowNewProject(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button type="submit" disabled={creatingProject}>
+                        {creatingProject ? "Creating…" : "Create project"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+            {showFolderBrowser && (
+              <div
+                className="loop-modal-backdrop"
+                onClick={() => setShowFolderBrowser(false)}
+              >
+                <div
+                  className="loop-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Choose a folder"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="loop-modal-head">
+                    <div>
+                      <h3>Choose a folder</h3>
+                      <p className="muted mono loop-modal-subtitle browser-path">
+                        {browseListing?.path ?? "…"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="mini"
+                      onClick={() => setShowFolderBrowser(false)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <div className="browser-nav">
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={browsing || !browseListing?.parent}
+                      onClick={() =>
+                        browseListing?.parent && void loadBrowseDir(browseListing.parent)
+                      }
+                    >
+                      Up
+                    </button>
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={browsing}
+                      onClick={() => void loadBrowseDir(undefined)}
+                    >
+                      Home
+                    </button>
+                    {browsing && <span className="muted">Loading…</span>}
+                  </div>
+                  {browseError && (
+                    <p className="error" role="alert">{browseError}</p>
+                  )}
+                  {!browseError && (
+                    <ul className="browser-list">
+                      {(browseListing?.directories || []).map((entry) => (
+                        <li key={entry.path} className="row">
+                          <button
+                            type="button"
+                            className="row-name"
+                            title={entry.path}
+                            onClick={() => void loadBrowseDir(entry.path)}
+                          >
+                            {entry.name}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {browseListing && browseListing.directories.length === 0 && !browseError && (
+                    <p className="muted">No subfolders here — select this folder or go up.</p>
+                  )}
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="mini"
+                      onClick={() => setShowFolderBrowser(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!browseListing || browsing}
+                      onClick={() => {
+                        if (browseListing) setNewProjectRoot(browseListing.path);
+                        setShowFolderBrowser(false);
+                      }}
+                    >
+                      Select this folder
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
