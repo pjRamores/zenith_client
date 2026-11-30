@@ -423,6 +423,36 @@ function App() {
   }, [refreshHealth, apiBase]);
 
   useEffect(() => {
+    // Escape closes a bubble selection, unless the user is typing or a
+    // modal owns the keystroke (each modal handles Escape itself).
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      const target = event.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (document.querySelector(".loop-modal-backdrop")) return;
+      setSelectedMessage(null);
+    };
+    // A click outside any bubble also clears the selection; clicks inside
+    // a bubble are handled by that bubble's own toggle.
+    const onClick = (event) => {
+      if (event.target instanceof Element && event.target.closest(".msg")) return;
+      setSelectedMessage(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("click", onClick);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("click", onClick);
+    };
+  }, []);
+
+  useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [messages, sending, liveBubbles]);
 
@@ -1443,12 +1473,26 @@ function App() {
               )}
               {messages.map((m, i) => {
                 const selected = selectedMessage === m;
+                const selectable = !m.progress;
                 return (
                 <article
                   key={i}
-                  className={`msg msg-${m.role}${m.progress ? " msg-progress" : ""}${selected ? " is-selected" : ""}${m.progress ? "" : " msg-selectable"}`}
-                  onClick={m.progress ? undefined : () => setSelectedMessage(selected ? null : m)}
+                  className={`msg msg-${m.role}${m.progress ? " msg-progress" : ""}${selected ? " is-selected" : ""}${selectable ? " msg-selectable" : ""}`}
+                  onClick={selectable ? () => setSelectedMessage(selected ? null : m) : undefined}
+                  tabIndex={selectable ? 0 : undefined}
+                  aria-expanded={selectable ? selected : undefined}
+                  onKeyDown={selectable ? (event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setSelectedMessage(selected ? null : m);
+                    }
+                  } : undefined}
                 >
+                  {selected && m.role === "user" && displayDateTime(m.createdAt) ? (
+                    <span className="sent-at" title={displayDateTime(m.createdAt)}>
+                      {displayDateTime(m.createdAt)}
+                    </span>
+                  ) : null}
                   {m.progress ? (
                     <div className="bubble progress">
                       <span>{m.content}</span>
@@ -1462,20 +1506,11 @@ function App() {
                     <div className="bubble">
                       {m.title && <h4 className="bubble-title">{m.title}</h4>}
                       <p className="body">{m.content}</p>
-                      {m.role === "assistant" &&
-                        (m.provider || m.model || m.durationMs != null) && (
-                          <p className="meta">
-                            {[
-                              m.durationMs != null
-                                ? elapsedLabel(m.durationMs)
-                                : null,
-                              m.provider,
-                              m.model,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </p>
-                        )}
+                      {m.role === "assistant" && (m.provider || m.model) && (
+                        <p className="meta">
+                          {[m.provider, m.model].filter(Boolean).join(" · ")}
+                        </p>
+                      )}
                       {m.actions && m.actions.length > 0 && (
                         <ul className="actions">
                           {m.actions.map((a, j) => (
@@ -1488,14 +1523,13 @@ function App() {
                       )}
                     </div>
                   )}
-                  {selected && !m.progress && (
+                  {selected && !m.progress && m.role !== "user" && (
                     <div className="bubble-detail">
-                      {m.role === "user" ? (
-                        <span>Sent {displayDateTime(m.createdAt) || "time unknown"}</span>
-                      ) : (
-                        <>
-                          {m.durationMs != null && (
-                            <span>Took {elapsedLabel(m.durationMs)}</span>
+                        {m.durationMs != null && (
+                            <>
+                              <span className="detail-label">Took</span>
+                              <span>{elapsedLabel(m.durationMs)}</span>
+                            </>
                           )}
                           {m.taskId ? (
                             <button
@@ -1511,8 +1545,6 @@ function App() {
                           ) : (
                             <span className="muted">Full text unavailable for this turn.</span>
                           )}
-                        </>
-                      )}
                     </div>
                   )}
                 </article>
