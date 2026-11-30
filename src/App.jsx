@@ -6,6 +6,7 @@ import {
   getDefaultApiBase,
   deleteProject,
   listProjects,
+  listTaskResult,
   listSessionMessages,
   listSessionTurns,
   listSessions,
@@ -219,8 +220,17 @@ function replyMessage(row, body, elapsedMs) {
       : [],
     provider: row.provider || "",
     model: row.model || "",
+    taskId: row.taskId || null,
+    createdAt: row.createdAt || null,
     ...(elapsedMs != null ? { durationMs: elapsedMs } : {}),
   };
+}
+
+/** Human-readable local datetime for a stored ISO timestamp, or "". */
+function displayDateTime(iso) {
+  if (!iso) return "";
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? "" : at.toLocaleString();
 }
 
 /**
@@ -250,7 +260,11 @@ function sessionMessagesToChat(rows) {
     const body = typeof row.body === "string" ? row.body : "";
     const elapsedMs = Number.isFinite(row.elapsedMs) ? row.elapsedMs : null;
     if ((row.author || "").toLowerCase() === "user") {
-      messages.push({ role: "user", content: body || "(empty message)" });
+      messages.push({
+        role: "user",
+        content: body || "(empty message)",
+        createdAt: row.createdAt || null,
+      });
       continue;
     }
 
@@ -337,6 +351,11 @@ function App() {
   const [creatingProject, setCreatingProject] = useState(false);
   const [projectPendingDelete, setProjectPendingDelete] = useState(null);
   const [deletingProject, setDeletingProject] = useState(false);
+  const [selectedMessage, setSelectedMessage] = useState(null);
+  const [showFullMessage, setShowFullMessage] = useState(false);
+  const [fullMessageText, setFullMessageText] = useState("");
+  const [fullMessageLoading, setFullMessageLoading] = useState(false);
+  const [fullMessageError, setFullMessageError] = useState("");
   const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
   const previewRef = useRef(null);
@@ -500,6 +519,7 @@ function App() {
     messagesRef.current = [];
     setEditing(null);
     setError("");
+    setSelectedMessage(null);
     try {
       const items = await loadSessionsInto(projectId, base);
       if (selectionId !== selectionRef.current) return;
@@ -530,6 +550,7 @@ function App() {
     activeSessionIdRef.current = sessionId;
     setEditing(null);
     setError("");
+    setSelectedMessage(null);
     if (isStreamingSession(sessionId)) {
       showStreamingTranscript(sessionId);
       return;
@@ -708,6 +729,7 @@ function App() {
     if (!text || sending || historyLoading) return;
     setError("");
     setInput("");
+    setSelectedMessage(null);
     const startedAt = Date.now();
     let streamSessionId = null;
     let previewText = "";
@@ -751,7 +773,10 @@ function App() {
       const prior = ownedByVisible
         ? messagesRef.current
         : transcripts.current[streamSessionId] || [];
-      const withUser = [...prior, { role: "user", content: text }];
+      const withUser = [
+        ...prior,
+        { role: "user", content: text, createdAt: new Date().toISOString() },
+      ];
       if (streamSessionId) transcripts.current[streamSessionId] = withUser;
       if (ownedByVisible) {
         messagesRef.current = withUser;
@@ -809,7 +834,12 @@ function App() {
       setLiveBubbles(null);
 
       const durationMs = Date.now() - startedAt;
-      const bubbleMessages = bubblesToMessages(bubblesSnapshot);
+      const finishedAt = new Date().toISOString();
+      const bubbleMessages = bubblesToMessages(bubblesSnapshot).map((m) => ({
+        ...m,
+        taskId: data.taskId || null,
+        createdAt: finishedAt,
+      }));
       const withReply = [...withUser, ...bubbleMessages];
       // Untagged stream text stays its own reply; without any content at
       // all the turn keeps the empty placeholder instead of vanishing.
@@ -822,6 +852,8 @@ function App() {
           provider: "",
           model: "",
           durationMs,
+          taskId: data.taskId || null,
+          createdAt: finishedAt,
         });
       }
       if (target) {
@@ -937,6 +969,21 @@ function App() {
       setError(err.message || "Could not create a project.");
     } finally {
       setCreatingProject(false);
+    }
+  }
+
+  async function openFullMessage(taskId) {
+    setShowFullMessage(true);
+    setFullMessageLoading(true);
+    setFullMessageError("");
+    setFullMessageText("");
+    try {
+      const body = await listTaskResult(apiBaseRef.current, taskId);
+      setFullMessageText(body && typeof body.result === "string" ? body.result : "");
+    } catch (err) {
+      setFullMessageError(err.message || "Could not load the full message.");
+    } finally {
+      setFullMessageLoading(false);
     }
   }
 
@@ -1394,10 +1441,13 @@ function App() {
                   )}
                 </p>
               )}
-              {messages.map((m, i) => (
+              {messages.map((m, i) => {
+                const selected = selectedMessage === m;
+                return (
                 <article
                   key={i}
-                  className={`msg msg-${m.role}${m.progress ? " msg-progress" : ""}`}
+                  className={`msg msg-${m.role}${m.progress ? " msg-progress" : ""}${selected ? " is-selected" : ""}${m.progress ? "" : " msg-selectable"}`}
+                  onClick={m.progress ? undefined : () => setSelectedMessage(selected ? null : m)}
                 >
                   {m.progress ? (
                     <div className="bubble progress">
@@ -1438,8 +1488,36 @@ function App() {
                       )}
                     </div>
                   )}
+                  {selected && !m.progress && (
+                    <div className="bubble-detail">
+                      {m.role === "user" ? (
+                        <span>Sent {displayDateTime(m.createdAt) || "time unknown"}</span>
+                      ) : (
+                        <>
+                          {m.durationMs != null && (
+                            <span>Took {elapsedLabel(m.durationMs)}</span>
+                          )}
+                          {m.taskId ? (
+                            <button
+                              type="button"
+                              className="mini"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void openFullMessage(m.taskId);
+                              }}
+                            >
+                              View full message
+                            </button>
+                          ) : (
+                            <span className="muted">Full text unavailable for this turn.</span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
                 </article>
-              ))}
+                );
+              })}
               {sending &&
                 liveBubbles?.snapshot?.groups?.length > 0 &&
                 (liveBubbles.sessionId == null ||
@@ -1699,6 +1777,48 @@ function App() {
                       {deletingProject ? "Deleting…" : "Delete project"}
                     </button>
                   </div>
+                </div>
+              </div>
+            )}
+            {showFullMessage && (
+              <div
+                className="loop-modal-backdrop"
+                onClick={() => {
+                  if (!fullMessageLoading) setShowFullMessage(false);
+                }}
+              >
+                <div
+                  className="loop-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Full message"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="loop-modal-head">
+                    <div>
+                      <h3>Full message</h3>
+                      <p className="muted mono loop-modal-subtitle">
+                        Stored reply from this run
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={fullMessageLoading}
+                      onClick={() => setShowFullMessage(false)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {fullMessageLoading && <p className="muted">Loading…</p>}
+                  {!fullMessageLoading && fullMessageError && (
+                    <p className="error" role="alert">{fullMessageError}</p>
+                  )}
+                  {!fullMessageLoading && !fullMessageError && (
+                    <div className="full-message-text">
+                      {fullMessageText || "(empty reply)"}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

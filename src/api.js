@@ -69,6 +69,7 @@ function responseSession(res) {
   return {
     projectId: res.headers.get("X-Project-Id") || null,
     sessionId: res.headers.get("X-Session-Id") || null,
+    taskId: res.headers.get("X-Task-Id") || null,
   };
 }
 
@@ -420,6 +421,10 @@ function projectBody(name, rootFolder) {
   const body = nameBody(name);
   if (rootFolder && rootFolder.trim()) body.rootFolder = rootFolder.trim();
   return body;
+}
+
+export async function listTaskResult(base, taskId) {
+  return request(base, `/api/tasks/${encodeURIComponent(taskId)}/result`);
 }
 
 export async function renameProject(base, id, name) {
