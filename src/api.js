@@ -429,6 +429,12 @@ export async function renameProject(base, id, name) {
   });
 }
 
+export async function deleteProject(base, id) {
+  return request(base, `/api/projects/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
 export async function listSessions(base, projectId) {
   return request(
     base,

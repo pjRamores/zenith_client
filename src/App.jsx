@@ -4,6 +4,7 @@ import {
   createProject,
   createSession,
   getDefaultApiBase,
+  deleteProject,
   listProjects,
   listSessionMessages,
   listSessionTurns,
@@ -334,6 +335,8 @@ function App() {
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectRoot, setNewProjectRoot] = useState("");
   const [creatingProject, setCreatingProject] = useState(false);
+  const [projectPendingDelete, setProjectPendingDelete] = useState(null);
+  const [deletingProject, setDeletingProject] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
   const previewRef = useRef(null);
@@ -937,6 +940,46 @@ function App() {
     }
   }
 
+  async function confirmDeleteProject() {
+    const target = projectPendingDelete;
+    if (!target || deletingProject) return;
+    setDeletingProject(true);
+    setError("");
+    const doomedSessions = sessionsByProject[target.id] || [];
+    const remaining = projects.filter((p) => p.id !== target.id);
+    try {
+      await deleteProject(apiBaseRef.current, target.id);
+      setProjects(remaining);
+      setSessionsByProject((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
+      if (editing?.id === target.id) setEditing(null);
+      setProjectPendingDelete(null);
+      if (activeProjectIdRef.current === target.id) {
+        const fallback = remaining[0];
+        if (fallback) {
+          await selectProject(fallback.id, apiBaseRef.current);
+        } else {
+          historyRequestRef.current += 1;
+          setHistoryLoading(false);
+          setActiveProjectId(null);
+          setActiveSessionId(null);
+          activeProjectIdRef.current = null;
+          activeSessionIdRef.current = null;
+          setMessages([]);
+          messagesRef.current = [];
+        }
+        for (const session of doomedSessions) delete transcripts.current[session.id];
+      }
+    } catch (err) {
+      setError(err.message || "Could not delete this project.");
+    } finally {
+      setDeletingProject(false);
+    }
+  }
+
   function retryLibrary() {
     setLibStatus("unknown");
     refreshHealth(apiBaseRef.current);
@@ -1027,6 +1070,17 @@ function App() {
               }
             >
               Rename
+            </button>
+            <button
+              type="button"
+              className="row-edit"
+              aria-label={`Delete project ${project.name}`}
+              onClick={() => {
+                setError("");
+                setProjectPendingDelete(project);
+              }}
+            >
+              Delete
             </button>
           </div>
         )}
@@ -1590,6 +1644,61 @@ function App() {
                       </button>
                     </div>
                   </form>
+                </div>
+              </div>
+            )}
+            {projectPendingDelete && (
+              <div
+                className="loop-modal-backdrop"
+                onClick={() => {
+                  if (!deletingProject) setProjectPendingDelete(null);
+                }}
+              >
+                <div
+                  className="loop-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`Delete project ${projectPendingDelete.name}`}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="loop-modal-head">
+                    <div>
+                      <h3>Delete project</h3>
+                      <p className="muted mono loop-modal-subtitle">
+                        {projectPendingDelete.name}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={deletingProject}
+                      onClick={() => setProjectPendingDelete(null)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <p className="muted">
+                    This removes the project and its sessions from the
+                    library. Nothing is erased from the database.
+                  </p>
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={deletingProject}
+                      onClick={() => setProjectPendingDelete(null)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="mini danger"
+                      disabled={deletingProject}
+                      onClick={() => void confirmDeleteProject()}
+                    >
+                      {deletingProject ? "Deleting…" : "Delete project"}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
