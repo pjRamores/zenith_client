@@ -24,11 +24,11 @@ const ROLE_LABELS = {
 };
 
 const SAMPLE_AGENTS = [
-  { id: "sample-1", beanName: "PlannerAgent" },
-  { id: "sample-2", beanName: "ArchitectAgent" },
-  { id: "sample-3", beanName: "ImplementerAgent" },
-  { id: "sample-4", beanName: "ReviewerAgent" },
-  { id: "sample-5", beanName: "QaVerifierAgent" },
+  { id: "sample-1", name: "PlannerAgent" },
+  { id: "sample-2", name: "ArchitectAgent" },
+  { id: "sample-3", name: "ImplementerAgent" },
+  { id: "sample-4", name: "ReviewerAgent" },
+  { id: "sample-5", name: "QaVerifierAgent" },
 ];
 
 const SAMPLE_LOOPS = [
@@ -1901,31 +1901,31 @@ function AgentPalette({ agents, busy, onAdd, onDragAgentStart, onDragAgentEnd })
       ) : (
         <ul className="loop-agent-list">
           {agents.map((agent) => (
-            <li key={agent.id ?? agent.beanName}>
+            <li key={agent.id ?? agent.name}>
               <div
                 className="loop-agent-chip"
-                data-agent={agent.beanName}
+                data-agent={agent.name}
                 draggable={!busy}
                 onDragStart={(event) => {
-                  event.dataTransfer.setData(AGENT_MIME, agent.beanName);
-                  event.dataTransfer.setData("text/plain", `agent:${agent.beanName}`);
+                  event.dataTransfer.setData(AGENT_MIME, agent.name);
+                  event.dataTransfer.setData("text/plain", `agent:${agent.name}`);
                   event.dataTransfer.effectAllowed = "copy";
-                  onDragAgentStart?.(agent.beanName);
+                  onDragAgentStart?.(agent.name);
                 }}
                 onDragEnd={() => {
                   onDragAgentEnd?.();
                 }}
-                title={`Drag ${agent.beanName} onto the canvas`}
+                title={`Drag ${agent.name} onto the canvas`}
               >
                 <span className="loop-agent-grip" aria-hidden="true">
                   ⠿
                 </span>
-                <span className="loop-agent-name">{agent.beanName}</span>
+                <span className="loop-agent-name">{agent.name}</span>
                 <button
                   type="button"
                   className="mini"
                   disabled={busy}
-                  onClick={() => onAdd(agent.beanName)}
+                  onClick={() => onAdd(agent.name)}
                 >
                   Add
                 </button>
@@ -3644,7 +3644,7 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
       <form className="admin-form" onSubmit={submit}>
         <datalist id="loop-agent-names">
           {agents.map((agent) => (
-            <option key={agent.id ?? agent.beanName} value={agent.beanName} />
+            <option key={agent.id ?? agent.name} value={agent.name} />
           ))}
         </datalist>
         <label>

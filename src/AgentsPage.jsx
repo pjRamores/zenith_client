@@ -229,6 +229,11 @@ function shortClassName(className) {
   return parts[parts.length - 1] || className;
 }
 
+/** Display name of an agent registry row. */
+function agentName(agent) {
+  return agent?.name ?? "";
+}
+
 function StatusIndicator({ active }) {
   return (
     <span className={`admin-status ${active ? "is-on" : "is-off"}`}>
@@ -1584,7 +1589,7 @@ function AgentEditor({
       <div className="agent-editor-head">
         <div>
           <div className="card-head">
-            <h3>{agent.beanName}</h3>
+            <h3>{agentName(agent)}</h3>
             <StatusIndicator active={isActive} />
           </div>
           <p className="muted mono admin-row-meta">{agent.className}</p>
@@ -1994,7 +1999,7 @@ export default function AgentsPage({
       if (agentStatusFilter === "inactive" && active) return false;
       if (!q) return true;
       return (
-        (agent.beanName || "").toLowerCase().includes(q) ||
+        agentName(agent).toLowerCase().includes(q) ||
         (agent.className || "").toLowerCase().includes(q) ||
         (agent.description || "").toLowerCase().includes(q)
       );
@@ -2056,7 +2061,7 @@ export default function AgentsPage({
                     >
                       <div className="agent-card-top">
                         <strong className="agent-card-name">
-                          {agent.beanName}
+                          {agentName(agent)}
                         </strong>
                         <span
                           className={`dot ${isActive ? "dot-ok" : "dot-down"}`}
