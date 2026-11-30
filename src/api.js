@@ -77,10 +77,13 @@ function responseSession(res) {
  * Wire grammar for grouped chat content (see BubbleTags on the server):
  * `<bubble-0 type=Loader>…</bubble-0>`, with `<TITLE>…</TITLE>` heading a
  * Preview group and `<SUMMARY>…</SUMMARY>` replacing a group's live text
- * once it finishes. Text outside any group is a plain reply.
+ * once it finishes. `<PROJECT_MEMORY>…</PROJECT_MEMORY>` and
+ * `<SESSION_MEMORY>…</SESSION_MEMORY>` blocks are consumed and hidden: they
+ * carry agent context, never display text. Text outside any group is a
+ * plain reply.
  */
 const BUBBLE_TOKEN =
-  /<bubble-(\d+)\s+type=(Loader|Preview)>|<\/bubble-(\d+)>|<(TITLE|SUMMARY)>|<\/(TITLE|SUMMARY)>/gi;
+  /<bubble-(\d+)\s+type=(Loader|Preview)>|<\/bubble-(\d+)>|<(TITLE|SUMMARY)>|<\/(TITLE|SUMMARY)>|<(PROJECT_MEMORY|SESSION_MEMORY)>|<\/(PROJECT_MEMORY|SESSION_MEMORY)>/gi;
 
 /** A `<` this close to the buffer end may still become a tag; hold it. */
 const TAG_LOOKBEHIND = 64;
@@ -189,6 +192,23 @@ export function createBubbleParser() {
     return "";
   }
 
+  /**
+   * Opens a hidden memory block: its content accumulates off-display and is
+   * discarded on close, wherever it appears. Unlike TITLE/SUMMARY it needs
+   * no open group and may repeat.
+   */
+  function openHidden(kind, raw) {
+    if (sub) return emitText(raw);
+    sub = { kind: `HIDDEN:${kind}`, group: null, text: "" };
+    return "";
+  }
+
+  function closeHidden(kind, raw) {
+    if (!sub || sub.kind !== `HIDDEN:${kind}`) return emitText(raw);
+    sub = null;
+    return "";
+  }
+
   function handleToken(match) {
     if (match[1] !== undefined) {
       openGroup(Number(match[1]), match[2]);
@@ -197,7 +217,9 @@ export function createBubbleParser() {
     if (match[3] !== undefined) return closeGroup(Number(match[3]), match[0]);
     // Subtag names match case-insensitively; the stored kind is canonical.
     if (match[4] !== undefined) return openSub(match[4].toUpperCase(), match[0]);
-    return closeSub(match[5].toUpperCase(), match[0]);
+    if (match[5] !== undefined) return closeSub(match[5].toUpperCase(), match[0]);
+    if (match[6] !== undefined) return openHidden(match[6].toUpperCase(), match[0]);
+    return closeHidden(match[7].toUpperCase(), match[0]);
   }
 
   function scan(holdPartial) {
