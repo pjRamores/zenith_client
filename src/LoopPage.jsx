@@ -38,8 +38,6 @@ const SAMPLE_LOOPS = [
       "Multi-agent feature loop with planning, implementation, code review, and QA verification.",
     systemPrompt:
       "Coordinate each step cleanly. Route review rejections back to implementation and escalate repeated QA failures.",
-    queue: "zenith.feature.tasks",
-    deadLetterQueue: "zenith.feature.tasks.dlq",
     maxAttempts: 3,
     drainSettleMs: 3000,
     drainTimeoutMs: 0,
@@ -1302,8 +1300,6 @@ function canonicalLoop(loop) {
     name: loop.name || "",
     description: loop.description || "",
     systemPrompt: loop.systemPrompt || "",
-    queue: loop.queue || "",
-    deadLetterQueue: loop.deadLetterQueue || "",
     maxAttempts: Number(loop.maxAttempts ?? 3),
     drainSettleMs: loop.drainSettleMs ?? null,
     drainTimeoutMs: loop.drainTimeoutMs ?? null,
@@ -1344,8 +1340,6 @@ function loopToPayload(loop) {
   return {
     description: (loop.description || "").trim(),
     system_prompt: (loop.systemPrompt || "").trim(),
-    queue: (loop.queue || "").trim(),
-    dead_letter_queue: (loop.deadLetterQueue || "").trim(),
     max_attempts: Math.max(1, Number(loop.maxAttempts) || 1),
     drain_settle_ms: loop.drainSettleMs ?? null,
     drain_timeout_ms: loop.drainTimeoutMs ?? null,
@@ -1716,8 +1710,6 @@ function NewLoopForm({ busy, onCreate }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
-  const [queue, setQueue] = useState("");
-  const [deadLetter, setDeadLetter] = useState("");
   const [maxAttempts, setMaxAttempts] = useState("3");
   const [drainSettle, setDrainSettle] = useState("");
   const [drainTimeout, setDrainTimeout] = useState("");
@@ -1739,8 +1731,6 @@ function NewLoopForm({ busy, onCreate }) {
       name: name.trim(),
       description: description.trim() || null,
       system_prompt: systemPrompt.trim(),
-      queue: queue.trim() || null,
-      dead_letter_queue: deadLetter.trim() || null,
       max_attempts: Math.max(1, Number(maxAttempts) || 1),
       drain_settle_ms: numberOrNull(drainSettle),
       drain_timeout_ms: numberOrNull(drainTimeout),
@@ -1750,8 +1740,6 @@ function NewLoopForm({ busy, onCreate }) {
       setName("");
       setDescription("");
       setSystemPrompt("");
-      setQueue("");
-      setDeadLetter("");
       setMaxAttempts("3");
       setDrainSettle("");
       setDrainTimeout("");
@@ -1791,28 +1779,6 @@ function NewLoopForm({ busy, onCreate }) {
               placeholder="How the orchestrator should run this loop…"
             />
           </label>
-          <div className="form-row">
-            <label>
-              Queue
-              <input
-                type="text"
-                value={queue}
-                onChange={(event) => setQueue(event.target.value)}
-                placeholder="zenith.ios.loop"
-                spellCheck={false}
-              />
-            </label>
-            <label>
-              Dead-letter queue
-              <input
-                type="text"
-                value={deadLetter}
-                onChange={(event) => setDeadLetter(event.target.value)}
-                placeholder="zenith.ios.loop.dead"
-                spellCheck={false}
-              />
-            </label>
-          </div>
           <div className="form-row">
             <label>
               Max attempts
@@ -3424,8 +3390,6 @@ function LoopGraph({
 function LoopSettings({ loop, busy, onSave, onDelete }) {
   const [description, setDescription] = useState(loop.description || "");
   const [systemPrompt, setSystemPrompt] = useState(loop.systemPrompt || "");
-  const [queue, setQueue] = useState(loop.queue || "");
-  const [deadLetter, setDeadLetter] = useState(loop.deadLetterQueue || "");
   const [maxAttempts, setMaxAttempts] = useState(String(loop.maxAttempts ?? 3));
   const [drainSettle, setDrainSettle] = useState(
     loop.drainSettleMs == null ? "" : String(loop.drainSettleMs),
@@ -3449,8 +3413,6 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
     await onSave({
       description: description.trim(),
       system_prompt: systemPrompt.trim(),
-      queue: queue.trim(),
-      dead_letter_queue: deadLetter.trim(),
       max_attempts: Math.max(1, Number(maxAttempts) || 1),
       drain_settle_ms: numberOrNull(drainSettle),
       drain_timeout_ms: numberOrNull(drainTimeout),
@@ -3484,26 +3446,6 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
             onChange={(event) => setSystemPrompt(event.target.value)}
           />
         </label>
-        <div className="form-row">
-          <label>
-            Queue
-            <input
-              type="text"
-              value={queue}
-              onChange={(event) => setQueue(event.target.value)}
-              spellCheck={false}
-            />
-          </label>
-          <label>
-            Dead-letter queue
-            <input
-              type="text"
-              value={deadLetter}
-              onChange={(event) => setDeadLetter(event.target.value)}
-              spellCheck={false}
-            />
-          </label>
-        </div>
         <div className="form-row">
           <label>
             Max attempts
@@ -3931,10 +3873,6 @@ function QuickInspector({
           <p className="muted mono">{loop.name}</p>
           {loop.description && <p className="inspector-desc">{loop.description}</p>}
           <dl className="inspector-meta">
-            <div>
-              <dt>Queue</dt>
-              <dd className="mono">{loop.queue || "Default"}</dd>
-            </div>
             <div>
               <dt>Max attempts</dt>
               <dd className="tabular">{loop.maxAttempts ?? 3}</dd>
@@ -4405,8 +4343,6 @@ export default function LoopPage({
         name: payload.name,
         description: payload.description || "",
         systemPrompt: payload.system_prompt,
-        queue: payload.queue || "",
-        deadLetterQueue: payload.dead_letter_queue || "",
         maxAttempts: payload.max_attempts ?? 3,
         drainSettleMs: payload.drain_settle_ms ?? null,
         drainTimeoutMs: payload.drain_timeout_ms ?? null,
@@ -4454,8 +4390,6 @@ export default function LoopPage({
       ...selectedLoop,
       description: payload.description,
       systemPrompt: payload.system_prompt,
-      queue: payload.queue,
-      deadLetterQueue: payload.dead_letter_queue,
       maxAttempts: payload.max_attempts,
       drainSettleMs: payload.drain_settle_ms,
       drainTimeoutMs: payload.drain_timeout_ms,
