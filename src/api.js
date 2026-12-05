@@ -624,6 +624,18 @@ export async function replaceAgentSkills(base, id, skills) {
   });
 }
 
+export async function listTools(base) {
+  return request(base, `${LLM_ADMIN}/tools`);
+}
+
+/** Atomically replaces an agent's tool attachments. */
+export async function replaceAgentTools(base, id, tools) {
+  return request(base, `${LLM_ADMIN}/agents/${encodeURIComponent(id)}/tools`, {
+    method: "PUT",
+    body: JSON.stringify(tools),
+  });
+}
+
 // --- Agentic loops (/api/v1/loops) ---------------------------------------
 
 const LOOPS = "/api/v1/loops";

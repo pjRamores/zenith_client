@@ -10,8 +10,10 @@ import {
   listLlmProviders,
   listManagedAgents,
   listSkills,
+  listTools,
   replaceAgentMappings,
   replaceAgentSkills,
+  replaceAgentTools,
   updateLlmAccount,
   updateLlmInstance,
   updateLlmProvider,
@@ -140,6 +142,18 @@ function agentSkills(agent) {
 
 function skillLinkId(link) {
   return link?.skillId ?? link?.skill?.id ?? null;
+}
+
+function agentTools(agent) {
+  return asArray(agent?.tools ?? agent?.agentTools)
+    .map((link) => (typeof link === "string" ? link : link?.toolName ?? ""))
+    .filter(Boolean);
+}
+
+function toolCountLabel(agent) {
+  const names = agentTools(agent);
+  if (names.length === 0) return "all tools";
+  return `${names.length} ${names.length === 1 ? "tool" : "tools"}`;
 }
 
 function mappingInstanceId(mapping) {
@@ -1307,6 +1321,86 @@ function AgentSkillsEditor({ agent, skills, busy, onSave }) {
   );
 }
 
+function AgentToolsEditor({ agent, tools, busy, onSave }) {
+  const [checked, setChecked] = useState(() => new Set(agentTools(agent)));
+  const [formError, setFormError] = useState("");
+
+  function toggle(name) {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) {
+        next.delete(name);
+      } else {
+        next.add(name);
+      }
+      return next;
+    });
+  }
+
+  async function save() {
+    setFormError("");
+    await onSave(
+      [...checked].sort().map((toolName) => ({ toolName })),
+    );
+  }
+
+  return (
+    <section className="mappings">
+      <div className="section-head">
+        <div>
+          <h4>Attached tools</h4>
+          <p className="muted">
+            Callable tools this agent is offered and may execute. An empty
+            mapping means the agent may use every tool.
+          </p>
+        </div>
+      </div>
+      {tools.length === 0 ? (
+        <p className="muted">
+          No tools reported by this backend (the tools endpoint is missing or
+          no tool beans are registered).
+        </p>
+      ) : (
+        <ul className="mapping-list">
+          {tools.map((tool) => (
+            <li key={tool.name} className="mapping-row tool-row">
+              <label className="tool-check">
+                <input
+                  type="checkbox"
+                  checked={checked.has(tool.name)}
+                  onChange={() => toggle(tool.name)}
+                  disabled={busy}
+                  aria-label={`Map tool ${tool.name}`}
+                />
+                <span>
+                  <strong className="mono">{tool.name}</strong>
+                  {tool.description ? (
+                    <span className="muted"> — {tool.description}</span>
+                  ) : null}
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+      <FormError message={formError} />
+      <div className="form-actions">
+        <button
+          type="button"
+          className="primary"
+          onClick={() => void save()}
+          disabled={busy || tools.length === 0}
+        >
+          Save tools
+        </button>
+        <span className="muted">
+          Saved atomically; unchecking every tool restores full access.
+        </span>
+      </div>
+    </section>
+  );
+}
+
 function ModelForm({ busy, onCreate, onCancel }) {
   const [modelName, setModelName] = useState("");
   const [version, setVersion] = useState("");
@@ -1504,10 +1598,12 @@ function AgentEditor({
   instances,
   instanceLabel,
   skills,
+  tools,
   busy,
   onSaveAgent,
   onSaveMappings,
   onSaveSkills,
+  onSaveTools,
   onShowHistory,
 }) {
   const [prompt, setPrompt] = useState(agent.systemPrompt || "");
@@ -1605,6 +1701,8 @@ function AgentEditor({
             {agentSkills(agent).length}{" "}
             {agentSkills(agent).length === 1 ? "skill" : "skills"}
           </span>
+          <span aria-hidden="true">·</span>
+          <span>{toolCountLabel(agent)}</span>
           <span aria-hidden="true">·</span>
           <button type="button" className="mini" onClick={onShowHistory}>
             History
@@ -1776,6 +1874,13 @@ function AgentEditor({
         busy={busy}
         onSave={(payload) => onSaveSkills(agent, payload)}
       />
+
+      <AgentToolsEditor
+        agent={agent}
+        tools={tools}
+        busy={busy}
+        onSave={(payload) => onSaveTools(agent, payload)}
+      />
     </div>
   );
 }
@@ -1791,6 +1896,7 @@ export default function AgentsPage({
   const [instances, setInstances] = useState([]);
   const [agents, setAgents] = useState([]);
   const [skills, setSkills] = useState([]);
+  const [tools, setTools] = useState([]);
   const [status, setStatus] = useState("loading");
   const [sectionErrors, setSectionErrors] = useState({});
   const [error, setError] = useState("");
@@ -1826,6 +1932,7 @@ export default function AgentsPage({
       listLlmInstances(apiBase),
       listManagedAgents(apiBase),
       listSkills(apiBase),
+      listTools(apiBase),
     ]);
     if (requestId !== loadRef.current) return;
     const failures = results
@@ -1847,6 +1954,7 @@ export default function AgentsPage({
       instanceResult,
       agentResult,
       skillResult,
+      toolResult,
     ] = results;
     if (providerResult.status === "fulfilled") {
       setProviders(asArray(providerResult.value));
@@ -1879,6 +1987,11 @@ export default function AgentsPage({
       setSkills(asArray(skillResult.value));
     } else {
       errors.skills = errorText(skillResult.reason);
+    }
+    if (toolResult.status === "fulfilled") {
+      setTools(asArray(toolResult.value));
+    } else {
+      errors.tools = errorText(toolResult.reason);
     }
     setSectionErrors(errors);
     setStatus("ready");
@@ -2081,7 +2194,8 @@ export default function AgentsPage({
                       </span>
                       <span className="agent-card-counts tabular muted">
                         {mapCount} {mapCount === 1 ? "LLM" : "LLMs"} ·{" "}
-                        {skillCount} {skillCount === 1 ? "skill" : "skills"}
+                        {skillCount} {skillCount === 1 ? "skill" : "skills"} ·{" "}
+                        {toolCountLabel(agent)}
                       </span>
                     </button>
                   </li>
@@ -2098,6 +2212,7 @@ export default function AgentsPage({
             instances={instances}
             instanceLabel={instanceLabel}
             skills={skills}
+            tools={tools}
             busy={busy}
             onSaveAgent={(agent, payload) =>
               runMutation(
@@ -2115,6 +2230,12 @@ export default function AgentsPage({
               runMutation(
                 () => replaceAgentSkills(apiBase, agent.id, payload),
                 "Skills saved.",
+              )
+            }
+            onSaveTools={(agent, payload) =>
+              runMutation(
+                () => replaceAgentTools(apiBase, agent.id, payload),
+                "Tools saved.",
               )
             }
             onShowHistory={() => setHistoryAgentId(selectedAgent.id)}
@@ -2721,7 +2842,7 @@ export default function AgentsPage({
               <AuditHistoryDrawer
                 apiBase={apiBase}
                 title={`History: ${agentName(agent)}`}
-                subtitle={`Agent ${agent.id} · prompts, mappings, and skill links`}
+                subtitle={`Agent ${agent.id} · prompts, mappings, skill links, and tool links`}
                 groups={[
                   { key: "agent", table: "agents", rowId: String(agent.id), label: "Agent", current: agent },
                   {
@@ -2737,6 +2858,16 @@ export default function AgentsPage({
                     rowId: String(agent.id),
                     label: "Skill links",
                     current: withAgentId(agentSkills(agent)),
+                  },
+                  {
+                    key: "tools",
+                    table: "agent_tools",
+                    rowId: String(agent.id),
+                    label: "Tool links",
+                    current: agentTools(agent).map((toolName) => ({
+                      toolName,
+                      agentId: agent.id,
+                    })),
                   },
                 ]}
                 onClose={() => setHistoryAgentId(null)}
