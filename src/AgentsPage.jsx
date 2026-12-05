@@ -18,6 +18,7 @@ import {
   updateManagedAgent,
   updateSkill,
 } from "./api.js";
+import AuditHistoryDrawer from "./AuditHistory.jsx";
 
 const IMPLEMENTATIONS = [
   "OPENAI_COMPATIBLE",
@@ -1507,6 +1508,7 @@ function AgentEditor({
   onSaveAgent,
   onSaveMappings,
   onSaveSkills,
+  onShowHistory,
 }) {
   const [prompt, setPrompt] = useState(agent.systemPrompt || "");
   const [isActive, setIsActive] = useState(activeFlag(agent));
@@ -1603,6 +1605,10 @@ function AgentEditor({
             {agentSkills(agent).length}{" "}
             {agentSkills(agent).length === 1 ? "skill" : "skills"}
           </span>
+          <span aria-hidden="true">·</span>
+          <button type="button" className="mini" onClick={onShowHistory}>
+            History
+          </button>
         </div>
       </div>
 
@@ -1792,6 +1798,7 @@ export default function AgentsPage({
   const [busy, setBusy] = useState(false);
 
   const [selectedAgentId, setSelectedAgentId] = useState(null);
+  const [historyAgentId, setHistoryAgentId] = useState(null);
   const [agentQuery, setAgentQuery] = useState("");
   const [agentStatusFilter, setAgentStatusFilter] = useState("all");
 
@@ -2110,6 +2117,7 @@ export default function AgentsPage({
                 "Skills saved.",
               )
             }
+            onShowHistory={() => setHistoryAgentId(selectedAgent.id)}
           />
         ) : (
           <div className="admin-empty-card">
@@ -2703,6 +2711,38 @@ export default function AgentsPage({
             {section === "instances" && renderInstances()}
           </>
         )}
+        {historyAgentId != null &&
+          (() => {
+            const agent = agents.find((item) => item.id === historyAgentId);
+            if (!agent) return null;
+            const withAgentId = (rows) =>
+              (Array.isArray(rows) ? rows : []).map((row) => ({ ...row, agentId: agent.id }));
+            return (
+              <AuditHistoryDrawer
+                apiBase={apiBase}
+                title={`History: ${agentName(agent)}`}
+                subtitle={`Agent ${agent.id} · prompts, mappings, and skill links`}
+                groups={[
+                  { key: "agent", table: "agents", rowId: String(agent.id), label: "Agent", current: agent },
+                  {
+                    key: "mappings",
+                    table: "agent_llm_mappings",
+                    rowId: String(agent.id),
+                    label: "LLM mappings",
+                    current: withAgentId(agentMappings(agent)),
+                  },
+                  {
+                    key: "skills",
+                    table: "agent_skills",
+                    rowId: String(agent.id),
+                    label: "Skill links",
+                    current: withAgentId(agentSkills(agent)),
+                  },
+                ]}
+                onClose={() => setHistoryAgentId(null)}
+              />
+            );
+          })()}
       </div>
     </div>
   );

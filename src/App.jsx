@@ -15,6 +15,7 @@ import {
   streamChat,
 } from "./api.js";
 import AgentsPage from "./AgentsPage.jsx";
+import AuditHistoryDrawer from "./AuditHistory.jsx";
 import LoopPage from "./LoopPage.jsx";
 import "./App.css";
 
@@ -351,6 +352,7 @@ function App() {
   const [activeProjectId, setActiveProjectId] = useState(null);
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [editing, setEditing] = useState(null);
+  const [historyProject, setHistoryProject] = useState(null);
   const [progress, setProgress] = useState(null);
   const [preview, setPreview] = useState(null);
   const [liveBubbles, setLiveBubbles] = useState(null);
@@ -1223,6 +1225,14 @@ function App() {
             >
               Delete
             </button>
+            <button
+              type="button"
+              className="row-edit"
+              aria-label={`History of project ${project.name}`}
+              onClick={() => setHistoryProject(project)}
+            >
+              History
+            </button>
           </div>
         )}
         {isActive && (
@@ -1988,6 +1998,27 @@ function App() {
                   </div>
                 </div>
               </div>
+            )}
+            {historyProject && (
+              <AuditHistoryDrawer
+                apiBase={apiBase}
+                title={`History: ${historyProject.name}`}
+                subtitle={`Project ${historyProject.id} · renames and root-folder changes`}
+                groups={[
+                  {
+                    key: "project",
+                    table: "harness_projects",
+                    rowId: String(historyProject.id),
+                    label: "Project",
+                    current: {
+                      id: historyProject.id,
+                      name: historyProject.name,
+                      root_folder: historyProject.rootFolder ?? null,
+                    },
+                  },
+                ]}
+                onClose={() => setHistoryProject(null)}
+              />
             )}
             {showFullMessage && (
               <div

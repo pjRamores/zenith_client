@@ -591,6 +591,17 @@ export async function listSkills(base) {
   return request(base, `${LLM_ADMIN}/skills`);
 }
 
+/** Newest-first audit trail entries, optionally filtered and paged. */
+export async function listAuditEntries(base, { table, rowId, limit = 20, offset = 0 } = {}) {
+  const params = new URLSearchParams();
+  if (table) params.set("table", table);
+  if (rowId != null) params.set("rowId", String(rowId));
+  params.set("limit", String(limit));
+  params.set("offset", String(offset));
+  const query = params.toString();
+  return request(base, `${LLM_ADMIN}/audit${query ? `?${query}` : ""}`);
+}
+
 export async function createSkill(base, payload) {
   return request(base, `${LLM_ADMIN}/skills`, {
     method: "POST",
