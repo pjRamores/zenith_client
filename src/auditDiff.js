@@ -192,3 +192,56 @@ export function lineDiff(beforeText, afterText) {
   }
   return { hunks, truncated };
 }
+
+/**
+ * Pair unified line-diff hunks into aligned left/right rows for side-by-side
+ * rendering. Consecutive changed lines between unchanged anchors are paired
+ * row-by-row so replacements sit directly opposite each other.
+ */
+export function pairLineDiffHunks(hunks) {
+  const rows = [];
+  let leftLine = 1;
+  let rightLine = 1;
+  let idx = 0;
+
+  while (idx < hunks.length) {
+    const hunk = hunks[idx];
+    if (hunk.type === " ") {
+      rows.push({
+        type: "same",
+        leftLine,
+        rightLine,
+        leftText: hunk.text,
+        rightText: hunk.text,
+      });
+      leftLine += 1;
+      rightLine += 1;
+      idx += 1;
+      continue;
+    }
+
+    const dels = [];
+    const adds = [];
+    while (idx < hunks.length && (hunks[idx].type === "-" || hunks[idx].type === "+")) {
+      if (hunks[idx].type === "-") dels.push(hunks[idx].text);
+      else adds.push(hunks[idx].text);
+      idx += 1;
+    }
+
+    const span = Math.max(dels.length, adds.length);
+    for (let k = 0; k < span; k += 1) {
+      const hasLeft = k < dels.length;
+      const hasRight = k < adds.length;
+      rows.push({
+        type: "change",
+        leftLine: hasLeft ? leftLine++ : null,
+        rightLine: hasRight ? rightLine++ : null,
+        leftText: hasLeft ? dels[k] : null,
+        rightText: hasRight ? adds[k] : null,
+      });
+    }
+  }
+
+  return rows;
+}
+
