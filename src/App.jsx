@@ -1506,6 +1506,17 @@ function App() {
                     {activeSession ? ` / ${activeSession.name}` : " / no session yet"}
                   </p>
                 )}
+                {libStatus === "ready" &&
+                  activeProject &&
+                  activeProject.rootFolder && (
+                    <p
+                      className="context"
+                      title={activeProject.rootFolder}
+                      aria-label={`Project root folder: ${activeProject.rootFolder}`}
+                    >
+                      {activeProject.rootFolder}
+                    </p>
+                  )}
               </div>
               <button type="button" className="ghost" onClick={startNewChat}>
                 New chat
