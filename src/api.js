@@ -52,11 +52,227 @@ function nameBody(name) {
   return name && name.trim() ? { name: name.trim() } : {};
 }
 
-export async function postChat(base, payload) {
-  return request(base, "/api/chat", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+/**
+ * Body for the zenith_v2 ChatController: only `message` is required, with
+ * optional `projectId`/`sessionId` scoping the server-side session. Unknown
+ * fields are dropped so the old agent payload never leaks into the request.
+ */
+function chatBody(payload) {
+  const body = { message: payload.message };
+  if (payload.projectId) body.projectId = payload.projectId;
+  if (payload.sessionId) body.sessionId = payload.sessionId;
+  return body;
+}
+
+/** Session ids the server echoed (or generated) on the response headers. */
+function responseSession(res) {
+  return {
+    projectId: res.headers.get("X-Project-Id") || null,
+    sessionId: res.headers.get("X-Session-Id") || null,
+    taskId: res.headers.get("X-Task-Id") || null,
+  };
+}
+
+/**
+ * Wire grammar for grouped chat content (see BubbleTags on the server):
+ * `<bubble-0 type=Loader>…</bubble-0>`, with `<TITLE>…</TITLE>` heading a
+ * Preview group and `<SUMMARY>…</SUMMARY>` replacing a group's live text
+ * once it finishes. `<PROJECT_MEMORY>…</PROJECT_MEMORY>` and
+ * `<SESSION_MEMORY>…</SESSION_MEMORY>` blocks are consumed and hidden: they
+ * carry agent context, never display text. Text outside any group is a
+ * plain reply.
+ */
+const BUBBLE_TOKEN =
+  /<bubble-(\d+)\s+type=(Loader|Preview)>|<\/bubble-(\d+)>|<(TITLE|SUMMARY)>|<\/(TITLE|SUMMARY)>|<(PROJECT_MEMORY|SESSION_MEMORY)>|<\/(PROJECT_MEMORY|SESSION_MEMORY)>/gi;
+
+/** A `<` this close to the buffer end may still become a tag; hold it. */
+const TAG_LOOKBEHIND = 64;
+
+/**
+ * Incremental parser for the bubble wire grammar. Groups may span many
+ * pushes and tags may split across pushes; a group is incomplete until its
+ * closing tag arrives. Unknown or malformed `<…>` sequences pass through as
+ * literal text. `push()` returns the plain (untagged) text in that slice so
+ * callers can keep a tag-free ticker; `snapshot()` returns the current
+ * `{ plain, groups }` view with groups ordered by index.
+ */
+export function createBubbleParser() {
+  const groups = new Map();
+  const stack = [];
+  let plain = "";
+  let buffer = "";
+  let sub = null;
+
+  function currentGroup() {
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      const group = groups.get(stack[i]);
+      if (group && !group.complete) return group;
+    }
+    return null;
+  }
+
+  /** Routes text to the open subtag, group, or plain reply; returns plain. */
+  function emitText(text) {
+    if (!text) return "";
+    if (sub) {
+      sub.text += text;
+      return "";
+    }
+    const target = currentGroup();
+    if (target) {
+      target.text += text;
+      return "";
+    }
+    plain += text;
+    return text;
+  }
+
+  function openGroup(index, type) {
+    // Every frame repeats its open tag, so reopening the same incomplete
+    // group with the same type continues it (title and text are kept); a
+    // completed group, an unknown index, or a changed type starts it over.
+    const current = groups.get(index);
+    if (current && !current.complete && current.type === type) {
+      const at = stack.indexOf(index);
+      if (at !== -1) stack.splice(at, 1);
+      stack.push(index);
+      return "";
+    }
+    // A new group interrupts subtags.
+    sub = null;
+    const group = {
+      index,
+      type,
+      title: "",
+      text: "",
+      summary: null,
+      complete: false,
+      hasTitle: false,
+      hasSummary: false,
+    };
+    groups.set(index, group);
+    const at = stack.indexOf(index);
+    if (at !== -1) stack.splice(at, 1);
+    stack.push(index);
+    return "";
+  }
+
+  function closeGroup(index, raw) {
+    const group = groups.get(index);
+    if (!group) return emitText(raw);
+    if (sub && sub.group === group) {
+      group.text += sub.text;
+      sub = null;
+    }
+    group.complete = true;
+    const at = stack.lastIndexOf(index);
+    if (at !== -1) stack.splice(at, 1);
+    return "";
+  }
+
+  function openSub(kind, raw) {
+    const target = currentGroup();
+    if (sub || !target || (kind === "TITLE" ? target.hasTitle : target.hasSummary)) {
+      return emitText(raw);
+    }
+    sub = { kind, group: target, text: "" };
+    return "";
+  }
+
+  function closeSub(kind, raw) {
+    if (!sub || sub.kind !== kind) return emitText(raw);
+    if (kind === "TITLE") {
+      sub.group.title = sub.text;
+      sub.group.hasTitle = true;
+    } else {
+      sub.group.summary = sub.text;
+      sub.group.hasSummary = true;
+    }
+    sub = null;
+    return "";
+  }
+
+  /**
+   * Opens a hidden memory block: its content accumulates off-display and is
+   * discarded on close, wherever it appears. Unlike TITLE/SUMMARY it needs
+   * no open group and may repeat.
+   */
+  function openHidden(kind, raw) {
+    if (sub) return emitText(raw);
+    sub = { kind: `HIDDEN:${kind}`, group: null, text: "" };
+    return "";
+  }
+
+  function closeHidden(kind, raw) {
+    if (!sub || sub.kind !== `HIDDEN:${kind}`) return emitText(raw);
+    sub = null;
+    return "";
+  }
+
+  function handleToken(match) {
+    if (match[1] !== undefined) {
+      openGroup(Number(match[1]), match[2]);
+      return "";
+    }
+    if (match[3] !== undefined) return closeGroup(Number(match[3]), match[0]);
+    // Subtag names match case-insensitively; the stored kind is canonical.
+    if (match[4] !== undefined) return openSub(match[4].toUpperCase(), match[0]);
+    if (match[5] !== undefined) return closeSub(match[5].toUpperCase(), match[0]);
+    if (match[6] !== undefined) return openHidden(match[6].toUpperCase(), match[0]);
+    return closeHidden(match[7].toUpperCase(), match[0]);
+  }
+
+  function scan(holdPartial) {
+    let stripped = "";
+    let pos = 0;
+    // Fresh regex per scan (the shared one is stateful); keep its flags.
+    const token = new RegExp(BUBBLE_TOKEN.source, BUBBLE_TOKEN.flags);
+    let match;
+    while ((match = token.exec(buffer)) !== null) {
+      stripped += emitText(buffer.slice(pos, match.index));
+      stripped += handleToken(match);
+      pos = token.lastIndex;
+    }
+    const tail = buffer.slice(pos);
+    if (holdPartial) {
+      const angle = tail.lastIndexOf("<");
+      if (angle !== -1 && tail.length - angle <= TAG_LOOKBEHIND) {
+        buffer = tail.slice(angle);
+        return stripped + emitText(tail.slice(0, angle));
+      }
+    }
+    buffer = "";
+    return stripped + emitText(tail);
+  }
+
+  function snapshot() {
+    return {
+      plain,
+      groups: [...groups.values()]
+        .sort((a, b) => a.index - b.index)
+        .map((group) => ({
+          index: group.index,
+          type: group.type,
+          title: group.title,
+          text: group.text,
+          summary: group.summary,
+          complete: group.complete,
+        })),
+    };
+  }
+
+  return {
+    /** Feeds one raw slice; returns the plain text it carried. */
+    push(chunk) {
+      buffer += chunk;
+      return scan(true);
+    },
+    /** Flushes a trailing partial tag as literal text. */
+    end() {
+      return scan(false);
+    },
+    snapshot,
+  };
 }
 
 async function readResponseBody(res) {
@@ -70,53 +286,33 @@ async function readResponseBody(res) {
 }
 
 /**
- * Incremental parser for the `text/event-stream` frames the API emits.
- * `data` is JSON-decoded when possible; unknown fields and comments are
- * ignored apart from the optional heartbeat callback.
+ * Incremental parser for the raw-text `text/event-stream` frames the v2
+ * chat controller emits: every SSE `data:` line is a verbatim slice of the
+ * model's reply. Multi-line events rejoin with "\n"; comments and field
+ * names are ignored.
  */
-function createSseParser(onEvent, onHeartbeat) {
+function createTextStreamParser(onChunk) {
   let buffer = "";
-  let eventName = "";
-  let dataLines = [];
+  let pending = [];
 
-  function dispatch() {
-    if (dataLines.length === 0) {
-      eventName = "";
-      return;
+  function flush() {
+    if (pending.length > 0) {
+      onChunk(pending.join("\n"));
+      pending = [];
     }
-    const payload = dataLines.join("\n");
-    const name = eventName || "message";
-    dataLines = [];
-    eventName = "";
-    let data = payload;
-    if (payload.length > 0) {
-      try {
-        data = JSON.parse(payload);
-      } catch {
-        // Keep the raw text for events that are not JSON.
-      }
-    }
-    onEvent(name, data);
   }
 
   function handleLine(line) {
     if (line === "") {
-      dispatch();
+      flush();
       return;
     }
-    if (line.startsWith(":")) {
-      onHeartbeat?.(line.slice(1).trim());
-      return;
-    }
+    if (line.startsWith(":")) return;
     const colon = line.indexOf(":");
     const field = colon === -1 ? line : line.slice(0, colon);
     let value = colon === -1 ? "" : line.slice(colon + 1);
     if (value.startsWith(" ")) value = value.slice(1);
-    if (field === "event") {
-      eventName = value;
-    } else if (field === "data") {
-      dataLines.push(value);
-    }
+    if (field === "data") pending.push(value);
   }
 
   return {
@@ -137,20 +333,21 @@ function createSseParser(onEvent, onHeartbeat) {
         buffer = "";
         handleLine(line);
       }
-      dispatch();
+      flush();
     },
   };
 }
 
 /**
- * Runs one chat turn over `POST /api/chat/stream` and resolves with the final
- * `result` payload (the same shape as `POST /api/chat`). `onEvent` receives
- * each event as `(name, data)` so the UI can show `accepted`, `planned`,
- * `running`, `progress`, `completed`, `preview`/`preview-reset` and `done`;
- * `error` or `failed` events become a rejected promise.
+ * Runs one chat turn over `POST /api/chat/stream` and resolves with the
+ * plain (untagged) reply plus the session ids from the response headers:
+ * `{ reply, projectId, sessionId }`. `onChunk` receives each slice's plain
+ * text so the UI can paint a live ticker, while `onBubbles` receives the
+ * bubble snapshot (`{ plain, groups }`, groups ordered by index) whenever
+ * the grouped content changes.
  */
 export async function streamChat(base, payload, options = {}) {
-  const { onEvent, onHeartbeat, signal } = options;
+  const { onChunk, onBubbles, signal } = options;
   const root = normalizeBase(base);
   const res = await fetch(`${root}/api/chat/stream`, {
     method: "POST",
@@ -158,7 +355,7 @@ export async function streamChat(base, payload, options = {}) {
       "Content-Type": "application/json",
       Accept: "text/event-stream",
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(chatBody(payload)),
     signal,
   });
 
@@ -168,12 +365,13 @@ export async function streamChat(base, payload, options = {}) {
     throw error;
   }
 
+  const session = responseSession(res);
   const contentType = res.headers.get("content-type") || "";
   if (!contentType.includes("text/event-stream")) {
     const body = await readResponseBody(res);
     // Some proxies answer the stream path with a plain JSON reply; accept it.
     if (body && typeof body === "object" && typeof body.reply === "string") {
-      return body;
+      return { reply: body.reply, ...session };
     }
     const error = new Error(
       "This backend does not stream chat responses (expected text/event-stream).",
@@ -182,34 +380,18 @@ export async function streamChat(base, payload, options = {}) {
     throw error;
   }
 
-  let result = null;
-  let streamError = null;
-  const parser = createSseParser(
-    (name, data) => {
-      if (name === "result") {
-        result = data;
-      } else if (name === "done") {
-        // Servers that close the progress channel with the reply in hand.
-        if (!result && data && typeof data.reply === "string") {
-          result = data;
-        }
-      } else if (name === "error" || name === "failed") {
-        const message =
-          typeof data === "string"
-            ? data
-            : data && typeof data === "object"
-              ? data.message || data.detail || data.error
-              : null;
-        streamError = new Error(
-          typeof message === "string" && message.trim()
-            ? message
-            : "The chat stream failed.",
-        );
-      }
-      onEvent?.(name, data);
-    },
-    (comment) => onHeartbeat?.(comment),
-  );
+  let reply = "";
+  const bubbles = createBubbleParser();
+  const emit = (stripped) => {
+    if (stripped) {
+      reply += stripped;
+      onChunk?.(stripped);
+    }
+    onBubbles?.(bubbles.snapshot());
+  };
+  const parser = createTextStreamParser((chunk) => {
+    emit(bubbles.push(chunk));
+  });
 
   if (!res.body || typeof res.body.getReader !== "function") {
     parser.push(await res.text());
@@ -234,25 +416,49 @@ export async function streamChat(base, payload, options = {}) {
     }
   }
 
-  if (streamError) throw streamError;
-  return result;
+  emit(bubbles.end());
+  return { reply, ...session };
+}
+
+/**
+ * Non-streaming convenience over the same endpoint: concatenates the whole
+ * stream and resolves with `{ reply, projectId, sessionId }`.
+ */
+export async function postChat(base, payload) {
+  return streamChat(base, payload);
 }
 
 export async function listProjects(base) {
   return request(base, "/api/projects");
 }
 
-export async function createProject(base, name) {
+export async function createProject(base, name, rootFolder) {
   return request(base, "/api/projects", {
     method: "POST",
-    body: JSON.stringify(nameBody(name)),
+    body: JSON.stringify(projectBody(name, rootFolder)),
   });
+}
+
+function projectBody(name, rootFolder) {
+  const body = nameBody(name);
+  if (rootFolder && rootFolder.trim()) body.rootFolder = rootFolder.trim();
+  return body;
+}
+
+export async function listTaskResult(base, taskId) {
+  return request(base, `/api/tasks/${encodeURIComponent(taskId)}/result`);
 }
 
 export async function renameProject(base, id, name) {
   return request(base, `/api/projects/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify({ name }),
+  });
+}
+
+export async function deleteProject(base, id) {
+  return request(base, `/api/projects/${encodeURIComponent(id)}`, {
+    method: "DELETE",
   });
 }
 

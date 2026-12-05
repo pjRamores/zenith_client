@@ -7,8 +7,8 @@ Simple React chat app for the Zenith API in `../zenith`.
 Defaults to `http://localhost:8081` (run the backend with `--serve --port 8081`):
 
 - `GET /api/health` — connection indicator, no model call.
-- `POST /api/chat` — body `{ message, projectId?, sessionId?, conversationId?,
-  provider?, model?, ... }`, reply `{ reply, actions, provider, model,
+- `POST /api/chat` — body `{ message, projectId?, sessionId?, provider?,
+  model?, ... }`, reply `{ reply, actions, provider, model,
   projectId, sessionId, projectName, sessionName }`.
 - `POST /api/chat/stream` — same body, `text/event-stream` response. Sends
   `status`, `planned`, and `running` events while the turn works, then a

@@ -4,11 +4,12 @@ import {
   createProject,
   createSession,
   getDefaultApiBase,
+  deleteProject,
   listProjects,
+  listTaskResult,
   listSessionMessages,
   listSessionTurns,
   listSessions,
-  postChat,
   renameProject,
   renameSession,
   streamChat,
@@ -73,63 +74,11 @@ if (typeof document !== "undefined") {
   document.documentElement.dataset.colorMode = readColorMode();
 }
 
-function newConversationId() {
+function newSessionId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) {
     return crypto.randomUUID();
   }
-  return `conv-${Date.now()}`;
-}
-
-/**
- * Short label for one SSE stage, kept in the reply timeline. Covers the
- * additive vocabulary: accepted, planned, running, progress, done (completed,
- * result, preview and failed are handled elsewhere).
- */
-function stepLabel(event, data) {
-  const detail = (data?.detail || data?.message || "").trim();
-  switch (event) {
-    // The first acknowledgement; the optimistic step already reads Analyzing.
-    case "accepted":
-    case "status":
-      return "Analyzing";
-    case "planned":
-      if (detail.startsWith("DELEGATE")) {
-        const agent = detail.slice("DELEGATE".length).trim();
-        return agent ? `Delegating to ${agent}` : "Delegating";
-      }
-      if (detail.startsWith("REPLY_")) return "Answering directly";
-      if (detail === "CONVERSE") return "Generating reply";
-      return "Planning";
-    case "running":
-      if (!detail) return "Working";
-      return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
-    // Per-agent lines such as "IosQaAgent is working".
-    case "progress": {
-      const line = (data?.detail || "").trim();
-      if (line) return line;
-      const working = agentName(data);
-      return working ? `${working} is working` : "Working";
-    }
-    case "done": {
-      const line = (data?.detail || "").trim();
-      if (line) return line;
-      const finished = agentName(data);
-      return finished ? `${finished} is done` : "Finishing";
-    }
-    default:
-      return "";
-  }
-}
-
-/** Best-effort agent name on an event, for servers that send it separately. */
-function agentName(data) {
-  const name =
-    typeof data?.agent === "string"
-      ? data.agent
-      : typeof data?.agentName === "string"
-        ? data.agentName
-        : "";
-  return name.trim();
+  return `session-${Date.now()}`;
 }
 
 /** Compact duration, such as "0.8s", "12s", or "1m 5s". */
@@ -149,38 +98,6 @@ function appendStep(steps, label, at) {
   const last = steps[steps.length - 1];
   if (last && last.label.toLowerCase() === label.toLowerCase()) return steps;
   return [...steps, { label, at }];
-}
-
-/** Marks the middle of a "<Agent> completed the task: …" progress line. */
-const COMPLETED_MARKER = "completed the task:";
-
-/** Agent named by a completed detail, or "" when the line has no marker. */
-function completedAgent(detail) {
-  const index = detail.indexOf(COMPLETED_MARKER);
-  return index > 0 ? detail.slice(0, index).trim() : "";
-}
-
-/**
- * Applies a `completed` stage: rewrites the agent's most recent working line
- * in place so its elapsed time keeps covering the work, or appends the line
- * when nothing is waiting. The final reply is a separate message and is never
- * touched here.
- */
-function applyCompleted(steps, detail, at) {
-  const text = (detail || "").trim();
-  if (!text) return steps;
-  const agent = completedAgent(text);
-  if (agent) {
-    const prefix = `${agent} is working`;
-    for (let i = steps.length - 1; i >= 0; i -= 1) {
-      const step = steps[i];
-      if (!step || step.final || !step.label.startsWith(prefix)) continue;
-      const next = steps.slice();
-      next[i] = { ...step, label: text };
-      return next;
-    }
-  }
-  return appendStep(steps, text, at);
 }
 
 /** Time spent in one milestone: from its start to the next (or the end). */
@@ -203,6 +120,9 @@ function progressMessages(steps, totalMs) {
 /** How much streamed model text the preview keeps before dropping the head. */
 const PREVIEW_LIMIT = 1200;
 
+/** How many sent messages the composer keeps for ArrowUp/ArrowDown recall. */
+const HISTORY_LIMIT = 200;
+
 /** Keeps only the tail of streamed text so the preview never grows unbounded. */
 function trimPreview(text) {
   if (text.length <= PREVIEW_LIMIT) return text;
@@ -220,16 +140,6 @@ function progressBodyLabel(body) {
   if (detail.startsWith("REPLY_")) return "Answering directly";
   if (detail === "CONVERSE") return "Generating reply";
   return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
-}
-
-/** True when the backend does not expose the streaming endpoint. */
-function isStreamUnavailable(error) {
-  return (
-    error.streamUnsupported === true ||
-    error.status === 404 ||
-    error.status === 405 ||
-    error.status === 501
-  );
 }
 
 /** True when the backend lacks the turn-history endpoint. */
@@ -258,6 +168,27 @@ function turnsToMessages(turns) {
     });
   }
   return messages;
+}
+
+/** Display text of one bubble group: the summary replaces the live text. */
+function bubbleDisplay(group) {
+  const text = group.summary ?? group.text;
+  return text.trim() || "(empty reply)";
+}
+
+/**
+ * Turns one turn's bubble snapshot into reply bubbles ordered by index.
+ * Loader groups resolve to their summary; Preview groups keep their title
+ * as the bubble header over the summary (or the live text when unfinished).
+ */
+function bubblesToMessages(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.groups)) return [];
+  return snapshot.groups.map((group) => ({
+    role: "assistant",
+    // A finished group shows its summary with no title header.
+    ...(group.title && group.summary == null ? { title: group.title } : {}),
+    content: bubbleDisplay(group),
+  }));
 }
 
 /** True when a history row is a persisted progress milestone, not a reply. */
@@ -292,8 +223,17 @@ function replyMessage(row, body, elapsedMs) {
       : [],
     provider: row.provider || "",
     model: row.model || "",
+    taskId: row.taskId || null,
+    createdAt: row.createdAt || null,
     ...(elapsedMs != null ? { durationMs: elapsedMs } : {}),
   };
+}
+
+/** Human-readable local datetime for a stored ISO timestamp, or "". */
+function displayDateTime(iso) {
+  if (!iso) return "";
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? "" : at.toLocaleString();
 }
 
 /**
@@ -323,7 +263,11 @@ function sessionMessagesToChat(rows) {
     const body = typeof row.body === "string" ? row.body : "";
     const elapsedMs = Number.isFinite(row.elapsedMs) ? row.elapsedMs : null;
     if ((row.author || "").toLowerCase() === "user") {
-      messages.push({ role: "user", content: body || "(empty message)" });
+      messages.push({
+        role: "user",
+        content: body || "(empty message)",
+        createdAt: row.createdAt || null,
+      });
       continue;
     }
 
@@ -346,71 +290,6 @@ function sessionMessagesToChat(rows) {
   }
   flushSteps(undefined);
   return messages;
-}
-
-/** True when a history row holds a turn's final Zenith reply. */
-function isFinalReplyRow(row) {
-  if (!row || (row.author || "").toLowerCase() !== "zenith") return false;
-  const kind = rowKind(row);
-  if (kind) return kind === "final";
-  // Rows written before `kind` existed: skip the milestone shapes.
-  if (isProgressRow(row)) return false;
-  const body = (row.body || "").trim();
-  return !body.endsWith(" is working") && !body.includes(COMPLETED_MARKER);
-}
-
-/** Waits `ms`, waking early when the turn is cancelled. */
-function sleep(ms, signal) {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve();
-      return;
-    }
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", done, { once: true });
-  });
-}
-
-/** How long a closed stream is given to produce its saved reply. */
-const RECOVER_MAX_MS = 30 * 60 * 1000;
-const RECOVER_POLL_MS = 5_000;
-
-/**
- * Recovers a turn whose live stream closed before `result` arrived. The server
- * emitter has a fixed lifetime that heartbeats do not extend, so a long turn
- * can outlive its stream while the worker keeps running and persists the final
- * reply. Polls the stored transcript until that reply lands and returns the
- * rows through it, or null when the turn is cancelled or still unfinished.
- */
-async function awaitStoredReply(base, sessionId, message, startedAt, signal) {
-  const deadline = startedAt + RECOVER_MAX_MS;
-  while (!signal?.aborted) {
-    const rows = await listSessionMessages(base, sessionId, 200);
-    const list = Array.isArray(rows) ? rows : [];
-    // The current turn is the latest user row with this exact text.
-    let userIndex = -1;
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      const row = list[i];
-      if ((row?.author || "").toLowerCase() === "user" && row.body === message) {
-        userIndex = i;
-        break;
-      }
-    }
-    if (userIndex >= 0) {
-      const replyIndex = list.findIndex(
-        (row, i) => i > userIndex && isFinalReplyRow(row),
-      );
-      if (replyIndex >= 0) return list.slice(0, replyIndex + 1);
-    }
-    if (Date.now() >= deadline) return null;
-    await sleep(RECOVER_POLL_MS, signal);
-  }
-  return null;
 }
 
 /** Remembers the open conversation so a page reload returns to it. */
@@ -452,10 +331,19 @@ function App() {
   const [health, setHealth] = useState({ state: "checking", agent: "" });
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
+  // Sent-message history for composer recall: null index means editing the
+  // live draft; otherwise it points at the entry being previewed.
+  const historyRef = useRef([]);
+  const historyIndexRef = useRef(null);
+  const draftRef = useRef("");
+  const [copiedKey, setCopiedKey] = useState(null);
+  const copyTimerRef = useRef(null);
   const [sending, setSending] = useState(false);
-  const [conversationId, setConversationId] = useState(newConversationId());
-  const [provider, setProvider] = useState("");
-  const [model, setModel] = useState("");
+  const [fallbackSessionId, setFallbackSessionId] = useState(newSessionId);
+  // v2 generates the project id server-side and returns it in the
+  // X-Project-Id header; adopted after the first turn so follow-ups stay
+  // in the same conversation scope.
+  const [fallbackProjectId, setFallbackProjectId] = useState(null);
   const [error, setError] = useState("");
   const [libStatus, setLibStatus] = useState("unknown");
   const [projects, setProjects] = useState([]);
@@ -465,7 +353,19 @@ function App() {
   const [editing, setEditing] = useState(null);
   const [progress, setProgress] = useState(null);
   const [preview, setPreview] = useState(null);
-  const [now, setNow] = useState(0);
+  const [liveBubbles, setLiveBubbles] = useState(null);
+  const [waiting, setWaiting] = useState(null);
+  const [showNewProject, setShowNewProject] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectRoot, setNewProjectRoot] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [projectPendingDelete, setProjectPendingDelete] = useState(null);
+  const [deletingProject, setDeletingProject] = useState(false);
+  const [selectedMessage, setSelectedMessage] = useState(null);
+  const [showFullMessage, setShowFullMessage] = useState(false);
+  const [fullMessageText, setFullMessageText] = useState("");
+  const [fullMessageLoading, setFullMessageLoading] = useState(false);
+  const [fullMessageError, setFullMessageError] = useState("");
   const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
   const previewRef = useRef(null);
@@ -533,15 +433,38 @@ function App() {
   }, [refreshHealth, apiBase]);
 
   useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages, sending]);
+    // Escape closes a bubble selection, unless the user is typing or a
+    // modal owns the keystroke (each modal handles Escape itself).
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      const target = event.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (document.querySelector(".loop-modal-backdrop")) return;
+      setSelectedMessage(null);
+    };
+    // A click outside any bubble also clears the selection; clicks inside
+    // a bubble are handled by that bubble's own toggle.
+    const onClick = (event) => {
+      if (event.target instanceof Element && event.target.closest(".msg")) return;
+      setSelectedMessage(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("click", onClick);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("click", onClick);
+    };
+  }, []);
 
-  // Keep the live elapsed timer ticking while a reply is in flight.
   useEffect(() => {
-    if (!sending) return undefined;
-    const timer = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [sending]);
+    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+  }, [messages, sending, liveBubbles]);
 
   // Follow the newest streamed text so the preview reads like a ticker.
   useEffect(() => {
@@ -636,6 +559,7 @@ function App() {
     messagesRef.current = [];
     setEditing(null);
     setError("");
+    setSelectedMessage(null);
     try {
       const items = await loadSessionsInto(projectId, base);
       if (selectionId !== selectionRef.current) return;
@@ -666,6 +590,7 @@ function App() {
     activeSessionIdRef.current = sessionId;
     setEditing(null);
     setError("");
+    setSelectedMessage(null);
     if (isStreamingSession(sessionId)) {
       showStreamingTranscript(sessionId);
       return;
@@ -838,22 +763,55 @@ function App() {
     abortRef.current?.abort();
   }
 
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
+
+  async function copyText(text, key) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        // Fallback for non-secure contexts without the async API.
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      setCopiedKey(key);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedKey(null), 1500);
+    } catch {
+      // Clipboard unavailable: leave the button unchanged.
+    }
+  }
+
   async function send(e) {
     e.preventDefault();
     const text = input.trim();
     if (!text || sending || historyLoading) return;
+    const known = historyRef.current;
+    if (known[known.length - 1] !== text) {
+      historyRef.current = [...known.slice(-(HISTORY_LIMIT - 1)), text];
+    }
+    historyIndexRef.current = null;
+    draftRef.current = "";
     setError("");
     setInput("");
+    setSelectedMessage(null);
     const startedAt = Date.now();
-    let steps = appendStep([], "Analyzing", 0);
     let streamSessionId = null;
     let previewText = "";
     let previewPaintedAt = 0;
-    setNow(startedAt);
+    let bubblesSnapshot = null;
+    let bubblesPaintedAt = 0;
     setPreview(null);
+    setLiveBubbles(null);
+    setWaiting({ sessionId: activeSessionIdRef.current ?? null });
     setProgress({
       startedAt,
-      steps,
       sessionId: activeSessionIdRef.current ?? null,
     });
     setSending(true);
@@ -862,21 +820,22 @@ function App() {
     try {
       const base = apiBaseRef.current;
       const payload = { message: text };
-      if (provider.trim()) payload.provider = provider.trim();
-      if (model.trim()) payload.model = model.trim();
       let target = null;
       if (libStatus === "ready") {
         target = await ensureTarget(base);
         payload.projectId = target.projectId;
         payload.sessionId = target.sessionId;
-        payload.conversationId = target.sessionId;
       } else {
-        payload.conversationId = conversationId;
+        // Without the project library the v2 ids live only in the stream
+        // response headers; reuse the adopted ones so turns share one scope.
+        if (fallbackProjectId) payload.projectId = fallbackProjectId;
+        payload.sessionId = fallbackSessionId;
       }
       // Tag the in-flight stream with its session so live progress bubbles
       // only show on that conversation, wherever the user navigates.
       streamSessionId = target?.sessionId ?? null;
-      setProgress({ startedAt, steps, sessionId: streamSessionId });
+      setProgress({ startedAt, sessionId: streamSessionId });
+      setWaiting({ sessionId: streamSessionId });
 
       // If the user moved elsewhere while the target was being created, keep
       // the user bubble with its own session instead of the visible one.
@@ -885,107 +844,89 @@ function App() {
       const prior = ownedByVisible
         ? messagesRef.current
         : transcripts.current[streamSessionId] || [];
-      const withUser = [...prior, { role: "user", content: text }];
+      const withUser = [
+        ...prior,
+        { role: "user", content: text, createdAt: new Date().toISOString() },
+      ];
       if (streamSessionId) transcripts.current[streamSessionId] = withUser;
       if (ownedByVisible) {
         messagesRef.current = withUser;
         setMessages(withUser);
       }
 
-      let data;
-      try {
-        data = await streamChat(base, payload, {
-          signal: controller.signal,
-          onEvent: (event, eventData) => {
-            // Model text arrives as deltas; a reset replaces the preview.
-            if (event === "preview" || event === "preview-reset") {
-              const chunk =
-                typeof eventData?.detail === "string" ? eventData.detail : "";
-              previewText = trimPreview(
-                event === "preview-reset" ? chunk : previewText + chunk,
-              );
-              // Tokens can arrive very fast; repaint at most every ~80ms.
-              const nowMs = Date.now();
-              if (event === "preview-reset" || nowMs - previewPaintedAt > 80) {
-                previewPaintedAt = nowMs;
-                setPreview({ text: previewText, sessionId: streamSessionId });
-              }
-              return;
-            }
-            // A finished agent rewrites its own working line; the reply row
-            // is separate, so this can never remove it.
-            if (event === "completed") {
-              const detail =
-                typeof eventData?.detail === "string"
-                  ? eventData.detail
-                  : typeof eventData?.message === "string"
-                    ? eventData.message
-                    : "";
-              steps = applyCompleted(
-                steps,
-                detail,
-                Date.now() - startedAt,
-              );
-              setProgress({ startedAt, steps, sessionId: streamSessionId });
-              return;
-            }
-            // Milestones accumulate so the final reply keeps the full trail.
-            steps = appendStep(
-              steps,
-              stepLabel(event, eventData),
-              Date.now() - startedAt,
-            );
-            setProgress({ startedAt, steps, sessionId: streamSessionId });
-          },
-        });
-        if (!data) {
-          // The stream outlived the server's emitter timeout (or was closed
-          // early) while the turn kept running. Recover the persisted reply
-          // instead of reporting a failure the backend never raised.
-          if (target) {
-            const rows = await awaitStoredReply(
-              base,
-              target.sessionId,
-              text,
-              startedAt,
-              controller.signal,
-            );
-            if (rows) {
-              const history = sessionMessagesToChat(rows);
-              transcripts.current[target.sessionId] = history;
-              if (activeSessionIdRef.current === target.sessionId) {
-                messagesRef.current = history;
-                setMessages(history);
-              }
-              await refreshLibrary(base, target.projectId);
-              return;
-            }
-          }
-          throw new Error("The chat stream ended without a reply.");
+      // v2 answers every chat POST (including /api/chat itself) with the
+      // same text/event-stream of raw model slices, closed by the server
+      // when the message completes — no result envelope to wait for. Slices
+      // may carry bubble groups; those render as their own live messages.
+      // The waiting bubble shows until the first real content arrives,
+      // then the live ticker/bubbles take over.
+      let firstData = false;
+      const markFirstData = () => {
+        if (!firstData) {
+          firstData = true;
+          setWaiting(null);
         }
-      } catch (err) {
-        if (controller.signal.aborted) throw err;
-        // Older backends may not expose the streaming twin; the blocking
-        // endpoint returns the same payload, so keep the app usable there.
-        if (!isStreamUnavailable(err)) throw err;
-        data = await postChat(base, payload);
+      };
+      const data = await streamChat(base, payload, {
+        signal: controller.signal,
+        onChunk: (chunk) => {
+          markFirstData();
+          previewText = trimPreview(previewText + chunk);
+          // Tokens can arrive very fast; repaint at most every ~80ms.
+          const nowMs = Date.now();
+          if (nowMs - previewPaintedAt > 80) {
+            previewPaintedAt = nowMs;
+            setPreview({ text: previewText, sessionId: streamSessionId });
+          }
+        },
+        onBubbles: (snapshot) => {
+          if (snapshot?.groups?.length > 0 || snapshot?.plain?.trim()) {
+            markFirstData();
+          }
+          bubblesSnapshot = snapshot;
+          const nowMs = Date.now();
+          if (nowMs - bubblesPaintedAt > 80) {
+            bubblesPaintedAt = nowMs;
+            setLiveBubbles({ snapshot, sessionId: streamSessionId });
+          }
+        },
+      });
+      if (!target) {
+        // Adopt server-generated ids so the next turn stays in this scope.
+        if (data.projectId && data.projectId !== fallbackProjectId) {
+          setFallbackProjectId(data.projectId);
+        }
+        if (data.sessionId && data.sessionId !== fallbackSessionId) {
+          setFallbackSessionId(data.sessionId);
+        }
       }
       setProgress(null);
       setPreview(null);
+      setLiveBubbles(null);
 
       const durationMs = Date.now() - startedAt;
-      const withReply = [
-        ...withUser,
-        ...progressMessages(steps, durationMs),
-        {
+      const finishedAt = new Date().toISOString();
+      const bubbleMessages = bubblesToMessages(bubblesSnapshot).map((m) => ({
+        ...m,
+        taskId: data.taskId || null,
+        createdAt: finishedAt,
+      }));
+      const withReply = [...withUser, ...bubbleMessages];
+      // Untagged stream text stays its own reply; without any content at
+      // all the turn keeps the empty placeholder instead of vanishing.
+      const untagged = data.reply.trim();
+      if (untagged || bubbleMessages.length === 0) {
+        withReply.push({
           role: "assistant",
-          content: data.reply || "(empty reply)",
-          actions: data.actions || [],
-          provider: data.provider || "",
-          model: data.model || "",
+          content: untagged || "(empty reply)",
+          actions: [],
+          provider: "",
+          model: "",
           durationMs,
-        },
-      ];
+          taskId: data.taskId || null,
+          createdAt: finishedAt,
+        });
+      }
       if (target) {
         transcripts.current[target.sessionId] = withReply;
         // Keep the reply off the screen if the user moved to another session.
@@ -1009,6 +950,8 @@ function App() {
       abortRef.current = null;
       setProgress(null);
       setPreview(null);
+      setLiveBubbles(null);
+      setWaiting(null);
       setSending(false);
     }
   }
@@ -1024,7 +967,8 @@ function App() {
       activeSessionIdRef.current = null;
       setMessages([]);
       messagesRef.current = [];
-      setConversationId(newConversationId());
+      setFallbackSessionId(newSessionId());
+      setFallbackProjectId(null);
       return;
     }
     try {
@@ -1057,12 +1001,27 @@ function App() {
     }
   }
 
-  async function startNewProject() {
+  function startNewProject() {
+    setError("");
+    setNewProjectName("");
+    setNewProjectRoot("");
+    setShowNewProject(true);
+  }
+
+  async function confirmNewProject(e) {
+    e.preventDefault();
+    if (creatingProject) return;
+    setCreatingProject(true);
     setError("");
     selectionRef.current += 1;
     try {
       const base = apiBaseRef.current;
-      const project = await createProject(base, "");
+      const rootFolder = newProjectRoot.trim();
+      const project = await createProject(
+        base,
+        newProjectName.trim(),
+        rootFolder || undefined,
+      );
       const session = await createSession(base, project.id, "");
       stashTranscript(activeSessionId);
       historyRequestRef.current += 1;
@@ -1076,10 +1035,66 @@ function App() {
       transcripts.current[session.id] = [];
       setMessages([]);
       messagesRef.current = [];
-      // Invite a real name right away; the id is only temporary.
-      setEditing({ kind: "project", id: project.id, value: project.name });
+      setShowNewProject(false);
     } catch (err) {
       setError(err.message || "Could not create a project.");
+    } finally {
+      setCreatingProject(false);
+    }
+  }
+
+  async function openFullMessage(taskId) {
+    setShowFullMessage(true);
+    setFullMessageLoading(true);
+    setFullMessageError("");
+    setFullMessageText("");
+    try {
+      const body = await listTaskResult(apiBaseRef.current, taskId);
+      setFullMessageText(body && typeof body.result === "string" ? body.result : "");
+    } catch (err) {
+      setFullMessageError(err.message || "Could not load the full message.");
+    } finally {
+      setFullMessageLoading(false);
+    }
+  }
+
+  async function confirmDeleteProject() {
+    const target = projectPendingDelete;
+    if (!target || deletingProject) return;
+    setDeletingProject(true);
+    setError("");
+    const doomedSessions = sessionsByProject[target.id] || [];
+    const remaining = projects.filter((p) => p.id !== target.id);
+    try {
+      await deleteProject(apiBaseRef.current, target.id);
+      setProjects(remaining);
+      setSessionsByProject((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
+      if (editing?.id === target.id) setEditing(null);
+      setProjectPendingDelete(null);
+      if (activeProjectIdRef.current === target.id) {
+        const fallback = remaining[0];
+        if (fallback) {
+          await selectProject(fallback.id, apiBaseRef.current);
+        } else {
+          historyRequestRef.current += 1;
+          setHistoryLoading(false);
+          setActiveProjectId(null);
+          setActiveSessionId(null);
+          activeProjectIdRef.current = null;
+          activeSessionIdRef.current = null;
+          setMessages([]);
+          messagesRef.current = [];
+        }
+        for (const session of doomedSessions) delete transcripts.current[session.id];
+      }
+    } catch (err) {
+      setError(err.message || "Could not delete this project.");
+    } finally {
+      setDeletingProject(false);
     }
   }
 
@@ -1173,6 +1188,17 @@ function App() {
               }
             >
               Rename
+            </button>
+            <button
+              type="button"
+              className="row-edit"
+              aria-label={`Delete project ${project.name}`}
+              onClick={() => {
+                setError("");
+                setProjectPendingDelete(project);
+              }}
+            >
+              Delete
             </button>
           </div>
         )}
@@ -1464,29 +1490,6 @@ function App() {
                   spellCheck={false}
                 />
               </label>
-              <details>
-                <summary>Model overrides (optional)</summary>
-                <div className="overrides">
-                  <label>
-                    Provider
-                    <input
-                      value={provider}
-                      onChange={(e) => setProvider(e.target.value)}
-                      placeholder="e.g. ollama"
-                      spellCheck={false}
-                    />
-                  </label>
-                  <label>
-                    Model
-                    <input
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      placeholder="e.g. qwen3-coder:30b"
-                      spellCheck={false}
-                    />
-                  </label>
-                </div>
-              </details>
             </section>
     
             <main ref={listRef} className="messages" aria-live="polite">
@@ -1509,11 +1512,42 @@ function App() {
                   )}
                 </p>
               )}
-              {messages.map((m, i) => (
+              {messages.map((m, i) => {
+                const selected = selectedMessage === m;
+                const selectable = !m.progress;
+                return (
                 <article
                   key={i}
-                  className={`msg msg-${m.role}${m.progress ? " msg-progress" : ""}`}
+                  className={`msg msg-${m.role}${m.progress ? " msg-progress" : ""}${selected ? " is-selected" : ""}${selectable ? " msg-selectable" : ""}`}
+                  onClick={selectable ? () => setSelectedMessage(selected ? null : m) : undefined}
+                  tabIndex={selectable ? 0 : undefined}
+                  aria-expanded={selectable ? selected : undefined}
+                  onKeyDown={selectable ? (event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setSelectedMessage(selected ? null : m);
+                    }
+                  } : undefined}
                 >
+                  {selected && m.role === "user" && displayDateTime(m.createdAt) ? (
+                    <span className="sent-at" title={displayDateTime(m.createdAt)}>
+                      {displayDateTime(m.createdAt)}
+                    </span>
+                  ) : null}
+                  {selected && m.role === "user" && (
+                    <div className="bubble-detail">
+                      <button
+                        type="button"
+                        className="mini"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void copyText(m.content ?? "", `msg-${i}-copy`);
+                        }}
+                      >
+                        {copiedKey === `msg-${i}-copy` ? "Copied!" : "Copy"}
+                      </button>
+                    </div>
+                  )}
                   {m.progress ? (
                     <div className="bubble progress">
                       <span>{m.content}</span>
@@ -1525,21 +1559,13 @@ function App() {
                     </div>
                   ) : (
                     <div className="bubble">
+                      {m.title && <h4 className="bubble-title">{m.title}</h4>}
                       <p className="body">{m.content}</p>
-                      {m.role === "assistant" &&
-                        (m.provider || m.model || m.durationMs != null) && (
-                          <p className="meta">
-                            {[
-                              m.durationMs != null
-                                ? elapsedLabel(m.durationMs)
-                                : null,
-                              m.provider,
-                              m.model,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </p>
-                        )}
+                      {m.role === "assistant" && (m.provider || m.model) && (
+                        <p className="meta">
+                          {[m.provider, m.model].filter(Boolean).join(" · ")}
+                        </p>
+                      )}
                       {m.actions && m.actions.length > 0 && (
                         <ul className="actions">
                           {m.actions.map((a, j) => (
@@ -1552,39 +1578,91 @@ function App() {
                       )}
                     </div>
                   )}
-                </article>
-              ))}
-              {sending &&
-                progress &&
-                (progress.sessionId == null ||
-                  progress.sessionId === activeSessionId) &&
-                progress.steps.map((step, j) => {
-                  const isCurrent = j === progress.steps.length - 1;
-                  return (
-                    <article
-                      key={`progress-${j}`}
-                      className="msg msg-assistant msg-progress"
-                    >
-                      <div
-                        className={`bubble progress${isCurrent ? " is-current" : ""}`}
-                      >
-                        {isCurrent && (
-                          <span className="pulse-dot" aria-hidden="true" />
-                        )}
-                        <span>{step.label}</span>
-                        <span className="elapsed" aria-live="off">
-                          {elapsedLabel(
-                            stageElapsedMs(
-                              progress.steps,
-                              j,
-                              now - progress.startedAt,
-                            ),
+                  {selected && !m.progress && m.role !== "user" && (
+                    <div className="bubble-detail">
+                        <button
+                          type="button"
+                          className="mini"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void copyText(m.content ?? "", `msg-${i}-copy`);
+                          }}
+                        >
+                          {copiedKey === `msg-${i}-copy` ? "Copied!" : "Copy"}
+                        </button>
+                        {m.durationMs != null && (
+                            <>
+                              <span className="detail-label">Took</span>
+                              <span>{elapsedLabel(m.durationMs)}</span>
+                            </>
                           )}
-                        </span>
+                          {m.taskId ? (
+                            <button
+                              type="button"
+                              className="mini"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void openFullMessage(m.taskId);
+                              }}
+                            >
+                              View full message
+                            </button>
+                          ) : (
+                            <span className="muted">Full text unavailable for this turn.</span>
+                          )}
+                    </div>
+                  )}
+                </article>
+                );
+              })}
+              {sending &&
+                liveBubbles?.snapshot?.groups?.length > 0 &&
+                (liveBubbles.sessionId == null ||
+                  liveBubbles.sessionId === activeSessionId) &&
+                liveBubbles.snapshot.groups.map((group) => (
+                  <article
+                    key={`bubble-${group.index}`}
+                    className="msg msg-assistant"
+                  >
+                    {group.type === "Loader" && !group.complete ? (
+                      <div className="bubble progress is-current">
+                        <span className="pulse-dot" aria-hidden="true" />
+                        <span>{group.text.trim() || "Working…"}</span>
                       </div>
-                    </article>
-                  );
-                })}
+                    ) : group.type === "Preview" && !group.complete ? (
+                      <div className="bubble preview">
+                        <div className="preview-head">
+                          <span className="pulse-dot" aria-hidden="true" />
+                          <span>{group.title || "Preview"}</span>
+                          <span className="preview-hint">live preview</span>
+                        </div>
+                        <pre className="preview-text">
+                          {trimPreview(group.text) || "…"}
+                        </pre>
+                      </div>
+                    ) : (
+                      <div className="bubble">
+                        {group.title && group.summary == null && (
+                          <h4 className="bubble-title">{group.title}</h4>
+                        )}
+                        <p className="body">{bubbleDisplay(group)}</p>
+                      </div>
+                    )}
+                  </article>
+                ))}
+              {sending &&
+                waiting &&
+                (waiting.sessionId == null ||
+                  waiting.sessionId === activeSessionId) &&
+                !(liveBubbles?.snapshot?.groups?.length > 0) &&
+                !preview?.text?.trim() && (
+                  <article className="msg msg-assistant">
+                    <div className="bubble progress is-current">
+                      <span className="pulse-dot" aria-hidden="true" />
+                      <span>Thinking…</span>
+                    </div>
+                  </article>
+                )}
               {sending &&
                 preview?.text?.trim() &&
                 (preview.sessionId == null ||
@@ -1625,15 +1703,70 @@ function App() {
               <textarea
                 rows={3}
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => {
+                  historyIndexRef.current = null;
+                  setInput(e.target.value);
+                }}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "c" || e.key === "C")) {
+                    // Ctrl+C clears the box but stashes the text in history
+                    // so ArrowUp/ArrowDown can bring it back.
+                    e.preventDefault();
+                    const cleared = input.trim();
+                    if (cleared) {
+                      const known = historyRef.current;
+                      if (known[known.length - 1] !== cleared) {
+                        historyRef.current = [...known.slice(-(HISTORY_LIMIT - 1)), cleared];
+                      }
+                    }
+                    historyIndexRef.current = null;
+                    draftRef.current = "";
+                    setInput("");
+                    return;
+                  }
+                  if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+                    const known = historyRef.current;
+                    if (known.length === 0) return;
+                    const box = e.currentTarget;
+                    const caret = box.selectionStart ?? input.length;
+                    const end = box.selectionEnd ?? caret;
+                    // Multi-line editing keeps native caret movement; only
+                    // the edge lines walk through history.
+                    if (e.key === "ArrowUp" && input.slice(0, caret).includes("\n")) return;
+                    if (e.key === "ArrowDown" && input.slice(end).includes("\n")) return;
+                    e.preventDefault();
+                    if (e.key === "ArrowUp") {
+                      let idx = historyIndexRef.current;
+                      if (idx === null) {
+                        draftRef.current = input;
+                        idx = known.length - 1;
+                      } else if (idx > 0) {
+                        idx -= 1;
+                      } else {
+                        return;
+                      }
+                      historyIndexRef.current = idx;
+                      setInput(known[idx]);
+                    } else {
+                      const idx = historyIndexRef.current;
+                      if (idx === null) return;
+                      if (idx >= known.length - 1) {
+                        historyIndexRef.current = null;
+                        setInput(draftRef.current);
+                      } else {
+                        historyIndexRef.current = idx + 1;
+                        setInput(known[idx + 1]);
+                      }
+                    }
+                    return;
+                  }
                   if (
                     e.key === "Enter" &&
                     !e.shiftKey &&
                     !e.ctrlKey &&
                     !e.metaKey &&
-                    !e.altKey &&
-                    !e.nativeEvent.isComposing
+                    !e.altKey
                   ) {
                     e.preventDefault();
                     if (!sending && input.trim() && !historyLoading) {
@@ -1663,6 +1796,184 @@ function App() {
                 </button>
               )}
             </form>
+            {showNewProject && (
+              <div
+                className="loop-modal-backdrop"
+                onClick={() => {
+                  if (!creatingProject) setShowNewProject(false);
+                }}
+              >
+                <div
+                  className="loop-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="New project"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="loop-modal-head">
+                    <div>
+                      <h3>New project</h3>
+                      <p className="muted mono loop-modal-subtitle">
+                        Name it and point it at its working folder.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={creatingProject}
+                      onClick={() => setShowNewProject(false)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <form className="project-form" onSubmit={confirmNewProject}>
+                    <div className="form-row">
+                      <label htmlFor="new-project-name">Name</label>
+                      <input
+                        id="new-project-name"
+                        autoFocus
+                        value={newProjectName}
+                        onChange={(event) => setNewProjectName(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") setShowNewProject(false);
+                        }}
+                        placeholder="My project"
+                        spellCheck={false}
+                        disabled={creatingProject}
+                      />
+                    </div>
+                    <div className="form-row">
+                      <label htmlFor="new-project-root">Root folder</label>
+                      <input
+                        id="new-project-root"
+                        value={newProjectRoot}
+                        onChange={(event) => setNewProjectRoot(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") setShowNewProject(false);
+                        }}
+                        placeholder="/Users/you/projects/my-app"
+                        spellCheck={false}
+                        disabled={creatingProject}
+                      />
+                      <p className="muted">
+                        Absolute path on the machine running the API — the
+                        agent works here. Leave blank for no folder.
+                      </p>
+                    </div>
+                    <div className="form-actions">
+                      <button
+                        type="button"
+                        className="mini"
+                        disabled={creatingProject}
+                        onClick={() => setShowNewProject(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button type="submit" disabled={creatingProject}>
+                        {creatingProject ? "Creating…" : "Create project"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+            {projectPendingDelete && (
+              <div
+                className="loop-modal-backdrop"
+                onClick={() => {
+                  if (!deletingProject) setProjectPendingDelete(null);
+                }}
+              >
+                <div
+                  className="loop-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`Delete project ${projectPendingDelete.name}`}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="loop-modal-head">
+                    <div>
+                      <h3>Delete project</h3>
+                      <p className="muted mono loop-modal-subtitle">
+                        {projectPendingDelete.name}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={deletingProject}
+                      onClick={() => setProjectPendingDelete(null)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <p className="muted">
+                    This removes the project and its sessions from the
+                    library. Nothing is erased from the database.
+                  </p>
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={deletingProject}
+                      onClick={() => setProjectPendingDelete(null)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="mini danger"
+                      disabled={deletingProject}
+                      onClick={() => void confirmDeleteProject()}
+                    >
+                      {deletingProject ? "Deleting…" : "Delete project"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {showFullMessage && (
+              <div
+                className="loop-modal-backdrop"
+                onClick={() => {
+                  if (!fullMessageLoading) setShowFullMessage(false);
+                }}
+              >
+                <div
+                  className="loop-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Full message"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="loop-modal-head">
+                    <div>
+                      <h3>Full message</h3>
+                      <p className="muted mono loop-modal-subtitle">
+                        Stored reply from this run
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="mini"
+                      disabled={fullMessageLoading}
+                      onClick={() => setShowFullMessage(false)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {fullMessageLoading && <p className="muted">Loading…</p>}
+                  {!fullMessageLoading && fullMessageError && (
+                    <p className="error" role="alert">{fullMessageError}</p>
+                  )}
+                  {!fullMessageLoading && !fullMessageError && (
+                    <div className="full-message-text">
+                      {fullMessageText || "(empty reply)"}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
