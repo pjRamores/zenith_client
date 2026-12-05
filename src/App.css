@@ -752,11 +752,13 @@ textarea:focus-visible,
   max-width: 880px;
   width: 100%;
   margin: 0 auto;
-  min-height: calc(100svh - 57px);
+  height: calc(100svh - 57px);
+  min-height: 0;
   display: flex;
   flex-direction: column;
   padding: 24px 24px 20px;
   background: var(--bg-canvas);
+  overflow: hidden;
 }
 
 .chat-header {
@@ -824,12 +826,12 @@ textarea:focus-visible,
 
 .messages {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
   padding: 20px 6px;
-  min-height: 220px;
 }
 
 .empty {
@@ -1058,6 +1060,8 @@ textarea:focus-visible,
   gap: 10px;
   padding-top: 14px;
   border-top: 1px solid var(--border);
+  background: var(--bg-canvas);
+  flex-shrink: 0;
 }
 
 .composer textarea,
@@ -3532,7 +3536,20 @@ textarea:focus-visible,
   .admin-main,
   .loop-main,
   .chat-shell {
-    padding: 16px 14px 32px;
+    padding: 16px 14px 20px;
+  }
+
+  .chat-shell {
+    height: auto;
+    min-height: calc(100svh - 57px);
+    overflow: visible;
+  }
+
+  .composer {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    padding-bottom: 12px;
   }
 
   .bubble {

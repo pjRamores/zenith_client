@@ -369,6 +369,7 @@ function App() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const listRef = useRef(null);
   const previewRef = useRef(null);
+  const composerRef = useRef(null);
   const transcripts = useRef({});
   const messagesRef = useRef([]);
   const apiBaseRef = useRef(apiBase);
@@ -463,8 +464,30 @@ function App() {
   }, []);
 
   useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages, sending, liveBubbles]);
+    if (view !== "chat") return;
+    const hasContent =
+      messages.length > 0 ||
+      Boolean(sending) ||
+      Boolean(liveBubbles) ||
+      Boolean(waiting) ||
+      Boolean(preview?.text?.trim());
+    if (!hasContent) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const listEl = listRef.current;
+      if (listEl) {
+        listEl.scrollTop = listEl.scrollHeight;
+      }
+      const composerEl = composerRef.current;
+      if (composerEl) {
+        const rect = composerEl.getBoundingClientRect();
+        if (rect.bottom > window.innerHeight || rect.top < 0) {
+          composerEl.scrollIntoView({ block: "end" });
+        }
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [view, messages, sending, liveBubbles, waiting, preview]);
 
   // Follow the newest streamed text so the preview reads like a ticker.
   useEffect(() => {
@@ -1733,7 +1756,7 @@ function App() {
               </p>
             )}
     
-            <form className="composer" onSubmit={send}>
+            <form ref={composerRef} className="composer" onSubmit={send}>
               <textarea
                 rows={3}
                 value={input}
