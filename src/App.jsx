@@ -120,6 +120,9 @@ function progressMessages(steps, totalMs) {
 /** How much streamed model text the preview keeps before dropping the head. */
 const PREVIEW_LIMIT = 1200;
 
+/** How many sent messages the composer keeps for ArrowUp/ArrowDown recall. */
+const HISTORY_LIMIT = 200;
+
 /** Keeps only the tail of streamed text so the preview never grows unbounded. */
 function trimPreview(text) {
   if (text.length <= PREVIEW_LIMIT) return text;
@@ -328,6 +331,13 @@ function App() {
   const [health, setHealth] = useState({ state: "checking", agent: "" });
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
+  // Sent-message history for composer recall: null index means editing the
+  // live draft; otherwise it points at the entry being previewed.
+  const historyRef = useRef([]);
+  const historyIndexRef = useRef(null);
+  const draftRef = useRef("");
+  const [copiedKey, setCopiedKey] = useState(null);
+  const copyTimerRef = useRef(null);
   const [sending, setSending] = useState(false);
   const [fallbackSessionId, setFallbackSessionId] = useState(newSessionId);
   // v2 generates the project id server-side and returns it in the
@@ -753,10 +763,41 @@ function App() {
     abortRef.current?.abort();
   }
 
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
+
+  async function copyText(text, key) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        // Fallback for non-secure contexts without the async API.
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      setCopiedKey(key);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedKey(null), 1500);
+    } catch {
+      // Clipboard unavailable: leave the button unchanged.
+    }
+  }
+
   async function send(e) {
     e.preventDefault();
     const text = input.trim();
     if (!text || sending || historyLoading) return;
+    const known = historyRef.current;
+    if (known[known.length - 1] !== text) {
+      historyRef.current = [...known.slice(-(HISTORY_LIMIT - 1)), text];
+    }
+    historyIndexRef.current = null;
+    draftRef.current = "";
     setError("");
     setInput("");
     setSelectedMessage(null);
@@ -1493,6 +1534,20 @@ function App() {
                       {displayDateTime(m.createdAt)}
                     </span>
                   ) : null}
+                  {selected && m.role === "user" && (
+                    <div className="bubble-detail">
+                      <button
+                        type="button"
+                        className="mini"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void copyText(m.content ?? "", `msg-${i}-copy`);
+                        }}
+                      >
+                        {copiedKey === `msg-${i}-copy` ? "Copied!" : "Copy"}
+                      </button>
+                    </div>
+                  )}
                   {m.progress ? (
                     <div className="bubble progress">
                       <span>{m.content}</span>
@@ -1525,6 +1580,16 @@ function App() {
                   )}
                   {selected && !m.progress && m.role !== "user" && (
                     <div className="bubble-detail">
+                        <button
+                          type="button"
+                          className="mini"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void copyText(m.content ?? "", `msg-${i}-copy`);
+                          }}
+                        >
+                          {copiedKey === `msg-${i}-copy` ? "Copied!" : "Copy"}
+                        </button>
                         {m.durationMs != null && (
                             <>
                               <span className="detail-label">Took</span>
@@ -1638,15 +1703,70 @@ function App() {
               <textarea
                 rows={3}
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => {
+                  historyIndexRef.current = null;
+                  setInput(e.target.value);
+                }}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "c" || e.key === "C")) {
+                    // Ctrl+C clears the box but stashes the text in history
+                    // so ArrowUp/ArrowDown can bring it back.
+                    e.preventDefault();
+                    const cleared = input.trim();
+                    if (cleared) {
+                      const known = historyRef.current;
+                      if (known[known.length - 1] !== cleared) {
+                        historyRef.current = [...known.slice(-(HISTORY_LIMIT - 1)), cleared];
+                      }
+                    }
+                    historyIndexRef.current = null;
+                    draftRef.current = "";
+                    setInput("");
+                    return;
+                  }
+                  if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+                    const known = historyRef.current;
+                    if (known.length === 0) return;
+                    const box = e.currentTarget;
+                    const caret = box.selectionStart ?? input.length;
+                    const end = box.selectionEnd ?? caret;
+                    // Multi-line editing keeps native caret movement; only
+                    // the edge lines walk through history.
+                    if (e.key === "ArrowUp" && input.slice(0, caret).includes("\n")) return;
+                    if (e.key === "ArrowDown" && input.slice(end).includes("\n")) return;
+                    e.preventDefault();
+                    if (e.key === "ArrowUp") {
+                      let idx = historyIndexRef.current;
+                      if (idx === null) {
+                        draftRef.current = input;
+                        idx = known.length - 1;
+                      } else if (idx > 0) {
+                        idx -= 1;
+                      } else {
+                        return;
+                      }
+                      historyIndexRef.current = idx;
+                      setInput(known[idx]);
+                    } else {
+                      const idx = historyIndexRef.current;
+                      if (idx === null) return;
+                      if (idx >= known.length - 1) {
+                        historyIndexRef.current = null;
+                        setInput(draftRef.current);
+                      } else {
+                        historyIndexRef.current = idx + 1;
+                        setInput(known[idx + 1]);
+                      }
+                    }
+                    return;
+                  }
                   if (
                     e.key === "Enter" &&
                     !e.shiftKey &&
                     !e.ctrlKey &&
                     !e.metaKey &&
-                    !e.altKey &&
-                    !e.nativeEvent.isComposing
+                    !e.altKey
                   ) {
                     e.preventDefault();
                     if (!sending && input.trim() && !historyLoading) {
