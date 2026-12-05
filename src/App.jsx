@@ -1515,104 +1515,138 @@ function App() {
               {messages.map((m, i) => {
                 const selected = selectedMessage === m;
                 const selectable = !m.progress;
+                const copyId = `msg-${i}-copy`;
+                const isCopied = copiedKey === copyId;
+                const sentLabel = displayDateTime(m.createdAt);
                 return (
-                <article
-                  key={i}
-                  className={`msg msg-${m.role}${m.progress ? " msg-progress" : ""}${selected ? " is-selected" : ""}${selectable ? " msg-selectable" : ""}`}
-                  onClick={selectable ? () => setSelectedMessage(selected ? null : m) : undefined}
-                  tabIndex={selectable ? 0 : undefined}
-                  aria-expanded={selectable ? selected : undefined}
-                  onKeyDown={selectable ? (event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      setSelectedMessage(selected ? null : m);
+                  <article
+                    key={i}
+                    className={`msg msg-${m.role}${m.progress ? " msg-progress" : ""}${selected ? " is-selected" : ""}${selectable ? " msg-selectable" : ""}`}
+                    onClick={
+                      selectable
+                        ? () => {
+                            if (window.getSelection?.()?.toString()) return;
+                            setSelectedMessage(selected ? null : m);
+                          }
+                        : undefined
                     }
-                  } : undefined}
-                >
-                  {selected && m.role === "user" && displayDateTime(m.createdAt) ? (
-                    <span className="sent-at" title={displayDateTime(m.createdAt)}>
-                      {displayDateTime(m.createdAt)}
-                    </span>
-                  ) : null}
-                  {selected && m.role === "user" && (
-                    <div className="bubble-detail">
-                      <button
-                        type="button"
-                        className="mini"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void copyText(m.content ?? "", `msg-${i}-copy`);
-                        }}
-                      >
-                        {copiedKey === `msg-${i}-copy` ? "Copied!" : "Copy"}
-                      </button>
-                    </div>
-                  )}
-                  {m.progress ? (
-                    <div className="bubble progress">
-                      <span>{m.content}</span>
-                      {m.durationMs != null && (
-                        <span className="elapsed">
-                          {elapsedLabel(m.durationMs)}
-                        </span>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="bubble">
-                      {m.title && <h4 className="bubble-title">{m.title}</h4>}
-                      <p className="body">{m.content}</p>
-                      {m.role === "assistant" && (m.provider || m.model) && (
-                        <p className="meta">
-                          {[m.provider, m.model].filter(Boolean).join(" · ")}
-                        </p>
-                      )}
-                      {m.actions && m.actions.length > 0 && (
-                        <ul className="actions">
-                          {m.actions.map((a, j) => (
-                            <li key={j}>
-                              <strong>{a.agent}</strong> — {a.status}
-                              {a.detail ? `: ${a.detail}` : ""}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-                  {selected && !m.progress && m.role !== "user" && (
-                    <div className="bubble-detail">
+                    tabIndex={selectable ? 0 : undefined}
+                    aria-expanded={selectable ? selected : undefined}
+                    onKeyDown={
+                      selectable
+                        ? (event) => {
+                            if (event.target !== event.currentTarget) return;
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              setSelectedMessage(selected ? null : m);
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    {m.progress ? (
+                      <div className="bubble progress">
+                        <span>{m.content}</span>
+                        {m.durationMs != null && (
+                          <span className="elapsed">
+                            {elapsedLabel(m.durationMs)}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="msg-bubble-row">
+                        <div className="bubble">
+                          {m.title && <h4 className="bubble-title">{m.title}</h4>}
+                          <p className="body">{m.content}</p>
+                          {m.role === "assistant" && (m.provider || m.model) && (
+                            <p className="meta">
+                              {[m.provider, m.model].filter(Boolean).join(" · ")}
+                            </p>
+                          )}
+                          {m.actions && m.actions.length > 0 && (
+                            <ul className="actions">
+                              {m.actions.map((a, j) => (
+                                <li key={j}>
+                                  <strong>{a.agent}</strong> — {a.status}
+                                  {a.detail ? `: ${a.detail}` : ""}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
                         <button
                           type="button"
-                          className="mini"
+                          className={`msg-quick-copy${isCopied ? " is-copied" : ""}`}
+                          aria-label={isCopied ? "Copied message" : "Copy message"}
+                          title={isCopied ? "Copied!" : "Copy message"}
                           onClick={(event) => {
                             event.stopPropagation();
-                            void copyText(m.content ?? "", `msg-${i}-copy`);
+                            void copyText(m.content ?? "", copyId);
                           }}
                         >
-                          {copiedKey === `msg-${i}-copy` ? "Copied!" : "Copy"}
-                        </button>
-                        {m.durationMs != null && (
-                            <>
-                              <span className="detail-label">Took</span>
-                              <span>{elapsedLabel(m.durationMs)}</span>
-                            </>
+                          {isCopied ? (
+                            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <polyline points="3.5 8.5 6.5 11.5 12.5 4.5" />
+                            </svg>
+                          ) : (
+                            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+                              <path d="M10.5 3.5V2.8A1.3 1.3 0 0 0 9.2 1.5H2.8A1.3 1.3 0 0 0 1.5 2.8v6.4a1.3 1.3 0 0 0 1.3 1.3h.7" />
+                            </svg>
                           )}
-                          {m.taskId ? (
+                        </button>
+                      </div>
+                    )}
+                    {selected && !m.progress && (
+                      <div
+                        className="bubble-detail"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className={`mini bubble-detail-btn${isCopied ? " is-copied" : ""}`}
+                          onClick={() => void copyText(m.content ?? "", copyId)}
+                        >
+                          {isCopied ? "Copied!" : "Copy"}
+                        </button>
+                        {m.role !== "user" && m.durationMs != null && (
+                          <span className="bubble-detail-meta">
+                            <span className="detail-label">Took</span>{" "}
+                            <span className="tabular">{elapsedLabel(m.durationMs)}</span>
+                          </span>
+                        )}
+                        {sentLabel && (
+                          <span className="bubble-detail-meta tabular" title={sentLabel}>
+                            {sentLabel}
+                          </span>
+                        )}
+                        {m.role !== "user" && (
+                          m.taskId ? (
                             <button
                               type="button"
-                              className="mini"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                void openFullMessage(m.taskId);
-                              }}
+                              className="mini bubble-detail-btn"
+                              onClick={() => void openFullMessage(m.taskId)}
                             >
                               View full message
                             </button>
                           ) : (
                             <span className="muted">Full text unavailable for this turn.</span>
-                          )}
-                    </div>
-                  )}
-                </article>
+                          )
+                        )}
+                        <button
+                          type="button"
+                          className="bubble-detail-close"
+                          aria-label="Clear selection"
+                          title="Deselect (Esc)"
+                          onClick={() => setSelectedMessage(null)}
+                        >
+                          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                            <path d="M4 4l8 8M12 4l-8 8" />
+                          </svg>
+                        </button>
+                      </div>
+                    )}
+                  </article>
                 );
               })}
               {sending &&
@@ -1953,14 +1987,25 @@ function App() {
                         Stored reply from this run
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      className="mini"
-                      disabled={fullMessageLoading}
-                      onClick={() => setShowFullMessage(false)}
-                    >
-                      Close
-                    </button>
+                    <div className="loop-modal-actions">
+                      {!fullMessageLoading && !fullMessageError && fullMessageText && (
+                        <button
+                          type="button"
+                          className={`mini${copiedKey === "full-message-copy" ? " is-copied" : ""}`}
+                          onClick={() => void copyText(fullMessageText, "full-message-copy")}
+                        >
+                          {copiedKey === "full-message-copy" ? "Copied!" : "Copy"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="mini"
+                        disabled={fullMessageLoading}
+                        onClick={() => setShowFullMessage(false)}
+                      >
+                        Close
+                      </button>
+                    </div>
                   </div>
                   {fullMessageLoading && <p className="muted">Loading…</p>}
                   {!fullMessageLoading && fullMessageError && (
