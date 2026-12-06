@@ -369,9 +369,12 @@ function App() {
   const [fullMessageLoading, setFullMessageLoading] = useState(false);
   const [fullMessageError, setFullMessageError] = useState("");
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [showApiSettings, setShowApiSettings] = useState(false);
+  const [showScrollDown, setShowScrollDown] = useState(false);
   const listRef = useRef(null);
   const previewRef = useRef(null);
   const composerRef = useRef(null);
+  const composerInputRef = useRef(null);
   const transcripts = useRef({});
   const messagesRef = useRef([]);
   const apiBaseRef = useRef(apiBase);
@@ -480,6 +483,7 @@ function App() {
       if (listEl) {
         listEl.scrollTop = listEl.scrollHeight;
       }
+      setShowScrollDown(false);
       const composerEl = composerRef.current;
       if (composerEl) {
         const rect = composerEl.getBoundingClientRect();
@@ -1190,6 +1194,9 @@ function App() {
   function projectRow(project) {
     const isActive = project.id === activeProjectId;
     const isEditing = editing?.kind === "project" && editing.id === project.id;
+    const projectTitle = project.rootFolder
+      ? `${project.name} — ${project.rootFolder}`
+      : project.name;
     return (
       <li key={project.id} className={isActive ? "is-active" : ""}>
         {isEditing ? (
@@ -1199,40 +1206,52 @@ function App() {
             <button
               type="button"
               className="row-name"
-              title={project.name}
+              title={projectTitle}
               onClick={() => void selectProject(project.id, apiBaseRef.current)}
             >
               {project.name}
             </button>
-            <button
-              type="button"
-              className="row-edit"
-              aria-label={`Rename project ${project.name}`}
-              onClick={() =>
-                setEditing({ kind: "project", id: project.id, value: project.name })
-              }
-            >
-              Rename
-            </button>
-            <button
-              type="button"
-              className="row-edit"
-              aria-label={`Delete project ${project.name}`}
-              onClick={() => {
-                setError("");
-                setProjectPendingDelete(project);
-              }}
-            >
-              Delete
-            </button>
-            <button
-              type="button"
-              className="row-edit"
-              aria-label={`History of project ${project.name}`}
-              onClick={() => setHistoryProject(project)}
-            >
-              History
-            </button>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="row-icon-btn"
+                aria-label={`Rename project ${project.name}`}
+                title="Rename project"
+                onClick={() =>
+                  setEditing({ kind: "project", id: project.id, value: project.name })
+                }
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5.2 12.8 2.2 13.8l1-3Z" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="row-icon-btn"
+                aria-label={`History of project ${project.name}`}
+                title="Project history"
+                onClick={() => setHistoryProject(project)}
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.8" />
+                  <polyline points="8 4.8 8 8.2 10.4 9.6" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="row-icon-btn is-danger"
+                aria-label={`Delete project ${project.name}`}
+                title="Delete project"
+                onClick={() => {
+                  setError("");
+                  setProjectPendingDelete(project);
+                }}
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2.8 4.2h10.4M6.2 4.2V2.7h3.6v1.5M4.4 4.2l.6 9.1h6l.6-9.1" />
+                </svg>
+              </button>
+            </div>
           </div>
         )}
         {isActive && (
@@ -1257,20 +1276,25 @@ function App() {
                       >
                         {session.name}
                       </button>
-                      <button
-                        type="button"
-                        className="row-edit"
-                        aria-label={`Rename session ${session.name}`}
-                        onClick={() =>
-                          setEditing({
-                            kind: "session",
-                            id: session.id,
-                            value: session.name,
-                          })
-                        }
-                      >
-                        Rename
-                      </button>
+                      <div className="row-actions">
+                        <button
+                          type="button"
+                          className="row-icon-btn"
+                          aria-label={`Rename session ${session.name}`}
+                          title="Rename session"
+                          onClick={() =>
+                            setEditing({
+                              kind: "session",
+                              id: session.id,
+                              value: session.name,
+                            })
+                          }
+                        >
+                          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5.2 12.8 2.2 13.8l1-3Z" />
+                          </svg>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </li>
@@ -1487,75 +1511,150 @@ function App() {
     
           <div className="chat-shell">
             <header className="chat-header">
-              <div>
-                <h1>Zenith Chat</h1>
-                <p className="subtitle">
-                  <span
-                    className={`dot dot-${health.state}`}
-                    aria-label={`API ${health.state}`}
-                  />
-                  {health.state === "ok"
-                    ? `Connected${health.agent ? ` · ${health.agent}` : ""}`
-                    : health.state === "checking"
-                      ? "Checking API…"
-                      : "API unreachable"}
-                </p>
-                {libStatus === "ready" && activeProject && (
-                  <p className="context" title="Current project and session">
-                    {activeProject.name}
-                    {activeSession ? ` / ${activeSession.name}` : " / no session yet"}
-                  </p>
-                )}
-                {libStatus === "ready" &&
-                  activeProject &&
-                  activeProject.rootFolder && (
-                    <p
-                      className="context"
-                      title={activeProject.rootFolder}
-                      aria-label={`Project root folder: ${activeProject.rootFolder}`}
-                    >
-                      {activeProject.rootFolder}
-                    </p>
-                  )}
-              </div>
-              <button type="button" className="ghost" onClick={startNewChat}>
-                New chat
-              </button>
-            </header>
-    
-            <section className="settings">
-              <label>
-                API base
-                <input
-                  value={apiBase}
-                  onChange={(e) => setApiBase(e.target.value)}
-                  onBlur={(e) => refreshHealth(e.target.value)}
-                  placeholder="http://localhost:8081"
-                  spellCheck={false}
-                />
-              </label>
-            </section>
-    
-            <main ref={listRef} className="messages" aria-live="polite">
-              {historyLoading && (
-                <p className="history-note" role="status">
-                  Loading conversation history…
-                </p>
-              )}
-              {messages.length === 0 && !historyLoading && (
-                <p className="empty">
-                  {libStatus === "ready" && !activeProject ? (
-                    "No projects yet — type below to start your first one."
-                  ) : libStatus === "ready" && !activeSession ? (
-                    "No sessions yet — type below to start one in this project."
-                  ) : (
+              <div className="chat-header-main">
+                <h1 title={activeProject ? activeProject.name : "Zenith Chat"}>
+                  {activeProject ? activeProject.name : "Zenith Chat"}
+                </h1>
+                <div className="chat-header-meta">
+                  <span className="chat-header-status">
+                    <span
+                      className={`dot dot-${health.state}`}
+                      aria-label={`API ${health.state}`}
+                    />
+                    <span>
+                      {health.state === "ok"
+                        ? `Connected${health.agent ? ` · ${health.agent}` : ""}`
+                        : health.state === "checking"
+                          ? "Checking API…"
+                          : "API unreachable"}
+                    </span>
+                  </span>
+                  {libStatus === "ready" && activeProject && (
                     <>
-                      Ask anything to start. Try <code>help</code> to see what
-                      Zenith can do.
+                      <span className="chat-header-sep" aria-hidden="true">·</span>
+                      <span
+                        className="chat-header-session"
+                        title={activeSession ? activeSession.name : "No session yet"}
+                      >
+                        {activeSession ? activeSession.name : "New session"}
+                      </span>
                     </>
                   )}
-                </p>
-              )}
+                  {libStatus === "ready" && activeProject?.rootFolder && (
+                    <>
+                      <span className="chat-header-sep" aria-hidden="true">·</span>
+                      <span
+                        className="chat-header-path mono"
+                        title={activeProject.rootFolder}
+                        aria-label={`Project root folder: ${activeProject.rootFolder}`}
+                      >
+                        {activeProject.rootFolder}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="chat-header-actions">
+                <button
+                  type="button"
+                  className={`ghost chat-header-btn${showApiSettings ? " is-active" : ""}${health.state === "down" ? " is-alert" : ""}`}
+                  aria-expanded={showApiSettings}
+                  onClick={() => setShowApiSettings((value) => !value)}
+                  title="Configure API endpoint"
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="2" y1="5" x2="14" y2="5" />
+                    <line x1="2" y1="11" x2="14" y2="11" />
+                    <circle cx="5.5" cy="5" r="1.6" fill="var(--bg-surface)" />
+                    <circle cx="10.5" cy="11" r="1.6" fill="var(--bg-surface)" />
+                  </svg>
+                  <span>API settings</span>
+                </button>
+                <button type="button" className="ghost chat-header-btn" onClick={startNewChat}>
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                    <path d="M8 3.2v9.6M3.2 8h9.6" />
+                  </svg>
+                  <span>New chat</span>
+                </button>
+              </div>
+            </header>
+
+            {showApiSettings && (
+              <section className="settings" aria-label="API connection settings">
+                <label htmlFor="chat-api-base">API base</label>
+                <div className="settings-row">
+                  <input
+                    id="chat-api-base"
+                    value={apiBase}
+                    onChange={(e) => setApiBase(e.target.value)}
+                    onBlur={(e) => refreshHealth(e.target.value)}
+                    placeholder="http://localhost:8081"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    className="mini"
+                    onClick={() => void refreshHealth(apiBase)}
+                  >
+                    Check
+                  </button>
+                </div>
+              </section>
+            )}
+
+            <div className="messages-wrap">
+              <main
+                ref={listRef}
+                className="messages"
+                aria-live="polite"
+                onScroll={(event) => {
+                  const el = event.currentTarget;
+                  const awayFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight > 120;
+                  setShowScrollDown((prev) => (prev === awayFromBottom ? prev : awayFromBottom));
+                }}
+              >
+                {historyLoading && (
+                  <p className="history-note" role="status">
+                    Loading conversation history…
+                  </p>
+                )}
+                {messages.length === 0 && !historyLoading && (
+                  <div className="empty-state">
+                    <h2>
+                      {libStatus === "ready" && !activeProject
+                        ? "Start your first project"
+                        : libStatus === "ready" && !activeSession
+                          ? `Ready in ${activeProject.name}`
+                          : "Ready when you are"}
+                    </h2>
+                    <p className="empty-desc">
+                      {libStatus === "ready" && !activeProject
+                        ? "Send a prompt below to create a project and begin chatting."
+                        : libStatus === "ready" && !activeSession
+                          ? "Send a message below to start a new session, or try a starter."
+                          : "Ask anything about your workspace, or pick a prompt starter below."}
+                    </p>
+                    <div className="starter-list">
+                      {[
+                        { label: "See what Zenith can do", prompt: "help" },
+                        { label: "Summarize this project", prompt: "Summarize the structure and key files in this project." },
+                        { label: "Plan next task", prompt: "Help me break down the next implementation step for this project." },
+                      ].map((item) => (
+                        <button
+                          key={item.label}
+                          type="button"
+                          className="starter-btn"
+                          onClick={() => {
+                            setInput(item.prompt);
+                            composerInputRef.current?.focus();
+                          }}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               {messages.map((m, i) => {
                 const selected = selectedMessage === m;
                 const selectable = !m.progress;
@@ -1770,109 +1869,145 @@ function App() {
                   </article>
                 )}
             </main>
-    
+              {showScrollDown && messages.length > 0 && (
+                <button
+                  type="button"
+                  className="scroll-bottom-btn"
+                  onClick={() => {
+                    const listEl = listRef.current;
+                    if (listEl) {
+                      listEl.scrollTo({ top: listEl.scrollHeight, behavior: "smooth" });
+                    }
+                  }}
+                >
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M8 3.2v9.6M4 8.8l4 4 4-4" />
+                  </svg>
+                  <span>Jump to latest</span>
+                </button>
+              )}
+            </div>
+
             {error && (
               <p className="error" role="alert">
                 {error}
               </p>
             )}
-    
+
             <form ref={composerRef} className="composer" onSubmit={send}>
-              <textarea
-                rows={3}
-                value={input}
-                onChange={(e) => {
-                  historyIndexRef.current = null;
-                  setInput(e.target.value);
-                }}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "c" || e.key === "C")) {
-                    // Ctrl+C clears the box but stashes the text in history
-                    // so ArrowUp/ArrowDown can bring it back.
-                    e.preventDefault();
-                    const cleared = input.trim();
-                    if (cleared) {
-                      const known = historyRef.current;
-                      if (known[known.length - 1] !== cleared) {
-                        historyRef.current = [...known.slice(-(HISTORY_LIMIT - 1)), cleared];
-                      }
-                    }
+              <div className="composer-box">
+                <textarea
+                  ref={composerInputRef}
+                  rows={2}
+                  value={input}
+                  onChange={(e) => {
                     historyIndexRef.current = null;
-                    draftRef.current = "";
-                    setInput("");
-                    return;
-                  }
-                  if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-                    const known = historyRef.current;
-                    if (known.length === 0) return;
-                    const box = e.currentTarget;
-                    const caret = box.selectionStart ?? input.length;
-                    const end = box.selectionEnd ?? caret;
-                    // Multi-line editing keeps native caret movement; only
-                    // the edge lines walk through history.
-                    if (e.key === "ArrowUp" && input.slice(0, caret).includes("\n")) return;
-                    if (e.key === "ArrowDown" && input.slice(end).includes("\n")) return;
-                    e.preventDefault();
-                    if (e.key === "ArrowUp") {
-                      let idx = historyIndexRef.current;
-                      if (idx === null) {
-                        draftRef.current = input;
-                        idx = known.length - 1;
-                      } else if (idx > 0) {
-                        idx -= 1;
-                      } else {
-                        return;
+                    setInput(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "c" || e.key === "C")) {
+                      // Ctrl+C clears the box but stashes the text in history
+                      // so ArrowUp/ArrowDown can bring it back.
+                      e.preventDefault();
+                      const cleared = input.trim();
+                      if (cleared) {
+                        const known = historyRef.current;
+                        if (known[known.length - 1] !== cleared) {
+                          historyRef.current = [...known.slice(-(HISTORY_LIMIT - 1)), cleared];
+                        }
                       }
-                      historyIndexRef.current = idx;
-                      setInput(known[idx]);
-                    } else {
-                      const idx = historyIndexRef.current;
-                      if (idx === null) return;
-                      if (idx >= known.length - 1) {
-                        historyIndexRef.current = null;
-                        setInput(draftRef.current);
+                      historyIndexRef.current = null;
+                      draftRef.current = "";
+                      setInput("");
+                      return;
+                    }
+                    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+                      const known = historyRef.current;
+                      if (known.length === 0) return;
+                      const box = e.currentTarget;
+                      const caret = box.selectionStart ?? input.length;
+                      const end = box.selectionEnd ?? caret;
+                      // Multi-line editing keeps native caret movement; only
+                      // the edge lines walk through history.
+                      if (e.key === "ArrowUp" && input.slice(0, caret).includes("\n")) return;
+                      if (e.key === "ArrowDown" && input.slice(end).includes("\n")) return;
+                      e.preventDefault();
+                      if (e.key === "ArrowUp") {
+                        let idx = historyIndexRef.current;
+                        if (idx === null) {
+                          draftRef.current = input;
+                          idx = known.length - 1;
+                        } else if (idx > 0) {
+                          idx -= 1;
+                        } else {
+                          return;
+                        }
+                        historyIndexRef.current = idx;
+                        setInput(known[idx]);
                       } else {
-                        historyIndexRef.current = idx + 1;
-                        setInput(known[idx + 1]);
+                        const idx = historyIndexRef.current;
+                        if (idx === null) return;
+                        if (idx >= known.length - 1) {
+                          historyIndexRef.current = null;
+                          setInput(draftRef.current);
+                        } else {
+                          historyIndexRef.current = idx + 1;
+                          setInput(known[idx + 1]);
+                        }
+                      }
+                      return;
+                    }
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !e.ctrlKey &&
+                      !e.metaKey &&
+                      !e.altKey
+                    ) {
+                      e.preventDefault();
+                      if (!sending && input.trim() && !historyLoading) {
+                        void send(e);
                       }
                     }
-                    return;
+                  }}
+                  placeholder={
+                    historyLoading
+                      ? "Loading history…"
+                      : "Ask anything about your project…"
                   }
-                  if (
-                    e.key === "Enter" &&
-                    !e.shiftKey &&
-                    !e.ctrlKey &&
-                    !e.metaKey &&
-                    !e.altKey
-                  ) {
-                    e.preventDefault();
-                    if (!sending && input.trim() && !historyLoading) {
-                      void send(e);
-                    }
-                  }
-                }}
-                placeholder={
-                  historyLoading
-                    ? "Loading history…"
-                    : "Type a message… (Enter to send, Shift+Enter for new line)"
-                }
-                aria-label="Chat message"
-              />
-              {sending ? (
-                <button
-                  type="button"
-                  className="stop"
-                  onClick={cancelSend}
-                  title="Stop waiting for this reply"
-                >
-                  Stop
-                </button>
-              ) : (
-                <button type="submit" disabled={!input.trim() || historyLoading}>
-                  Send
-                </button>
-              )}
+                  aria-label="Chat message"
+                />
+                <div className="composer-bar">
+                  <span className="composer-hints">
+                    Enter to send · Shift+Enter new line · ↑↓ history
+                  </span>
+                  {sending ? (
+                    <button
+                      type="button"
+                      className="composer-submit stop"
+                      onClick={cancelSend}
+                      title="Stop waiting for this reply"
+                    >
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+                        <rect x="3" y="3" width="10" height="10" rx="1.5" />
+                      </svg>
+                      <span>Stop</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      className="composer-submit"
+                      disabled={!input.trim() || historyLoading}
+                    >
+                      <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M8 12.5V3.5M4 7.5l4-4 4 4" />
+                      </svg>
+                      <span>Send</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             </form>
             {showNewProject && (
               <div
