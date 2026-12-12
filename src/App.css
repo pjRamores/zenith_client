@@ -2003,6 +2003,13 @@ textarea:focus-visible,
   line-height: 1.5;
 }
 
+.prompt-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .admin-form select {
   appearance: auto;
 }

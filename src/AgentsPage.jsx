@@ -1607,6 +1607,8 @@ function AgentEditor({
   onShowHistory,
 }) {
   const [prompt, setPrompt] = useState(agent.systemPrompt || "");
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const copyTimerRef = useRef(null);
   const [isActive, setIsActive] = useState(activeFlag(agent));
   const rowKeyRef = useRef(0);
   const [rows, setRows] = useState(() =>
@@ -1654,6 +1656,27 @@ function AgentEditor({
 
   function removeRow(key) {
     setRows((prev) => prev.filter((row) => row.key !== key));
+  }
+
+  async function copyPrompt() {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(prompt);
+      } else {
+        // Fallback for non-secure contexts without the async API.
+        const ta = document.createElement("textarea");
+        ta.value = prompt;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      setCopiedPrompt(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedPrompt(false), 1500);
+    } catch {
+      // Clipboard unavailable: leave the button unchanged.
+    }
   }
 
   async function saveAgent(e) {
@@ -1722,7 +1745,17 @@ function AgentEditor({
           Agent active
         </label>
         <label>
-          Base system prompt
+          <span className="prompt-label-row">
+            Base system prompt
+            <button
+              type="button"
+              className="mini"
+              onClick={copyPrompt}
+              disabled={!prompt}
+            >
+              {copiedPrompt ? "Copied" : "Copy"}
+            </button>
+          </span>
           <textarea
             className="prompt"
             value={prompt}
