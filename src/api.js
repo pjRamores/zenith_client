@@ -694,3 +694,74 @@ export async function deleteLoopStep(base, name, key) {
     { method: "DELETE" },
   );
 }
+
+// --- Task graph (/api/graph, /api/sessions/{id}/tasks, /api/tasks/{id}) ---
+
+function graphQuery(limit) {
+  const params = new URLSearchParams();
+  if (Number.isInteger(limit) && limit > 0) params.set("limit", String(limit));
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+/** First-paint snapshot: active projects (or recent fallback) + instances. */
+export async function getGraphSnapshot(base, limit = 20) {
+  return request(base, `/api/graph/snapshot${graphQuery(limit)}`);
+}
+
+/** Sessions of one project, most recently active first. */
+export async function listGraphProjectSessions(base, projectId, limit = 50) {
+  return request(
+    base,
+    `/api/graph/projects/${encodeURIComponent(projectId)}/sessions${graphQuery(limit)}`,
+  );
+}
+
+/** Tasks of one session, ordered by created_at (newest last), capped. */
+export async function listSessionTasks(base, sessionId, limit = 50) {
+  return request(
+    base,
+    `/api/sessions/${encodeURIComponent(sessionId)}/tasks${graphQuery(limit)}`,
+  );
+}
+
+/** Full ledger row for one task (payload/result capped server-side). */
+export async function getTaskDetail(base, taskId) {
+  return request(base, `/api/tasks/${encodeURIComponent(taskId)}`);
+}
+
+const GRAPH_EVENT_TYPES = [
+  "heartbeat",
+  "task.created",
+  "task.updated",
+  "session.created",
+  "project.created",
+  "project.updated",
+  "project.deleted",
+];
+
+/**
+ * Opens the graph SSE stream. Returns the EventSource so the caller (the
+ * mounted Task Graph view) can close it on unmount. The server emits a
+ * named `heartbeat` event every 25s (a same-named comment alone would
+ * never surface), so liveness is tracked by the caller via
+ * onOpen/onEvent/onError timestamps.
+ */
+export function openGraphEvents(base, { onEvent, onError, onOpen } = {}) {
+  const root = normalizeBase(base);
+  const source = new EventSource(`${root}/api/graph/events`);
+  source.onopen = () => onOpen?.();
+  source.onerror = (event) => onError?.(event);
+  const handler = (event) => {
+    let data = null;
+    try {
+      data = event.data ? JSON.parse(event.data) : null;
+    } catch {
+      data = event.data ?? null;
+    }
+    onEvent?.({ type: event.type, data });
+  };
+  for (const type of GRAPH_EVENT_TYPES) source.addEventListener(type, handler);
+  source.onmessage = handler;
+  return source;
+}

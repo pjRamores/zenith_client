@@ -17,6 +17,7 @@ import {
 import AgentsPage from "./AgentsPage.jsx";
 import AuditHistoryDrawer from "./AuditHistory.jsx";
 import LoopPage from "./LoopPage.jsx";
+import TaskGraph from "./TaskGraph.jsx";
 import "./App.css";
 
 const SIDEBAR_COLLAPSED_KEY = "zenith:sidebar-collapsed";
@@ -1358,6 +1359,14 @@ function App() {
           >
             Loops
           </button>
+          <button
+            type="button"
+            aria-current={view === "graph" ? "page" : undefined}
+            className={`nav-tab ${view === "graph" ? "is-active" : ""}`}
+            onClick={() => setView("graph")}
+          >
+            Task Graph
+          </button>
         </div>
         <div className="nav-utilities">
           <div
@@ -1474,6 +1483,8 @@ function App() {
           health={health}
           sidebarCollapsed={sidebarCollapsed}
         />
+      ) : view === "graph" ? (
+        <TaskGraph apiBase={apiBase} health={health} />
       ) : (
         <div className={`app-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
           <aside className="sidebar" aria-label="Projects and sessions">
