@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  addLoopStep,
   createLoop,
   deleteLoop,
-  deleteLoopStep,
+  listLoopRuns,
   listLoopSteps,
   listLoops,
   listManagedAgents,
+  replaceLoopSteps,
   updateLoop,
-  updateLoopStep,
 } from "./api.js";
 
 /** Drag payloads: one carries a step to connect, the other a new agent. */
@@ -41,7 +40,6 @@ const SAMPLE_LOOPS = [
     maxAttempts: 3,
     drainSettleMs: 3000,
     drainTimeoutMs: 0,
-    startTaskConsumer: true,
     active: true,
   },
 ];
@@ -1303,7 +1301,6 @@ function canonicalLoop(loop) {
     maxAttempts: Number(loop.maxAttempts ?? 3),
     drainSettleMs: loop.drainSettleMs ?? null,
     drainTimeoutMs: loop.drainTimeoutMs ?? null,
-    startTaskConsumer: Boolean(loop.startTaskConsumer),
     active: loop.active !== false,
   };
 }
@@ -1343,27 +1340,10 @@ function loopToPayload(loop) {
     max_attempts: Math.max(1, Number(loop.maxAttempts) || 1),
     drain_settle_ms: loop.drainSettleMs ?? null,
     drain_timeout_ms: loop.drainTimeoutMs ?? null,
-    start_task_consumer: Boolean(loop.startTaskConsumer),
     active: loop.active !== false,
   };
 }
 
-function stepToUpdatePayload(step) {
-  return {
-    name: (step.name || "").trim(),
-    agent_name: (step.agentName || "").trim(),
-    role: roleValue(step.role),
-    step_order: Math.max(0, Number(step.stepOrder) || 0),
-    instruction: (step.instruction || "").trim(),
-    target_file: (step.targetFile || "").trim(),
-    spec_file: (step.specFile || "").trim(),
-    on_success_next: step.onSuccessNext || "",
-    on_error_next: step.onErrorNext || "",
-    drain_before: Boolean(step.drainBefore),
-    final_step: Boolean(step.finalStep),
-    active: step.active !== false,
-  };
-}
 
 /** Finds an open canvas coordinate when adding a step via button while in free layout. */
 function findOpenCanvasSlot(layout, steps, boxes) {
@@ -1713,7 +1693,6 @@ function NewLoopForm({ busy, onCreate }) {
   const [maxAttempts, setMaxAttempts] = useState("3");
   const [drainSettle, setDrainSettle] = useState("");
   const [drainTimeout, setDrainTimeout] = useState("");
-  const [startTaskConsumer, setStartTaskConsumer] = useState(false);
   const [formError, setFormError] = useState("");
 
   async function submit(event) {
@@ -1734,7 +1713,6 @@ function NewLoopForm({ busy, onCreate }) {
       max_attempts: Math.max(1, Number(maxAttempts) || 1),
       drain_settle_ms: numberOrNull(drainSettle),
       drain_timeout_ms: numberOrNull(drainTimeout),
-      start_task_consumer: startTaskConsumer,
     });
     if (created) {
       setName("");
@@ -1823,16 +1801,6 @@ function NewLoopForm({ busy, onCreate }) {
                 />
               </label>
             </div>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                checked={startTaskConsumer}
-                onChange={(event) =>
-                  setStartTaskConsumer(event.target.checked)
-                }
-              />
-              Start in-process task consumer
-            </label>
           </details>
           {formError && (
             <p className="form-error" role="alert">
@@ -3397,9 +3365,6 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
   const [drainTimeout, setDrainTimeout] = useState(
     loop.drainTimeoutMs == null ? "" : String(loop.drainTimeoutMs),
   );
-  const [startTaskConsumer, setStartTaskConsumer] = useState(
-    Boolean(loop.startTaskConsumer),
-  );
   const [active, setActive] = useState(loop.active !== false);
   const [formError, setFormError] = useState("");
 
@@ -3416,7 +3381,6 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
       max_attempts: Math.max(1, Number(maxAttempts) || 1),
       drain_settle_ms: numberOrNull(drainSettle),
       drain_timeout_ms: numberOrNull(drainTimeout),
-      start_task_consumer: startTaskConsumer,
       active,
     });
   }
@@ -3489,14 +3453,6 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
               />
             </label>
           </div>
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={startTaskConsumer}
-              onChange={(event) => setStartTaskConsumer(event.target.checked)}
-            />
-            Start in-process task consumer
-          </label>
         </fieldset>
         {formError && (
           <p className="form-error" role="alert">
@@ -4062,6 +4018,7 @@ export default function LoopPage({
   });
   const [undoStack, setUndoStack] = useState([]);
   const [stepsLoading, setStepsLoading] = useState(false);
+  const [loopRuns, setLoopRuns] = useState([]);
   const [selectedStepKey, setSelectedStepKey] = useState(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState(null);
   const [showLoopSettings, setShowLoopSettings] = useState(false);
@@ -4232,6 +4189,28 @@ export default function LoopPage({
     };
   }, [apiBase, selectedName, sandboxMode]);
 
+  // Recent executions of the selected loop (read-only status).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      if (sandboxMode || !selectedName) {
+        setLoopRuns([]);
+        return;
+      }
+      try {
+        const runs = await listLoopRuns(apiBase, selectedName);
+        if (!cancelled) setLoopRuns(asArray(runs));
+      } catch {
+        if (!cancelled) setLoopRuns([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBase, selectedName, sandboxMode]);
+
   function refresh() {
     if (
       isDirty &&
@@ -4346,7 +4325,6 @@ export default function LoopPage({
         maxAttempts: payload.max_attempts ?? 3,
         drainSettleMs: payload.drain_settle_ms ?? null,
         drainTimeoutMs: payload.drain_timeout_ms ?? null,
-        startTaskConsumer: Boolean(payload.start_task_consumer),
         active: true,
       };
       setLoops((prev) =>
@@ -4393,7 +4371,6 @@ export default function LoopPage({
       maxAttempts: payload.max_attempts,
       drainSettleMs: payload.drain_settle_ms,
       drainTimeoutMs: payload.drain_timeout_ms,
-      startTaskConsumer: payload.start_task_consumer,
       active: payload.active,
     };
     setLoops((prev) =>
@@ -4689,77 +4666,29 @@ export default function LoopPage({
         }
       }
 
-      const savedByKey = new Map(
-        workingSavedSteps.map((s) => [s.stepKey, s]),
+      // 2. Atomically replace every step in one call, so a failure
+      // leaves the previously saved set intact.
+      const syncedSteps = await replaceLoopSteps(
+        apiBase,
+        currentSavedLoop.name,
+        steps.map((draftStep) => ({
+          step_key: draftStep.stepKey,
+          name: (draftStep.name || "").trim(),
+          agent_name: (draftStep.agentName || "").trim(),
+          role: roleValue(draftStep.role),
+          step_order: Math.max(0, Number(draftStep.stepOrder) || 0),
+          instruction: (draftStep.instruction || "").trim(),
+          target_file: (draftStep.targetFile || "").trim(),
+          spec_file: (draftStep.specFile || "").trim(),
+          on_success_next: draftStep.onSuccessNext || null,
+          on_error_next: draftStep.onErrorNext || null,
+          drain_before: Boolean(draftStep.drainBefore),
+          final_step: Boolean(draftStep.finalStep),
+          active: draftStep.active !== false,
+        })),
       );
-      const draftByKey = new Map(steps.map((s) => [s.stepKey, s]));
-
-      // 2. Delete removed steps
-      for (const oldStep of workingSavedSteps) {
-        if (!draftByKey.has(oldStep.stepKey)) {
-          await deleteLoopStep(apiBase, currentSavedLoop.name, oldStep.stepKey);
-          workingSavedSteps = workingSavedSteps.filter(
-            (s) => s.stepKey !== oldStep.stepKey,
-          );
-        }
-      }
-
-      // 3. Create newly added steps first (so other steps' routes can reference them)
-      for (const draftStep of steps) {
-        if (!savedByKey.has(draftStep.stepKey)) {
-          const created = await addLoopStep(apiBase, currentSavedLoop.name, {
-            step_key: draftStep.stepKey,
-            name: (draftStep.name || "").trim(),
-            agent_name: (draftStep.agentName || "").trim(),
-            role: roleValue(draftStep.role),
-            step_order: Math.max(0, Number(draftStep.stepOrder) || 0),
-            instruction: (draftStep.instruction || "").trim(),
-            target_file: (draftStep.targetFile || "").trim(),
-            spec_file: (draftStep.specFile || "").trim(),
-            on_success_next: draftStep.onSuccessNext || null,
-            on_error_next: draftStep.onErrorNext || null,
-            drain_before: Boolean(draftStep.drainBefore),
-            final_step: Boolean(draftStep.finalStep),
-            active: draftStep.active !== false,
-          });
-          let synced = created || draftStep;
-          if (
-            JSON.stringify(canonicalStep(synced)) !==
-            JSON.stringify(canonicalStep(draftStep))
-          ) {
-            const patched = await updateLoopStep(
-              apiBase,
-              currentSavedLoop.name,
-              draftStep.stepKey,
-              stepToUpdatePayload(draftStep),
-            );
-            if (patched) synced = patched;
-          }
-          workingSavedSteps.push(synced);
-          savedByKey.set(draftStep.stepKey, synced);
-        }
-      }
-
-      // 4. Update modified existing steps
-      for (const draftStep of steps) {
-        const oldStep = savedByKey.get(draftStep.stepKey);
-        if (
-          oldStep &&
-          JSON.stringify(canonicalStep(draftStep)) !==
-            JSON.stringify(canonicalStep(oldStep))
-        ) {
-          const updatedStep = await updateLoopStep(
-            apiBase,
-            currentSavedLoop.name,
-            draftStep.stepKey,
-            stepToUpdatePayload(draftStep),
-          );
-          if (updatedStep) {
-            workingSavedSteps = workingSavedSteps.map((s) =>
-              s.stepKey === draftStep.stepKey ? updatedStep : s,
-            );
-          }
-        }
+      if (syncedSteps) {
+        workingSavedSteps = cloneSteps(syncedSteps);
       }
 
       // 5. Persist card layout to localStorage
@@ -4877,6 +4806,17 @@ export default function LoopPage({
                 {activeStepCount} active step{activeStepCount === 1 ? "" : "s"} ·{" "}
                 {steps.length} total
                 {sandboxMode ? " · Local preview" : ""}
+              </p>
+            )}
+            {selectedLoop && !sandboxMode && loopRuns.length > 0 && (
+              <p className="context tabular">
+                Recent runs:{" "}
+                {loopRuns.slice(0, 3).map((run) => (
+                  <span key={run.loopRunId} className="mini" title={run.loopRunId}>
+                    {run.status}
+                    {run.currentStepKey ? ` @ ${run.currentStepKey}` : ""} ·{" "}
+                  </span>
+                ))}
               </p>
             )}
           </div>

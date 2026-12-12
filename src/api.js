@@ -695,6 +695,19 @@ export async function deleteLoopStep(base, name, key) {
   );
 }
 
+/** Atomically replaces every step of a loop (the editor's save). */
+export async function replaceLoopSteps(base, name, rows) {
+  return request(base, `${LOOPS}/${encodeURIComponent(name)}/steps`, {
+    method: "PUT",
+    body: JSON.stringify(rows),
+  });
+}
+
+/** Recent executions of a loop with derived status (read-only). */
+export async function listLoopRuns(base, name) {
+  return request(base, `${LOOPS}/${encodeURIComponent(name)}/runs`);
+}
+
 // --- Task graph (/api/graph, /api/sessions/{id}/tasks, /api/tasks/{id}) ---
 
 function graphQuery(limit) {
