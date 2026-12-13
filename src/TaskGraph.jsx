@@ -231,8 +231,47 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                 <div><dt>Tier</dt><dd>{detail.topicTier ?? "—"}</dd></div>
                 <div><dt>Provider / model</dt><dd>{[detail.provider, detail.model].filter(Boolean).join(" / ") || "—"}</dd></div>
                 <div><dt>Depth</dt><dd>{detail.continuationDepth ?? 0}</dd></div>
-                <div><dt>Parent task</dt><dd className="mono">{detail.parentTaskId || "—"}</dd></div>
-                <div><dt>Project / session</dt><dd className="mono">{[detail.projectId, detail.sessionId].filter(Boolean).join(" / ") || "—"}</dd></div>
+                <div>
+                  <dt>Parent task</dt>
+                  <dd>
+                    <span className="mono">{detail.parentTaskId || "—"}</span>
+                    {detail.parentTaskId && (
+                      <button
+                        type="button"
+                        className={`mini tg-copy-btn${copiedKey === "parent-id" ? " is-copied" : ""}`}
+                        onClick={() => void copyField(detail.parentTaskId, "parent-id")}
+                      >
+                        {copiedKey === "parent-id" ? "Copied!" : "Copy"}
+                      </button>
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Project / session</dt>
+                  <dd>
+                    <span className="mono">
+                      {[detail.projectId, detail.sessionId].filter(Boolean).join(" / ") || "—"}
+                    </span>
+                    {detail.projectId && (
+                      <button
+                        type="button"
+                        className={`mini tg-copy-btn${copiedKey === "project-id" ? " is-copied" : ""}`}
+                        onClick={() => void copyField(detail.projectId, "project-id")}
+                      >
+                        {copiedKey === "project-id" ? "Copied!" : "Copy project"}
+                      </button>
+                    )}
+                    {detail.sessionId && (
+                      <button
+                        type="button"
+                        className={`mini tg-copy-btn${copiedKey === "session-id" ? " is-copied" : ""}`}
+                        onClick={() => void copyField(detail.sessionId, "session-id")}
+                      >
+                        {copiedKey === "session-id" ? "Copied!" : "Copy session"}
+                      </button>
+                    )}
+                  </dd>
+                </div>
                 <div><dt>Created</dt><dd>{displayDateTime(detail.createdAt) || "—"}</dd></div>
                 <div><dt>Updated</dt><dd>{displayDateTime(detail.updatedAt) || "—"}</dd></div>
               </dl>
@@ -329,6 +368,18 @@ export default function TaskGraph({ apiBase, health }) {
   const [sessionsLoadingId, setSessionsLoadingId] = useState(null);
   const [sessionsError, setSessionsError] = useState("");
   const [drillSession, setDrillSession] = useState(null);
+  const [copiedSessionId, setCopiedSessionId] = useState(false);
+  const copySessionId = useCallback(async (id) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(id);
+      }
+      setCopiedSessionId(true);
+      window.setTimeout(() => setCopiedSessionId(false), 1500);
+    } catch {
+      // Clipboard unavailable.
+    }
+  }, []);
   const [sessionTasks, setSessionTasks] = useState([]);
   const [tasksLoading, setTasksLoading] = useState(false);
   const [tasksError, setTasksError] = useState("");
@@ -1063,6 +1114,14 @@ export default function TaskGraph({ apiBase, health }) {
                   </h3>
                   <p className="muted">
                     {drillSession.projectName} · <span className="mono">{truncateLabel(drillSession.id, 22)}</span>
+                    {" "}
+                    <button
+                      type="button"
+                      className={`mini tg-copy-btn${copiedSessionId ? " is-copied" : ""}`}
+                      onClick={() => void copySessionId(drillSession.id)}
+                    >
+                      {copiedSessionId ? "Copied!" : "Copy session ID"}
+                    </button>
                   </p>
                 </div>
               </div>

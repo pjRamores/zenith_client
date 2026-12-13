@@ -377,6 +377,7 @@ function App() {
   const [selectedMessage, setSelectedMessage] = useState(null);
   const [showFullMessage, setShowFullMessage] = useState(false);
   const [fullMessageText, setFullMessageText] = useState("");
+  const [fullMessageTaskId, setFullMessageTaskId] = useState("");
   const [fullMessageLoading, setFullMessageLoading] = useState(false);
   const [fullMessageError, setFullMessageError] = useState("");
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -1088,6 +1089,7 @@ function App() {
     setFullMessageLoading(true);
     setFullMessageError("");
     setFullMessageText("");
+    setFullMessageTaskId(taskId || "");
     try {
       const body = await listTaskResult(apiBaseRef.current, taskId);
       const raw = body && typeof body.result === "string" ? body.result : "";
@@ -2207,9 +2209,19 @@ function App() {
                       <h3>Full message</h3>
                       <p className="muted mono loop-modal-subtitle">
                         Stored reply from this run
+                        {fullMessageTaskId ? ` · ${fullMessageTaskId}` : ""}
                       </p>
                     </div>
                     <div className="loop-modal-actions">
+                      {!fullMessageLoading && !fullMessageError && fullMessageTaskId && (
+                        <button
+                          type="button"
+                          className={`mini${copiedKey === "full-message-id" ? " is-copied" : ""}`}
+                          onClick={() => void copyText(fullMessageTaskId, "full-message-id")}
+                        >
+                          {copiedKey === "full-message-id" ? "Copied!" : "Copy task ID"}
+                        </button>
+                      )}
                       {!fullMessageLoading && !fullMessageError && fullMessageText && (
                         <button
                           type="button"
