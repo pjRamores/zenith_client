@@ -38,9 +38,17 @@ function capText(text) {
     ? { text: value.slice(0, DISPLAY_CAP), truncated: true }
     : { text: value, truncated: false };
 }
+function prettyJson(text) {
+  if (!text) return text;
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+}
 function bodyText(value) {
   if (value == null) return "";
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return prettyJson(value);
   try {
     return JSON.stringify(value, null, 2);
   } catch {
@@ -49,11 +57,11 @@ function bodyText(value) {
 }
 function resultText(value) {
   if (value == null) return "";
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return prettyJson(value);
   if (typeof value === "object") {
-    if (typeof value.result === "string") return value.result;
-    if (typeof value.text === "string") return value.text;
-    if (typeof value.body === "string") return value.body;
+    if (typeof value.result === "string") return prettyJson(value.result);
+    if (typeof value.text === "string") return prettyJson(value.text);
+    if (typeof value.body === "string") return prettyJson(value.body);
   }
   return bodyText(value);
 }
