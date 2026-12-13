@@ -17,27 +17,33 @@ const DISPLAY_CAP = 32000;
 function asArray(value) {
   return Array.isArray(value) ? value : [];
 }
+
 function errorText(error) {
   return error?.message || "Request failed.";
 }
+
 function isMissingApi(error) {
   return [404, 405, 501, 503].includes(error?.status);
 }
+
 function truncateLabel(text, max = 34) {
   const value = String(text ?? "");
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
+
 function displayDateTime(iso) {
   if (!iso) return "";
   const at = new Date(iso);
   return Number.isNaN(at.getTime()) ? String(iso) : at.toLocaleString();
 }
+
 function capText(text) {
   const value = String(text ?? "");
   return value.length > DISPLAY_CAP
     ? { text: value.slice(0, DISPLAY_CAP), truncated: true }
     : { text: value, truncated: false };
 }
+
 function prettyJson(text) {
   if (!text) return text;
   try {
@@ -46,6 +52,7 @@ function prettyJson(text) {
     return text;
   }
 }
+
 function bodyText(value) {
   if (value == null) return "";
   if (typeof value === "string") return prettyJson(value);
@@ -55,6 +62,7 @@ function bodyText(value) {
     return String(value);
   }
 }
+
 function resultText(value) {
   if (value == null) return "";
   if (typeof value === "string") return prettyJson(value);
@@ -65,17 +73,34 @@ function resultText(value) {
   }
   return bodyText(value);
 }
-function statusBadge(status) {
+
+function statusCategory(status) {
   const value = String(status || "").toUpperCase();
-  if (value === "COMPLETED" || value === "SUCCEEDED") return "badge badge-on";
-  if (value === "FAILED" || value === "ERROR") return "badge badge-off";
-  if (value === "PROCESSING" || value === "RUNNING") return "badge tg-badge-warn";
+  if (value === "COMPLETED" || value === "SUCCEEDED") return "done";
+  if (value === "FAILED" || value === "ERROR") return "failed";
+  if (value === "PROCESSING" || value === "RUNNING") return "active";
+  return "queued";
+}
+
+function statusBadge(status) {
+  const cat = statusCategory(status);
+  if (cat === "done") return "badge badge-on";
+  if (cat === "failed") return "badge badge-off";
+  if (cat === "active") return "badge tg-badge-warn";
   return "badge badge-muted";
 }
+
 function isTerminal(status) {
   return ["COMPLETED", "FAILED", "SUCCEEDED", "ERROR"].includes(
     String(status || "").toUpperCase(),
   );
+}
+
+function distributedPortY(y, height, index, count) {
+  if (count <= 1) return y + height / 2;
+  const pad = 16;
+  const span = Math.max(8, height - pad * 2);
+  return y + pad + (span * index) / (count - 1);
 }
 
 function TaskDetailDrawer({ apiBase, taskId, onClose }) {
@@ -85,6 +110,12 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   const [fullResult, setFullResult] = useState(null);
   const [fullLoading, setFullLoading] = useState(false);
   const [fullError, setFullError] = useState("");
+  const [copiedKey, setCopiedKey] = useState(null);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -112,6 +143,26 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
       cancelled = true;
     };
   }, [apiBase, taskId]);
+
+  const copyField = useCallback(async (text, key) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      setCopiedKey(key);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1500);
+    } catch {
+      // Clipboard unavailable.
+    }
+  }, []);
 
   const loadFullResult = useCallback(async () => {
     setFullLoading(true);
@@ -145,13 +196,25 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="audit-drawer">
+      <div className="audit-drawer tg-drawer">
         <div className="audit-drawer-head">
-          <div>
+          <div className="tg-drawer-title-wrap">
             <h3>{detail?.agentName || "Task"}</h3>
-            <p className="audit-drawer-subtitle mono">{taskId}</p>
+            <div className="tg-drawer-id-row">
+              <span className="audit-drawer-subtitle mono">{taskId}</span>
+              <button
+                type="button"
+                className={`mini tg-copy-btn${copiedKey === "id" ? " is-copied" : ""}`}
+                onClick={() => void copyField(String(taskId), "id")}
+              >
+                {copiedKey === "id" ? "Copied!" : "Copy ID"}
+              </button>
+            </div>
           </div>
           <div className="audit-drawer-actions">
+            {detail?.status && (
+              <span className={statusBadge(detail.status)}>{detail.status}</span>
+            )}
             <button type="button" className="mini" onClick={onClose}>
               Close
             </button>
@@ -164,7 +227,6 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
             <section>
               <h4>Overview</h4>
               <dl className="tg-fields tabular">
-                <div><dt>Status</dt><dd><span className={statusBadge(detail.status)}>{detail.status || "—"}</span></dd></div>
                 <div><dt>Agent</dt><dd>{detail.agentName || "—"}</dd></div>
                 <div><dt>Tier</dt><dd>{detail.topicTier ?? "—"}</dd></div>
                 <div><dt>Provider / model</dt><dd>{[detail.provider, detail.model].filter(Boolean).join(" / ") || "—"}</dd></div>
@@ -176,7 +238,18 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
               </dl>
             </section>
             <section>
-              <h4>User prompt</h4>
+              <div className="tg-section-head">
+                <h4>User prompt</h4>
+                {payload.text && (
+                  <button
+                    type="button"
+                    className={`mini tg-copy-btn${copiedKey === "prompt" ? " is-copied" : ""}`}
+                    onClick={() => void copyField(payload.text, "prompt")}
+                  >
+                    {copiedKey === "prompt" ? "Copied!" : "Copy"}
+                  </button>
+                )}
+              </div>
               {payload.text ? (
                 <pre className="tg-pre">{payload.text}</pre>
               ) : (
@@ -185,23 +258,55 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
               {payloadTruncated && <p className="muted">Payload truncated at 32k characters.</p>}
             </section>
             <section>
-              <h4>Result</h4>
+              <div className="tg-section-head">
+                <h4>Result</h4>
+                <div className="tg-section-actions">
+                  {result.text && (
+                    <button
+                      type="button"
+                      className={`mini tg-copy-btn${copiedKey === "result" ? " is-copied" : ""}`}
+                      onClick={() => void copyField(result.text, "result")}
+                    >
+                      {copiedKey === "result" ? "Copied!" : "Copy"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="mini"
+                    disabled={fullLoading}
+                    onClick={() => void loadFullResult()}
+                  >
+                    {fullLoading ? "Loading…" : "Load full result"}
+                  </button>
+                </div>
+              </div>
               {result.text ? (
                 <pre className="tg-pre">{result.text}</pre>
               ) : (
                 <p className="muted">No result recorded yet.</p>
               )}
               {resultTruncated && <p className="muted">Result truncated at 32k characters.</p>}
-              <button type="button" className="mini" disabled={fullLoading} onClick={() => void loadFullResult()}>
-                {fullLoading ? "Loading…" : "Load full result"}
-              </button>
               {fullError && <p className="error">{fullError}</p>}
             </section>
             <section>
-              <h4>Grouped fields</h4>
+              <h4>Execution metrics</h4>
               <dl className="tg-fields tabular">
-                <div><dt>Tokens (in / out / cached)</dt><dd>{tokens ? `${tokens.input ?? 0} / ${tokens.output ?? 0} / ${tokens.cached ?? 0}` : "—"}</dd></div>
-                <div><dt>Loop binding</dt><dd>{loop ? `${loop.id ?? ""} · run ${loop.runId ?? ""} · step ${loop.stepKey ?? ""} · attempt ${loop.attempt ?? ""}` : "—"}</dd></div>
+                <div>
+                  <dt>Tokens (in / out / cached)</dt>
+                  <dd>
+                    {tokens
+                      ? `${Number(tokens.input ?? 0).toLocaleString()} / ${Number(tokens.output ?? 0).toLocaleString()} / ${Number(tokens.cached ?? 0).toLocaleString()}`
+                      : "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Loop binding</dt>
+                  <dd>
+                    {loop
+                      ? `${loop.id ?? ""} · run ${loop.runId ?? ""} · step ${loop.stepKey ?? ""} · attempt ${loop.attempt ?? ""}`
+                      : "—"}
+                  </dd>
+                </div>
               </dl>
             </section>
           </div>
@@ -214,19 +319,22 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
 export default function TaskGraph({ apiBase, health }) {
   const [snapshot, setSnapshot] = useState(null);
   const [status, setStatus] = useState("loading");
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
-  const [expandedId, setExpandedId] = useState(null);
-  const [clusterOpen, setClusterOpen] = useState(false);
+  const [selectedProjectId, setSelectedProjectId] = useState(null);
+  const [selectedAccountId, setSelectedAccountId] = useState(null);
+  const [hoveredConnectorKey, setHoveredConnectorKey] = useState(null);
   const [sessionsByProject, setSessionsByProject] = useState({});
+  const [sessionsLoadingId, setSessionsLoadingId] = useState(null);
   const [sessionsError, setSessionsError] = useState("");
   const [drillSession, setDrillSession] = useState(null);
   const [sessionTasks, setSessionTasks] = useState([]);
   const [tasksLoading, setTasksLoading] = useState(false);
   const [tasksError, setTasksError] = useState("");
+  const [taskFilter, setTaskFilter] = useState("all");
   const [selectedTaskId, setSelectedTaskId] = useState(null);
   const [settled, setSettled] = useState([]);
-  const rootRef = useRef(null);
   const snapshotRef = useRef(null);
   const loadRef = useRef(0);
   const lastSeenRef = useRef(0);
@@ -236,8 +344,9 @@ export default function TaskGraph({ apiBase, health }) {
     drillRef.current = drillSession;
   }, [drillSession]);
 
-  const fetchSnapshot = useCallback(async () => {
+  const fetchSnapshot = useCallback(async ({ manual = false } = {}) => {
     const requestId = ++loadRef.current;
+    if (manual) setRefreshing(true);
     try {
       const data = await getGraphSnapshot(apiBase, SNAPSHOT_LIMIT);
       if (requestId !== loadRef.current) return;
@@ -258,6 +367,10 @@ export default function TaskGraph({ apiBase, health }) {
       } else {
         setStatus("unreachable");
         setError(errorText(err));
+      }
+    } finally {
+      if (manual && requestId === loadRef.current) {
+        setRefreshing(false);
       }
     }
   }, [apiBase]);
@@ -299,14 +412,18 @@ export default function TaskGraph({ apiBase, health }) {
             lastSeenRef.current = Date.now();
             setStale(false);
             if (type === "heartbeat") return;
-            const settled = (type === "task.updated" || type === "task.created")
+            const settledTask = (type === "task.updated" || type === "task.created")
               && data && isTerminal(data.status) && data.account;
-            if (settled) {
+            if (settledTask) {
               setSettled((prev) => [
                 ...prev.filter((item) => item.taskId !== data.taskId),
                 {
-                  taskId: data.taskId, projectId: data.projectId, agentName: data.agentName || "agent",
-                  status: data.status, account: data.account, model: data.model,
+                  taskId: data.taskId,
+                  projectId: data.projectId,
+                  agentName: data.agentName || "agent",
+                  status: data.status,
+                  account: data.account,
+                  model: data.model,
                 },
               ]);
             }
@@ -338,37 +455,52 @@ export default function TaskGraph({ apiBase, health }) {
     };
   }, [apiBase, fetchSnapshot, fetchSessionTasks]);
 
-  // Collapse the expanded project on outside click.
-  useEffect(() => {
-    if (!expandedId) return undefined;
-    const onClick = (event) => {
-      if (rootRef.current && event.target instanceof Element && !rootRef.current.contains(event.target)) {
-        setExpandedId(null);
-        setClusterOpen(false);
-      }
-    };
-    window.addEventListener("click", onClick);
-    return () => window.removeEventListener("click", onClick);
-  }, [expandedId]);
-
-  const openProject = useCallback(
-    async (projectId) => {
-      setExpandedId(projectId);
-      setClusterOpen(false);
-      if (sessionsByProject[projectId]) return;
+  const loadProjectSessions = useCallback(
+    async (projectId, { force = false } = {}) => {
+      if (!force && sessionsByProject[projectId]) return;
+      setSessionsLoadingId(projectId);
+      setSessionsError("");
       try {
         const data = await listGraphProjectSessions(apiBase, projectId, 50);
-        setSessionsByProject((prev) => ({ ...prev, [projectId]: asArray(data?.sessions ?? data) }));
-        setSessionsError("");
+        setSessionsByProject((prev) => ({
+          ...prev,
+          [projectId]: asArray(data?.sessions ?? data),
+        }));
       } catch (err) {
         setSessionsError(errorText(err));
+      } finally {
+        setSessionsLoadingId((current) => (current === projectId ? null : current));
       }
     },
     [apiBase, sessionsByProject],
   );
 
+  const selectProject = useCallback(
+    (projectId) => {
+      setSelectedAccountId(null);
+      setDrillSession(null);
+      setTaskFilter("all");
+      if (selectedProjectId === projectId) {
+        setSelectedProjectId(null);
+        return;
+      }
+      setSelectedProjectId(projectId);
+      void loadProjectSessions(projectId);
+    },
+    [selectedProjectId, loadProjectSessions],
+  );
+
+  const selectAccount = useCallback((accountId) => {
+    setSelectedProjectId(null);
+    setDrillSession(null);
+    setSelectedAccountId((prev) => (prev === accountId ? null : accountId));
+  }, []);
+
   const openSession = useCallback(
     (project, session) => {
+      setSelectedProjectId(project.id);
+      setSelectedAccountId(null);
+      setTaskFilter("all");
       setDrillSession({ ...session, projectName: project.name, projectId: project.id });
       setTasksLoading(true);
       void fetchSessionTasks(session.id);
@@ -397,214 +529,754 @@ export default function TaskGraph({ apiBase, health }) {
     return list;
   }, [snapshot, projects, settled]);
 
-  const layout = useMemo(() => {
-    const projectX = 16;
-    const projectW = 330;
-    const accountX = 654;
-    const accountW = 310;
-    const projectHeights = projects.map((project) => {
-      const expanded = project.id === expandedId;
-      const sessions = sessionsByProject[project.id] || [];
-      const visible = expanded ? (clusterOpen ? sessions : sessions.slice(0, 2)) : [];
-      return expanded ? 62 + Math.max(1, visible.length) * 26 + (sessions.length > 2 && !clusterOpen ? 26 : 0) + 8 : 58;
-    });
-    const projectY = (index) =>
-      16 + projectHeights.slice(0, index).reduce((sum, h) => sum + h + 18, 0);
-    const projectBoxes = projects.map((project, index) => {
-      const expanded = project.id === expandedId;
-      const sessions = sessionsByProject[project.id] || [];
-      const visible = expanded ? (clusterOpen ? sessions : sessions.slice(0, 2)) : [];
-      return { project, x: projectX, y: projectY(index), w: projectW, h: projectHeights[index], expanded, sessions, visible };
-    });
-    const accountBoxes = accounts.map((account, index) => ({
-      account,
-      x: accountX,
-      y: 16 + index * (54 + 18),
-      w: accountW,
-      h: 54,
-    }));
-    const projectsBottom = projectBoxes.length
-      ? projectBoxes[projectBoxes.length - 1].y + projectBoxes[projectBoxes.length - 1].h + 16
-      : 16;
-    const accountsBottom = accountBoxes.length
-      ? accountBoxes[accountBoxes.length - 1].y + accountBoxes[accountBoxes.length - 1].h + 16
-      : 16;
-    const height = Math.max(projectsBottom, accountsBottom, 140);
-    const connectors = [];
-    const addConnector = (projectBox, taskId, agentName, model, taskStatus, accountId) => {
-      const target = accountBoxes.find((box) => box.account.id === accountId);
-      if (!target) return;
-      const sx = projectBox.x + projectBox.w;
-      const sy = projectBox.y + 28;
-      const tx = target.x;
-      const ty = target.y + target.h / 2;
-      const midX = (sx + tx) / 2;
-      const names = [agentName, model].filter(Boolean);
-      connectors.push({
-        key: `${projectBox.project.id}-${taskId}`,
-        path: `M ${sx} ${sy} C ${midX} ${sy}, ${midX} ${ty}, ${tx} ${ty}`,
-        labelX: midX,
-        labelY: (sy + ty) / 2 - 6,
-        label: names.length ? names.join(" · ") : "agent",
-        agentName: agentName || "agent",
-        status: taskStatus,
-      });
-    };
-    for (const box of projectBoxes) {
-      for (const task of asArray(box.project.runningTasks)) {
-        if (task.account) addConnector(box, task.taskId, task.agentName, task.model, task.status, task.account.id);
+  const rawTasks = useMemo(() => {
+    const items = [];
+    const seen = new Set();
+    for (const project of projects) {
+      for (const task of asArray(project.runningTasks)) {
+        const key = `${project.id}-${task.taskId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({
+          key,
+          taskId: task.taskId,
+          projectId: project.id,
+          projectName: project.name,
+          agentName: task.agentName || "agent",
+          model: task.model || "",
+          status: task.status || "PROCESSING",
+          account: task.account || null,
+          settled: false,
+        });
       }
     }
     for (const item of settled) {
-      const box = projectBoxes.find((entry) => entry.project.id === item.projectId);
-      if (box && item.account) addConnector(box, item.taskId, item.agentName, item.model, item.status, item.account.id);
+      const key = `${item.projectId}-${item.taskId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const proj = projects.find((entry) => entry.id === item.projectId);
+      items.push({
+        key,
+        taskId: item.taskId,
+        projectId: item.projectId,
+        projectName: proj?.name || item.projectId,
+        agentName: item.agentName || "agent",
+        model: item.model || "",
+        status: item.status || "COMPLETED",
+        account: item.account || null,
+        settled: true,
+      });
     }
-    return { projectBoxes, accountBoxes, connectors, height, width: 980 };
-  }, [projects, accounts, expandedId, sessionsByProject, clusterOpen, settled]);
+    return items;
+  }, [projects, settled]);
+
+  const layout = useMemo(() => {
+    const width = 820;
+    const projectX = 16;
+    const projectW = 248;
+    const accountX = 556;
+    const accountW = 248;
+    const nodeH = 62;
+    const rowGap = 14;
+
+    const projectBoxes = projects.map((project, index) => ({
+      project,
+      x: projectX,
+      y: 34 + index * (nodeH + rowGap),
+      w: projectW,
+      h: nodeH,
+    }));
+
+    const accountBoxes = accounts.map((account, index) => ({
+      account,
+      x: accountX,
+      y: 34 + index * (nodeH + rowGap),
+      w: accountW,
+      h: nodeH,
+    }));
+
+    const projectsBottom = projectBoxes.length
+      ? projectBoxes[projectBoxes.length - 1].y + nodeH + 18
+      : 96;
+    const accountsBottom = accountBoxes.length
+      ? accountBoxes[accountBoxes.length - 1].y + nodeH + 18
+      : 96;
+
+    // Count outgoing edges per project, incoming edges per account, and parallel edges per pair.
+    const linkedTasks = rawTasks.filter(
+      (task) =>
+        task.account &&
+        projectBoxes.some((box) => box.project.id === task.projectId) &&
+        accountBoxes.some((box) => box.account.id === task.account.id),
+    );
+
+    const outTotals = new Map();
+    const inTotals = new Map();
+    const pairTotals = new Map();
+    for (const task of linkedTasks) {
+      outTotals.set(task.projectId, (outTotals.get(task.projectId) || 0) + 1);
+      inTotals.set(task.account.id, (inTotals.get(task.account.id) || 0) + 1);
+      const pairKey = `${task.projectId}::${task.account.id}`;
+      pairTotals.set(pairKey, (pairTotals.get(pairKey) || 0) + 1);
+    }
+
+    const outSeen = new Map();
+    const inSeen = new Map();
+    const pairSeen = new Map();
+
+    const connectors = linkedTasks.map((task) => {
+      const source = projectBoxes.find((box) => box.project.id === task.projectId);
+      const target = accountBoxes.find((box) => box.account.id === task.account.id);
+      const outIdx = outSeen.get(task.projectId) || 0;
+      outSeen.set(task.projectId, outIdx + 1);
+      const inIdx = inSeen.get(task.account.id) || 0;
+      inSeen.set(task.account.id, inIdx + 1);
+
+      const pairKey = `${task.projectId}::${task.account.id}`;
+      const pairIdx = pairSeen.get(pairKey) || 0;
+      pairSeen.set(pairKey, pairIdx + 1);
+      const pairCount = pairTotals.get(pairKey) || 1;
+      const laneOffset = (pairIdx - (pairCount - 1) / 2) * 28;
+
+      const sx = source.x + source.w;
+      const sy = distributedPortY(source.y, source.h, outIdx, outTotals.get(task.projectId) || 1);
+      const tx = target.x;
+      const ty = distributedPortY(target.y, target.h, inIdx, inTotals.get(task.account.id) || 1);
+
+      const midX = (sx + tx) / 2;
+      const ctrl1X = midX - 24;
+      const ctrl2X = midX + 24;
+      const ctrlYOffset = laneOffset * 0.9;
+      const path = `M ${sx} ${sy} C ${ctrl1X} ${sy + ctrlYOffset}, ${ctrl2X} ${ty + ctrlYOffset}, ${tx} ${ty}`;
+
+      const names = [task.agentName, task.model].filter(Boolean);
+      const displayLabel = truncateLabel(names.length ? names.join(" · ") : "agent", 24);
+      const labelW = Math.min(184, Math.max(66, displayLabel.length * 6.4 + 16));
+      const labelX = midX;
+      const labelY = (sy + ty) / 2 + laneOffset * 0.72;
+
+      return {
+        key: task.key,
+        taskId: task.taskId,
+        projectId: task.projectId,
+        accountId: task.account.id,
+        path,
+        sx,
+        sy,
+        tx,
+        ty,
+        labelX,
+        labelY,
+        labelW,
+        label: displayLabel,
+        fullLabel: names.join(" · ") || "agent",
+        agentName: task.agentName,
+        status: task.status,
+      };
+    });
+
+    const maxLabelY = connectors.reduce((max, item) => Math.max(max, item.labelY + 20), 0);
+    const height = Math.max(projectsBottom, accountsBottom, maxLabelY, 168);
+
+    return { projectBoxes, accountBoxes, connectors, width, height };
+  }, [projects, accounts, rawTasks]);
+
+  const activeSelectionProject = useMemo(
+    () => projects.find((p) => p.id === selectedProjectId) || null,
+    [projects, selectedProjectId],
+  );
+  const activeSelectionAccount = useMemo(
+    () => accounts.find((a) => a.id === selectedAccountId) || null,
+    [accounts, selectedAccountId],
+  );
+
+  const hasFocusFilter = Boolean(selectedProjectId || selectedAccountId || hoveredConnectorKey);
+
+  const focusedProjectIds = useMemo(() => {
+    const set = new Set();
+    if (selectedProjectId) set.add(selectedProjectId);
+    if (selectedAccountId) {
+      for (const c of layout.connectors) {
+        if (c.accountId === selectedAccountId) set.add(c.projectId);
+      }
+    }
+    if (hoveredConnectorKey) {
+      const hit = layout.connectors.find((c) => c.key === hoveredConnectorKey);
+      if (hit) set.add(hit.projectId);
+    }
+    return set;
+  }, [selectedProjectId, selectedAccountId, hoveredConnectorKey, layout.connectors]);
+
+  const focusedAccountIds = useMemo(() => {
+    const set = new Set();
+    if (selectedAccountId) set.add(selectedAccountId);
+    if (selectedProjectId) {
+      for (const c of layout.connectors) {
+        if (c.projectId === selectedProjectId) set.add(c.accountId);
+      }
+    }
+    if (hoveredConnectorKey) {
+      const hit = layout.connectors.find((c) => c.key === hoveredConnectorKey);
+      if (hit) set.add(hit.accountId);
+    }
+    return set;
+  }, [selectedProjectId, selectedAccountId, hoveredConnectorKey, layout.connectors]);
+
+  const isConnectorFocused = useCallback(
+    (connector) => {
+      if (!hasFocusFilter) return true;
+      if (hoveredConnectorKey) return connector.key === hoveredConnectorKey;
+      if (selectedProjectId && connector.projectId === selectedProjectId) return true;
+      if (selectedAccountId && connector.accountId === selectedAccountId) return true;
+      return false;
+    },
+    [hasFocusFilter, hoveredConnectorKey, selectedProjectId, selectedAccountId],
+  );
+
+  const activeRunningCount = useMemo(
+    () => projects.reduce((sum, item) => sum + asArray(item.runningTasks).length, 0),
+    [projects],
+  );
+
+  const filteredSessionTasks = useMemo(() => {
+    if (taskFilter === "all") return sessionTasks;
+    return sessionTasks.filter((task) => statusCategory(task.status) === taskFilter);
+  }, [sessionTasks, taskFilter]);
+
+  const accountTasks = useMemo(() => {
+    if (!selectedAccountId) return [];
+    return rawTasks.filter((task) => task.account?.id === selectedAccountId);
+  }, [rawTasks, selectedAccountId]);
 
   if (status === "loading" && !snapshot) {
-    return <div className="tg-page"><p className="muted">Loading task graph…</p></div>;
+    return (
+      <div className="tg-page">
+        <div className="tg-empty-panel">
+          <p className="muted">Loading task graph…</p>
+        </div>
+      </div>
+    );
   }
   if (status === "unavailable" && !snapshot) {
     return (
       <div className="tg-page">
-        <h2>Task Graph</h2>
-        <p className="muted">Task graph is not available on this backend (the graph endpoints are missing).</p>
+        <div className="tg-empty-panel">
+          <h2>Task Graph</h2>
+          <p className="muted">
+            Task graph is not available on this backend (the graph endpoints are missing).
+          </p>
+        </div>
       </div>
     );
   }
   if (status === "unreachable" && !snapshot) {
     return (
       <div className="tg-page">
-        <h2>Task Graph</h2>
-        <p className="error">{error || "Could not load the task graph."}</p>
-        <button type="button" className="mini" onClick={() => void fetchSnapshot()}>Retry</button>
+        <div className="tg-empty-panel">
+          <h2>Task Graph</h2>
+          <p className="error">{error || "Could not load the task graph."}</p>
+          <button type="button" className="mini" onClick={() => void fetchSnapshot({ manual: true })}>
+            Retry
+          </button>
+        </div>
       </div>
     );
   }
 
+  const selectedSessions = activeSelectionProject
+    ? sessionsByProject[activeSelectionProject.id] || []
+    : [];
+  const isSessionsLoading = Boolean(
+    activeSelectionProject && sessionsLoadingId === activeSelectionProject.id,
+  );
+
   return (
-    <div className="tg-page" ref={rootRef}>
+    <div className="tg-page">
       <div className="tg-head">
         <div>
           <h2>Task Graph</h2>
-          <p className="muted">Projects on the left, provider accounts on the right. Select a project to expand its sessions.</p>
-        </div>
-        <button type="button" className="mini" onClick={() => void fetchSnapshot()}>Refresh</button>
-      </div>
-      {health?.state === "down" && <p className="error">API unreachable — showing the last snapshot if available.</p>}
-      {stale && snapshot && (
-        <p className="tg-stale" role="status">Live updates stale — showing the last snapshot. Reconnecting…</p>
-      )}
-      {drillSession ? (
-        <section className="tg-panel" aria-label="Session tasks">
-          <div className="tg-drill-head">
-            <button type="button" className="mini" onClick={() => setDrillSession(null)}>← Back</button>
-            <div>
-              <h3>{drillSession.name || drillSession.id}</h3>
-              <p className="muted">{drillSession.projectName} · <span className="mono">{drillSession.id}</span></p>
-            </div>
+          <div className="tg-summary-meta tabular">
+            <span>
+              {projects.length} {projects.length === 1 ? "project" : "projects"}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {activeRunningCount} active {activeRunningCount === 1 ? "task" : "tasks"}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {accounts.length} {accounts.length === 1 ? "account" : "accounts"}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="tg-live-status">
+              <span
+                className={`dot ${
+                  health?.state === "down"
+                    ? "dot-down"
+                    : stale
+                      ? "dot-checking"
+                      : "dot-ok"
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {health?.state === "down"
+                  ? "API unreachable"
+                  : stale
+                    ? "Reconnecting…"
+                    : "Live updates"}
+              </span>
+            </span>
           </div>
-          {tasksLoading && <p className="muted">Loading tasks…</p>}
-          {tasksError && <p className="error">{tasksError}</p>}
-          {!tasksLoading && sessionTasks.length === 0 && <p className="muted">No tasks in this session yet.</p>}
-          <ul className="tg-task-list">
-            {sessionTasks.slice(0, SESSION_TASK_LIMIT).map((task) => (
-              <li key={task.taskId}>
-                <button type="button" className="tg-task-row" onClick={() => setSelectedTaskId(task.taskId)}>
-                  <span className={statusBadge(task.status)}>{task.status || "QUEUED"}</span>
-                  <span className="tg-task-agent">{task.agentName || "agent"}</span>
-                  {task.topicTier != null && <span className="badge badge-muted tabular">tier {task.topicTier}</span>}
-                  {task.continuationDepth != null && <span className="badge badge-muted tabular">depth {task.continuationDepth}</span>}
-                  {task.parentTaskId && <span className="badge badge-muted mono">parent {truncateLabel(task.parentTaskId, 18)}</span>}
-                  {task.model && <span className="muted">{task.model}</span>}
-                  <span className="muted tabular">{displayDateTime(task.createdAt)}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : (
-        <section className="tg-panel" aria-label="Task graph">
-          {projects.length === 0 && <p className="muted">No projects to show yet.</p>}
-          <svg className="tg-svg" viewBox={`0 0 ${layout.width} ${layout.height}`} role="img" aria-label="Project to LLM instance graph" width="100%">
-            {layout.connectors.map((connector) => (
-              <g key={connector.key}>
-                <path
-                  d={connector.path}
-                  className={`tg-connector${String(connector.status).toUpperCase() === "PROCESSING" ? " tg-connector-pulse" : ""}${isTerminal(connector.status) ? " tg-connector-settled" : ""}`}
-                  fill="none"
-                />
-                <text x={connector.labelX} y={connector.labelY} textAnchor="middle" className="tg-connector-label">
-                  <title>{connector.agentName}</title>
-                  {truncateLabel(connector.label, 26)}
+        </div>
+        <div className="tg-head-actions">
+          <div className="tg-legend" aria-label="Connection legend">
+            <span className="tg-legend-item">
+              <span className="tg-legend-swatch is-active" aria-hidden="true" />
+              Active
+            </span>
+            <span className="tg-legend-item">
+              <span className="tg-legend-swatch is-settled" aria-hidden="true" />
+              Settled
+            </span>
+          </div>
+          <button
+            type="button"
+            className="ghost tg-refresh-btn"
+            disabled={refreshing}
+            onClick={() => void fetchSnapshot({ manual: true })}
+          >
+            <svg
+              className={refreshing ? "tg-spin" : ""}
+              viewBox="0 0 16 16"
+              width="13"
+              height="13"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
+              <polyline points="13.8 2.4 13.8 5.2 11 5.2" />
+            </svg>
+            <span>{refreshing ? "Refreshing…" : "Refresh"}</span>
+          </button>
+        </div>
+      </div>
+
+      {health?.state === "down" && (
+        <p className="error">API unreachable — showing the last snapshot if available.</p>
+      )}
+      {stale && snapshot && (
+        <p className="tg-stale" role="status">
+          Live updates paused — showing the last snapshot while reconnecting.
+        </p>
+      )}
+
+      <div className="tg-workspace">
+        <section className="tg-panel tg-canvas-panel" aria-label="Task routing graph">
+          {projects.length === 0 && accounts.length === 0 ? (
+            <div className="tg-canvas-empty">
+              <p className="muted">No active projects or provider accounts recorded yet.</p>
+            </div>
+          ) : (
+            <div className="tg-svg-scroll">
+              <svg
+                className="tg-svg"
+                viewBox={`0 0 ${layout.width} ${layout.height}`}
+                role="img"
+                aria-label="Project to provider account routing graph"
+              >
+                <text x={18} y={20} className="tg-col-label">
+                  Projects
                 </text>
-              </g>
-            ))}
-            {layout.projectBoxes.map((box) => (
-              <g key={box.project.id}>
-                <rect x={box.x} y={box.y} width={box.w} height={box.h} rx="8" className="tg-node tg-node-project" onClick={() => void openProject(box.project.id)} />
-                <text x={box.x + 14} y={box.y + 24} className="tg-node-title" onClick={() => void openProject(box.project.id)}>
-                  <title>{box.project.name}</title>
-                  {truncateLabel(box.project.name, 36)}
+                <text x={layout.width / 2} y={20} textAnchor="middle" className="tg-col-label">
+                  Active & recent routes
                 </text>
-                <text x={box.x + 14} y={box.y + 44} className="tg-node-sub">
-                  {asArray(box.project.runningTasks).length} running · {displayDateTime(box.project.lastActiveAt) || "—"}
+                <text x={558} y={20} className="tg-col-label">
+                  Provider accounts
                 </text>
-                {box.expanded &&
-                  box.visible.map((session, index) => {
-                    const sy = box.y + 62 + index * 26;
-                    return (
-                      <g key={session.id} className="tg-session-row" onClick={(event) => { event.stopPropagation(); openSession(box.project, session); }}>
-                        <circle cx={box.x + 20} cy={sy + 8} r="4" className={session.running ? "tg-dot-running" : "tg-dot-idle"} />
-                        <text x={box.x + 32} y={sy + 12} className="tg-session-name">
-                          <title>{session.name}</title>
-                          {truncateLabel(session.name || session.id, 38)}
-                        </text>
-                      </g>
-                    );
-                  })}
-                {box.expanded && box.sessions.length > 2 && !clusterOpen && (
-                  <g className="tg-session-row" onClick={(event) => { event.stopPropagation(); setClusterOpen(true); }}>
-                    <circle cx={box.x + 20} cy={box.y + 62 + box.visible.length * 26 + 8} r="5" className="tg-cluster-dot" />
-                    <text x={box.x + 32} y={box.y + 62 + box.visible.length * 26 + 12} className="tg-session-name">
-                      +{box.sessions.length - 2} more
-                    </text>
-                  </g>
-                )}
-                {box.expanded && (
-                  <text x={box.x + box.w - 14} y={box.y + 24} textAnchor="end" className="tg-node-sub tg-collapse" onClick={(event) => { event.stopPropagation(); setExpandedId(null); setClusterOpen(false); }}>
-                    ✕
-                  </text>
-                )}
-              </g>
-            ))}
-            {layout.accountBoxes.map((box) => (
-              <g key={box.account.id}>
-                <rect x={box.x} y={box.y} width={box.w} height={box.h} rx="8" className="tg-node tg-node-instance" />
-                <text x={box.x + 14} y={box.y + 23} className="tg-node-title">
-                  <title>{box.account.provider || ""}</title>
-                  {truncateLabel(box.account.provider || "provider", 34)}
-                </text>
-                <text x={box.x + 14} y={box.y + 41} className="tg-node-sub">
-                  <title>{box.account.endpoint || ""}</title>
-                  {truncateLabel([box.account.account, box.account.endpoint].filter(Boolean).join(" · "), 40)}
-                </text>
-              </g>
-            ))}
-          </svg>
-          {sessionsError && <p className="error">{sessionsError}</p>}
-          {expandedId && (
-            <button type="button" className="mini" onClick={() => { setExpandedId(null); setClusterOpen(false); }}>
-              ← Back (collapse)
-            </button>
+
+                {layout.connectors.map((connector) => {
+                  const focused = isConnectorFocused(connector);
+                  const pulsing = String(connector.status).toUpperCase() === "PROCESSING";
+                  const terminal = isTerminal(connector.status);
+                  return (
+                    <g
+                      key={connector.key}
+                      className={`tg-connector-group${focused ? "" : " is-dimmed"}${hoveredConnectorKey === connector.key ? " is-hovered" : ""}`}
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`Inspect task ${connector.fullLabel}`}
+                      onMouseEnter={() => setHoveredConnectorKey(connector.key)}
+                      onMouseLeave={() => setHoveredConnectorKey(null)}
+                      onClick={() => setSelectedTaskId(connector.taskId)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          setSelectedTaskId(connector.taskId);
+                        }
+                      }}
+                    >
+                      <title>{`${connector.fullLabel} (${connector.status}) — click for details`}</title>
+                      <path d={connector.path} className="tg-connector-hit" fill="none" />
+                      <path
+                        d={connector.path}
+                        className={`tg-connector${pulsing ? " tg-connector-pulse" : ""}${terminal ? " tg-connector-settled" : ""}`}
+                        fill="none"
+                      />
+                      <circle
+                        cx={connector.sx}
+                        cy={connector.sy}
+                        r="3"
+                        className={`tg-port${pulsing ? " is-active" : ""}`}
+                      />
+                      <circle
+                        cx={connector.tx}
+                        cy={connector.ty}
+                        r="3"
+                        className={`tg-port${pulsing ? " is-active" : ""}`}
+                      />
+                      <rect
+                        x={connector.labelX - connector.labelW / 2}
+                        y={connector.labelY - 10}
+                        width={connector.labelW}
+                        height={20}
+                        rx="4"
+                        className="tg-connector-plate"
+                      />
+                      <text
+                        x={connector.labelX}
+                        y={connector.labelY + 3.5}
+                        textAnchor="middle"
+                        className="tg-connector-label"
+                      >
+                        {connector.label}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {layout.projectBoxes.map((box) => {
+                  const selected = selectedProjectId === box.project.id;
+                  const highlighted = !hasFocusFilter || focusedProjectIds.has(box.project.id);
+                  const runningCount = asArray(box.project.runningTasks).length;
+                  return (
+                    <g
+                      key={box.project.id}
+                      className={`tg-node-group${selected ? " is-selected" : ""}${highlighted ? "" : " is-dimmed"}`}
+                      tabIndex={0}
+                      role="button"
+                      aria-pressed={selected}
+                      aria-label={`Project ${box.project.name}, ${runningCount} running`}
+                      onClick={() => selectProject(box.project.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          selectProject(box.project.id);
+                        }
+                      }}
+                    >
+                      <title>{box.project.name}</title>
+                      <rect
+                        x={box.x}
+                        y={box.y}
+                        width={box.w}
+                        height={box.h}
+                        rx="8"
+                        className="tg-node tg-node-project"
+                      />
+                      <circle
+                        cx={box.x + 16}
+                        cy={box.y + 22}
+                        r="4"
+                        className={runningCount > 0 ? "tg-dot-running" : "tg-dot-idle"}
+                      />
+                      <text x={box.x + 27} y={box.y + 26} className="tg-node-title">
+                        {truncateLabel(box.project.name, 25)}
+                      </text>
+                      <text x={box.x + 16} y={box.y + 45} className="tg-node-sub tabular">
+                        {runningCount} running · {displayDateTime(box.project.lastActiveAt) || "idle"}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {layout.accountBoxes.map((box) => {
+                  const selected = selectedAccountId === box.account.id;
+                  const highlighted = !hasFocusFilter || focusedAccountIds.has(box.account.id);
+                  return (
+                    <g
+                      key={box.account.id}
+                      className={`tg-node-group${selected ? " is-selected" : ""}${highlighted ? "" : " is-dimmed"}`}
+                      tabIndex={0}
+                      role="button"
+                      aria-pressed={selected}
+                      aria-label={`Provider account ${box.account.provider || "provider"} ${box.account.account || ""}`}
+                      onClick={() => selectAccount(box.account.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          selectAccount(box.account.id);
+                        }
+                      }}
+                    >
+                      <title>{[box.account.provider, box.account.account, box.account.endpoint].filter(Boolean).join(" · ")}</title>
+                      <rect
+                        x={box.x}
+                        y={box.y}
+                        width={box.w}
+                        height={box.h}
+                        rx="8"
+                        className="tg-node tg-node-instance"
+                      />
+                      <text x={box.x + 14} y={box.y + 25} className="tg-node-title">
+                        {truncateLabel(box.account.provider || "provider", 26)}
+                      </text>
+                      <text x={box.x + 14} y={box.y + 44} className="tg-node-sub">
+                        {truncateLabel([box.account.account, box.account.endpoint].filter(Boolean).join(" · ") || "default", 32)}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
           )}
         </section>
-      )}
+
+        <aside className="tg-panel tg-inspector" aria-label="Graph inspector">
+          {drillSession ? (
+            <div className="tg-inspector-body">
+              <div className="tg-inspector-head">
+                <button
+                  type="button"
+                  className="mini"
+                  onClick={() => setDrillSession(null)}
+                >
+                  ← Sessions
+                </button>
+                <div className="tg-inspector-titles">
+                  <h3 title={drillSession.name || drillSession.id}>
+                    {drillSession.name || drillSession.id}
+                  </h3>
+                  <p className="muted">
+                    {drillSession.projectName} · <span className="mono">{truncateLabel(drillSession.id, 22)}</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="tg-filter-bar" role="group" aria-label="Filter session tasks">
+                {[
+                  { id: "all", label: "All" },
+                  { id: "active", label: "Active" },
+                  { id: "done", label: "Done" },
+                  { id: "failed", label: "Failed" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`tg-filter-btn${taskFilter === opt.id ? " is-active" : ""}`}
+                    aria-pressed={taskFilter === opt.id}
+                    onClick={() => setTaskFilter(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {tasksLoading && <p className="muted">Loading tasks…</p>}
+              {tasksError && <p className="error">{tasksError}</p>}
+              {!tasksLoading && sessionTasks.length === 0 && (
+                <p className="muted">No tasks in this session yet.</p>
+              )}
+              {!tasksLoading && sessionTasks.length > 0 && filteredSessionTasks.length === 0 && (
+                <p className="muted">No tasks match the selected filter.</p>
+              )}
+
+              <ul className="tg-task-list">
+                {filteredSessionTasks.slice(0, SESSION_TASK_LIMIT).map((task) => (
+                  <li key={task.taskId}>
+                    <button
+                      type="button"
+                      className="tg-task-row"
+                      onClick={() => setSelectedTaskId(task.taskId)}
+                    >
+                      <div className="tg-task-row-top">
+                        <span className="tg-task-agent">{task.agentName || "agent"}</span>
+                        <span className={statusBadge(task.status)}>{task.status || "QUEUED"}</span>
+                      </div>
+                      <div className="tg-task-row-meta tabular">
+                        {task.model && <span>{task.model}</span>}
+                        {task.topicTier != null && <span>tier {task.topicTier}</span>}
+                        {task.continuationDepth != null && <span>depth {task.continuationDepth}</span>}
+                        {task.parentTaskId && (
+                          <span className="mono">parent {truncateLabel(task.parentTaskId, 14)}</span>
+                        )}
+                        {task.createdAt && <span>{displayDateTime(task.createdAt)}</span>}
+                      </div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : activeSelectionProject ? (
+            <div className="tg-inspector-body">
+              <div className="tg-inspector-head">
+                <div className="tg-inspector-titles">
+                  <h3 title={activeSelectionProject.name}>{activeSelectionProject.name}</h3>
+                  <p className="muted tabular">
+                    {asArray(activeSelectionProject.runningTasks).length} active ·{" "}
+                    {selectedSessions.length} {selectedSessions.length === 1 ? "session" : "sessions"}
+                  </p>
+                </div>
+                <div className="tg-inspector-actions">
+                  <button
+                    type="button"
+                    className="mini"
+                    onClick={() => void loadProjectSessions(activeSelectionProject.id, { force: true })}
+                  >
+                    Reload
+                  </button>
+                  <button
+                    type="button"
+                    className="mini"
+                    onClick={() => setSelectedProjectId(null)}
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              {isSessionsLoading && <p className="muted">Loading sessions…</p>}
+              {sessionsError && <p className="error">{sessionsError}</p>}
+              {!isSessionsLoading && !sessionsError && selectedSessions.length === 0 && (
+                <p className="muted">No sessions recorded for this project yet.</p>
+              )}
+
+              <ul className="tg-session-list">
+                {selectedSessions.map((session) => (
+                  <li key={session.id}>
+                    <button
+                      type="button"
+                      className="tg-session-card"
+                      onClick={() => openSession(activeSelectionProject, session)}
+                    >
+                      <span
+                        className={`dot ${session.running ? "dot-ok" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <div className="tg-session-card-main">
+                        <span className="tg-session-card-name">
+                          {session.name || session.id}
+                        </span>
+                        <span className="tg-session-card-meta tabular">
+                          {session.running ? "Running" : "Idle"}
+                          {session.lastActiveAt ? ` · ${displayDateTime(session.lastActiveAt)}` : ""}
+                        </span>
+                      </div>
+                      <span className="tg-session-arrow" aria-hidden="true">→</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : activeSelectionAccount ? (
+            <div className="tg-inspector-body">
+              <div className="tg-inspector-head">
+                <div className="tg-inspector-titles">
+                  <h3>{activeSelectionAccount.provider || "Provider account"}</h3>
+                  <p className="muted">
+                    {[activeSelectionAccount.account, activeSelectionAccount.endpoint]
+                      .filter(Boolean)
+                      .join(" · ") || "Default account"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="mini"
+                  onClick={() => setSelectedAccountId(null)}
+                >
+                  Clear
+                </button>
+              </div>
+
+              {accountTasks.length === 0 ? (
+                <p className="muted">No active or recent tasks on this account in the current snapshot.</p>
+              ) : (
+                <ul className="tg-task-list">
+                  {accountTasks.map((task) => (
+                    <li key={task.key}>
+                      <button
+                        type="button"
+                        className="tg-task-row"
+                        onClick={() => setSelectedTaskId(task.taskId)}
+                      >
+                        <div className="tg-task-row-top">
+                          <span className="tg-task-agent">{task.agentName}</span>
+                          <span className={statusBadge(task.status)}>{task.status}</span>
+                        </div>
+                        <div className="tg-task-row-meta">
+                          <span>{task.projectName}</span>
+                          {task.model && <span>{task.model}</span>}
+                        </div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <div className="tg-inspector-body">
+              <div className="tg-inspector-head">
+                <div className="tg-inspector-titles">
+                  <h3>Live activity</h3>
+                  <p className="muted">
+                    Select a project to inspect sessions, a provider account to trace traffic, or any route below.
+                  </p>
+                </div>
+              </div>
+
+              {rawTasks.length === 0 ? (
+                <p className="muted">
+                  No running or recently settled tasks right now. Click any project on the graph to browse its session history.
+                </p>
+              ) : (
+                <ul className="tg-task-list">
+                  {rawTasks.map((task) => (
+                    <li key={task.key}>
+                      <button
+                        type="button"
+                        className="tg-task-row"
+                        onClick={() => setSelectedTaskId(task.taskId)}
+                      >
+                        <div className="tg-task-row-top">
+                          <span className="tg-task-agent">{task.agentName}</span>
+                          <span className={statusBadge(task.status)}>{task.status}</span>
+                        </div>
+                        <div className="tg-task-row-meta">
+                          <span>{task.projectName}</span>
+                          {task.model && <span>{task.model}</span>}
+                          {task.account?.provider && <span>{task.account.provider}</span>}
+                        </div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </aside>
+      </div>
+
       {selectedTaskId && (
-        <TaskDetailDrawer apiBase={apiBase} taskId={selectedTaskId} onClose={() => setSelectedTaskId(null)} />
+        <TaskDetailDrawer
+          apiBase={apiBase}
+          taskId={selectedTaskId}
+          onClose={() => setSelectedTaskId(null)}
+        />
       )}
     </div>
   );
 }
-
