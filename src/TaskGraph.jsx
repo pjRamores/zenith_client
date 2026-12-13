@@ -573,7 +573,11 @@ export default function TaskGraph({ apiBase, health }) {
                 </text>
                 <text x={box.x + 14} y={box.y + 41} className="tg-node-sub">
                   <title>{box.instance.endpoint || ""}</title>
-                  {truncateLabel([box.instance.provider, box.instance.endpoint].filter(Boolean).join(" · "), 40)}
+                  {truncateLabel(
+                    [box.instance.provider, box.instance.model, box.instance.idle ? "idle" : null]
+                      .filter(Boolean).join(" · "),
+                    40,
+                  )}
                 </text>
               </g>
             ))}
