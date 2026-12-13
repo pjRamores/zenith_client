@@ -717,7 +717,7 @@ function graphQuery(limit) {
   return query ? `?${query}` : "";
 }
 
-/** First-paint snapshot: active projects (or recent fallback) + instances. */
+/** First-paint snapshot: active projects (or recent fallback) + provider accounts. */
 export async function getGraphSnapshot(base, limit = 20) {
   return request(base, `/api/graph/snapshot${graphQuery(limit)}`);
 }

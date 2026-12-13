@@ -299,10 +299,15 @@ export default function TaskGraph({ apiBase, health }) {
             lastSeenRef.current = Date.now();
             setStale(false);
             if (type === "heartbeat") return;
-            if ((type === "task.updated" || type === "task.created") && data && isTerminal(data.status) && data.instance) {
+            const settled = (type === "task.updated" || type === "task.created")
+              && data && isTerminal(data.status) && data.account;
+            if (settled) {
               setSettled((prev) => [
                 ...prev.filter((item) => item.taskId !== data.taskId),
-                { taskId: data.taskId, projectId: data.projectId, agentName: data.agentName || "agent", status: data.status, instance: data.instance },
+                {
+                  taskId: data.taskId, projectId: data.projectId, agentName: data.agentName || "agent",
+                  status: data.status, account: data.account, model: data.model,
+                },
               ]);
             }
             if (debounce) window.clearTimeout(debounce);
@@ -372,21 +377,21 @@ export default function TaskGraph({ apiBase, health }) {
   );
 
   const projects = asArray(snapshot?.projects);
-  const instances = useMemo(() => {
-    const list = asArray(snapshot?.instances).slice();
+  const accounts = useMemo(() => {
+    const list = asArray(snapshot?.accounts).slice();
     const known = new Set(list.map((item) => item.id));
     for (const project of projects) {
       for (const task of asArray(project.runningTasks)) {
-        if (task.instance && !known.has(task.instance.id)) {
-          known.add(task.instance.id);
-          list.push({ ...task.instance, provider: task.instance.provider || "instance" });
+        if (task.account && !known.has(task.account.id)) {
+          known.add(task.account.id);
+          list.push(task.account);
         }
       }
     }
     for (const item of settled) {
-      if (item.instance && !known.has(item.instance.id)) {
-        known.add(item.instance.id);
-        list.push(item.instance);
+      if (item.account && !known.has(item.account.id)) {
+        known.add(item.account.id);
+        list.push(item.account);
       }
     }
     return list;
@@ -395,8 +400,8 @@ export default function TaskGraph({ apiBase, health }) {
   const layout = useMemo(() => {
     const projectX = 16;
     const projectW = 330;
-    const instanceX = 654;
-    const instanceW = 310;
+    const accountX = 654;
+    const accountW = 310;
     const projectHeights = projects.map((project) => {
       const expanded = project.id === expandedId;
       const sessions = sessionsByProject[project.id] || [];
@@ -411,49 +416,51 @@ export default function TaskGraph({ apiBase, health }) {
       const visible = expanded ? (clusterOpen ? sessions : sessions.slice(0, 2)) : [];
       return { project, x: projectX, y: projectY(index), w: projectW, h: projectHeights[index], expanded, sessions, visible };
     });
-    const instanceBoxes = instances.map((instance, index) => ({
-      instance,
-      x: instanceX,
+    const accountBoxes = accounts.map((account, index) => ({
+      account,
+      x: accountX,
       y: 16 + index * (54 + 18),
-      w: instanceW,
+      w: accountW,
       h: 54,
     }));
     const projectsBottom = projectBoxes.length
       ? projectBoxes[projectBoxes.length - 1].y + projectBoxes[projectBoxes.length - 1].h + 16
       : 16;
-    const instancesBottom = instanceBoxes.length
-      ? instanceBoxes[instanceBoxes.length - 1].y + instanceBoxes[instanceBoxes.length - 1].h + 16
+    const accountsBottom = accountBoxes.length
+      ? accountBoxes[accountBoxes.length - 1].y + accountBoxes[accountBoxes.length - 1].h + 16
       : 16;
-    const height = Math.max(projectsBottom, instancesBottom, 140);
+    const height = Math.max(projectsBottom, accountsBottom, 140);
     const connectors = [];
-    const addConnector = (projectBox, taskId, agentName, taskStatus, instanceId) => {
-      const target = instanceBoxes.find((box) => box.instance.id === instanceId);
+    const addConnector = (projectBox, taskId, agentName, model, taskStatus, accountId) => {
+      const target = accountBoxes.find((box) => box.account.id === accountId);
       if (!target) return;
       const sx = projectBox.x + projectBox.w;
       const sy = projectBox.y + 28;
       const tx = target.x;
       const ty = target.y + target.h / 2;
       const midX = (sx + tx) / 2;
+      const names = [agentName, model].filter(Boolean);
       connectors.push({
         key: `${projectBox.project.id}-${taskId}`,
         path: `M ${sx} ${sy} C ${midX} ${sy}, ${midX} ${ty}, ${tx} ${ty}`,
         labelX: midX,
         labelY: (sy + ty) / 2 - 6,
+        label: names.length ? names.join(" · ") : "agent",
         agentName: agentName || "agent",
         status: taskStatus,
       });
     };
     for (const box of projectBoxes) {
       for (const task of asArray(box.project.runningTasks)) {
-        if (task.instance) addConnector(box, task.taskId, task.agentName, task.status, task.instance.id);
+        if (task.account) addConnector(box, task.taskId, task.agentName, task.model, task.status, task.account.id);
       }
     }
     for (const item of settled) {
       const box = projectBoxes.find((entry) => entry.project.id === item.projectId);
-      if (box && item.instance) addConnector(box, item.taskId, item.agentName, item.status, item.instance.id);
+      if (box && item.account) addConnector(box, item.taskId, item.agentName, item.model, item.status, item.account.id);
     }
-    return { projectBoxes, instanceBoxes, connectors, height, width: 980 };
-  }, [projects, instances, expandedId, sessionsByProject, clusterOpen, settled]);
+    return { projectBoxes, accountBoxes, connectors, height, width: 980 };
+  }, [projects, accounts, expandedId, sessionsByProject, clusterOpen, settled]);
 
   if (status === "loading" && !snapshot) {
     return <div className="tg-page"><p className="muted">Loading task graph…</p></div>;
@@ -481,7 +488,7 @@ export default function TaskGraph({ apiBase, health }) {
       <div className="tg-head">
         <div>
           <h2>Task Graph</h2>
-          <p className="muted">Projects on the left, LLM instances on the right. Select a project to expand its sessions.</p>
+          <p className="muted">Projects on the left, provider accounts on the right. Select a project to expand its sessions.</p>
         </div>
         <button type="button" className="mini" onClick={() => void fetchSnapshot()}>Refresh</button>
       </div>
@@ -510,7 +517,7 @@ export default function TaskGraph({ apiBase, health }) {
                   {task.topicTier != null && <span className="badge badge-muted tabular">tier {task.topicTier}</span>}
                   {task.continuationDepth != null && <span className="badge badge-muted tabular">depth {task.continuationDepth}</span>}
                   {task.parentTaskId && <span className="badge badge-muted mono">parent {truncateLabel(task.parentTaskId, 18)}</span>}
-                  {task.instance?.name && <span className="muted">{task.instance.name}</span>}
+                  {task.model && <span className="muted">{task.model}</span>}
                   <span className="muted tabular">{displayDateTime(task.createdAt)}</span>
                 </button>
               </li>
@@ -530,7 +537,7 @@ export default function TaskGraph({ apiBase, health }) {
                 />
                 <text x={connector.labelX} y={connector.labelY} textAnchor="middle" className="tg-connector-label">
                   <title>{connector.agentName}</title>
-                  {truncateLabel(connector.agentName, 26)}
+                  {truncateLabel(connector.label, 26)}
                 </text>
               </g>
             ))}
@@ -572,20 +579,16 @@ export default function TaskGraph({ apiBase, health }) {
                 )}
               </g>
             ))}
-            {layout.instanceBoxes.map((box) => (
-              <g key={box.instance.id}>
+            {layout.accountBoxes.map((box) => (
+              <g key={box.account.id}>
                 <rect x={box.x} y={box.y} width={box.w} height={box.h} rx="8" className="tg-node tg-node-instance" />
                 <text x={box.x + 14} y={box.y + 23} className="tg-node-title">
-                  <title>{box.instance.name}</title>
-                  {truncateLabel(box.instance.name, 34)}
+                  <title>{box.account.provider || ""}</title>
+                  {truncateLabel(box.account.provider || "provider", 34)}
                 </text>
                 <text x={box.x + 14} y={box.y + 41} className="tg-node-sub">
-                  <title>{box.instance.endpoint || ""}</title>
-                  {truncateLabel(
-                    [box.instance.provider, box.instance.model, box.instance.idle ? "idle" : null]
-                      .filter(Boolean).join(" · "),
-                    40,
-                  )}
+                  <title>{box.account.endpoint || ""}</title>
+                  {truncateLabel([box.account.account, box.account.endpoint].filter(Boolean).join(" · "), 40)}
                 </text>
               </g>
             ))}
