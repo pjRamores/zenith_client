@@ -4609,6 +4609,28 @@ textarea:focus-visible,
   fill: var(--accent);
 }
 
+.tg-tooltip {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  max-width: 320px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+}
+
+.tg-tooltip-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tg-tooltip .mono,
+.tg-tooltip .tabular {
+  margin-top: 2px;
+}
+
 .tg-inspector {
   position: sticky;
   top: 73px;

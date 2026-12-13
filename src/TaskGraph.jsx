@@ -95,6 +95,28 @@ function isTerminal(status) {
     String(status || "").toUpperCase(),
   );
 }
+function formatElapsed(totalSeconds) {
+  const total = Math.max(0, Math.floor(totalSeconds));
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`;
+}
+function elapsedLabel(sinceIso, nowMs) {
+  if (!sinceIso) return "—";
+  const at = new Date(sinceIso).getTime();
+  if (Number.isNaN(at)) return "—";
+  return formatElapsed((nowMs - at) / 1000);
+}
+function longestElapsed(tasks, nowMs) {
+  let earliest = null;
+  for (const task of asArray(tasks)) {
+    if (!task.createdAt) continue;
+    const at = new Date(task.createdAt).getTime();
+    if (Number.isNaN(at)) continue;
+    if (earliest == null || at < earliest) earliest = at;
+  }
+  if (earliest == null) return null;
+  return formatElapsed((nowMs - earliest) / 1000);
+}
 
 function distributedPortY(y, height, index, count) {
   if (count <= 1) return y + height / 2;
@@ -386,6 +408,8 @@ export default function TaskGraph({ apiBase, health }) {
   const [taskFilter, setTaskFilter] = useState("all");
   const [selectedTaskId, setSelectedTaskId] = useState(null);
   const [settled, setSettled] = useState([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [hoverTip, setHoverTip] = useState(null);
   const snapshotRef = useRef(null);
   const loadRef = useRef(0);
   const lastSeenRef = useRef(0);
@@ -394,6 +418,11 @@ export default function TaskGraph({ apiBase, health }) {
   useEffect(() => {
     drillRef.current = drillSession;
   }, [drillSession]);
+
+  useEffect(() => {
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, []);
 
   const fetchSnapshot = useCallback(async ({ manual = false } = {}) => {
     const requestId = ++loadRef.current;
@@ -597,6 +626,7 @@ export default function TaskGraph({ apiBase, health }) {
           model: task.model || "",
           status: task.status || "PROCESSING",
           account: task.account || null,
+          createdAt: task.createdAt || null,
           settled: false,
         });
       }
@@ -711,6 +741,8 @@ export default function TaskGraph({ apiBase, health }) {
         taskId: task.taskId,
         projectId: task.projectId,
         accountId: task.account.id,
+        createdAt: task.createdAt || null,
+        model: task.model || null,
         path,
         sx,
         sy,
@@ -731,6 +763,13 @@ export default function TaskGraph({ apiBase, health }) {
 
     return { projectBoxes, accountBoxes, connectors, width, height };
   }, [projects, accounts, rawTasks]);
+
+  const hoveredConnector = hoverTip
+    ? layout.connectors.find((item) => item.key === hoverTip.key)
+    : null;
+  const showHoverTip = Boolean(
+    hoveredConnector && !isTerminal(hoveredConnector.status) && hoveredConnector.createdAt,
+  );
 
   const activeSelectionProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) || null,
@@ -961,8 +1000,21 @@ export default function TaskGraph({ apiBase, health }) {
                       tabIndex={0}
                       role="button"
                       aria-label={`Inspect task ${connector.fullLabel}`}
-                      onMouseEnter={() => setHoveredConnectorKey(connector.key)}
-                      onMouseLeave={() => setHoveredConnectorKey(null)}
+                      onMouseEnter={(event) => {
+                        setHoveredConnectorKey(connector.key);
+                        if (!terminal) {
+                          setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
+                        }
+                      }}
+                      onMouseMove={(event) => {
+                        if (!terminal) {
+                          setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
+                        }
+                      }}
+                      onMouseLeave={() => {
+                        setHoveredConnectorKey(null);
+                        setHoverTip(null);
+                      }}
                       onClick={() => setSelectedTaskId(connector.taskId)}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
@@ -1014,6 +1066,10 @@ export default function TaskGraph({ apiBase, health }) {
                   const selected = selectedProjectId === box.project.id;
                   const highlighted = !hasFocusFilter || focusedProjectIds.has(box.project.id);
                   const runningCount = asArray(box.project.runningTasks).length;
+                  const longest = runningCount > 0
+                    ? longestElapsed(box.project.runningTasks, nowMs)
+                    : null;
+                  const lastActive = displayDateTime(box.project.lastActiveAt) || "idle";
                   return (
                     <g
                       key={box.project.id}
@@ -1049,7 +1105,7 @@ export default function TaskGraph({ apiBase, health }) {
                         {truncateLabel(box.project.name, 25)}
                       </text>
                       <text x={box.x + 16} y={box.y + 45} className="tg-node-sub tabular">
-                        {runningCount} running · {displayDateTime(box.project.lastActiveAt) || "idle"}
+                        {runningCount} running · {longest ?? "—"} · {lastActive}
                       </text>
                     </g>
                   );
@@ -1093,6 +1149,17 @@ export default function TaskGraph({ apiBase, health }) {
                   );
                 })}
               </svg>
+              {showHoverTip && (
+                <div
+                  className="tg-tooltip"
+                  style={{ left: hoverTip.x + 14, top: hoverTip.y + 12 }}
+                  role="status"
+                >
+                  <div className="tg-tooltip-title">{hoveredConnector.agentName || "agent"}</div>
+                  <div className="muted mono">{hoveredConnector.model || "model unknown"}</div>
+                  <div className="tabular">{elapsedLabel(hoveredConnector.createdAt, nowMs)}</div>
+                </div>
+              )}
             </div>
           )}
         </section>
