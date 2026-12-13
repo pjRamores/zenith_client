@@ -131,6 +131,16 @@ function trimPreview(text) {
   return `…${text.slice(text.length - PREVIEW_LIMIT)}`;
 }
 
+/** Pretty-prints stored JSON replies; returns non-JSON text untouched. */
+function prettyJson(text) {
+  if (!text) return text;
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+}
+
 /** Label for a persisted progress row, whose body is the raw plan detail. */
 function progressBodyLabel(body) {
   const detail = (body || "").trim();
@@ -1080,7 +1090,8 @@ function App() {
     setFullMessageText("");
     try {
       const body = await listTaskResult(apiBaseRef.current, taskId);
-      setFullMessageText(body && typeof body.result === "string" ? body.result : "");
+      const raw = body && typeof body.result === "string" ? body.result : "";
+      setFullMessageText(prettyJson(raw));
     } catch (err) {
       setFullMessageError(err.message || "Could not load the full message.");
     } finally {
