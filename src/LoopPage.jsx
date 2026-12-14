@@ -4190,6 +4190,12 @@ export default function LoopPage({
   }, [apiBase, selectedName, sandboxMode]);
 
   // Recent executions of the selected loop (read-only status).
+  // A slow poll keeps running executions fresh, but only while the tab is visible and at least one loaded run is
+  // still non-terminal — settled loops never need refetching, so idle views cost nothing.
+  const runsRef = useRef([]);
+  useEffect(() => {
+    runsRef.current = loopRuns;
+  }, [loopRuns]);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -4206,8 +4212,21 @@ export default function LoopPage({
         if (!cancelled) setLoopRuns([]);
       }
     })();
+    const poll = window.setInterval(() => {
+      if (cancelled || document.hidden || sandboxMode || !selectedName) return;
+      const active = asArray(runsRef.current).some(
+        (run) => run && run.status !== "COMPLETED" && run.status !== "FAILED",
+      );
+      if (!active) return;
+      listLoopRuns(apiBase, selectedName)
+        .then((runs) => {
+          if (!cancelled) setLoopRuns(asArray(runs));
+        })
+        .catch(() => {});
+    }, 15000);
     return () => {
       cancelled = true;
+      window.clearInterval(poll);
     };
   }, [apiBase, selectedName, sandboxMode]);
 

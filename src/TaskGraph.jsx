@@ -95,6 +95,42 @@ function isTerminal(status) {
     String(status || "").toUpperCase(),
   );
 }
+/**
+ * Merges one task.created/task.updated event into a snapshot without refetching: upserts the running task
+ * (preserving fields the event doesn't carry, like createdAt) or drops it when terminal — terminal tasks live
+ * on in the settled list instead. Unknown projects and null snapshots are left for the next fetch.
+ */
+function mergeTaskEvent(prev, data) {
+  if (!prev || !data || !data.taskId || !data.projectId) return prev;
+  const terminal = isTerminal(data.status);
+  let changed = false;
+  const projects = asArray(prev.projects).map((project) => {
+    if (project.id !== data.projectId) return project;
+    const existing = asArray(project.runningTasks).find((task) => task.taskId === data.taskId);
+    const tasks = asArray(project.runningTasks).filter((task) => task.taskId !== data.taskId);
+    if (!terminal) {
+      tasks.unshift({
+        taskId: data.taskId,
+        agentName: data.agentName || existing?.agentName || "agent",
+        status: data.status || "PROCESSING",
+        account: data.account ?? existing?.account ?? null,
+        model: data.model ?? existing?.model ?? null,
+        createdAt: existing?.createdAt ?? null,
+      });
+    } else if (!existing && !data.account) {
+      return project;
+    }
+    changed = true;
+    return { ...project, runningTasks: tasks };
+  });
+  if (!changed) return prev;
+  // Mirror the server ordering: running projects first, each group by last activity desc.
+  const byActivity = (a, b) => String(b.lastActiveAt || "") < String(a.lastActiveAt || "") ? -1
+    : String(b.lastActiveAt || "") > String(a.lastActiveAt || "") ? 1 : 0;
+  const running = projects.filter((project) => asArray(project.runningTasks).length > 0).sort(byActivity);
+  const idle = projects.filter((project) => asArray(project.runningTasks).length === 0).sort(byActivity);
+  return { ...prev, projects: [...running, ...idle] };
+}
 function formatElapsed(totalSeconds) {
   const total = Math.max(0, Math.floor(totalSeconds));
   const pad = (n) => String(n).padStart(2, "0");
@@ -413,6 +449,7 @@ export default function TaskGraph({ apiBase, health }) {
   const snapshotRef = useRef(null);
   const loadRef = useRef(0);
   const lastSeenRef = useRef(0);
+  const sourceRef = useRef(null);
   const drillRef = useRef(null);
 
   useEffect(() => {
@@ -472,6 +509,9 @@ export default function TaskGraph({ apiBase, health }) {
 
   // Mount: refetch snapshot first, then connect SSE; close on unmount.
   // Polling fallback + heartbeat staleness run only while mounted.
+  // The 12s poll is strictly a fallback: while the SSE channel is healthy (recent frames, open source) and the tab
+  // is visible, live events own all updates and the poll stays quiet. It fires only when the stream goes stale,
+  // errors, or the tab was hidden (events may have been missed while throttled).
   useEffect(() => {
     let cancelled = false;
     let source = null;
@@ -487,42 +527,55 @@ export default function TaskGraph({ apiBase, health }) {
           onOpen: () => {
             lastSeenRef.current = Date.now();
             setStale(false);
+            sourceRef.current = source;
           },
           onEvent: ({ type, data }) => {
             lastSeenRef.current = Date.now();
             setStale(false);
             if (type === "heartbeat") return;
-            const settledTask = (type === "task.updated" || type === "task.created")
-              && data && isTerminal(data.status) && data.account;
-            if (settledTask) {
-              setSettled((prev) => [
-                ...prev.filter((item) => item.taskId !== data.taskId),
-                {
-                  taskId: data.taskId,
-                  projectId: data.projectId,
-                  agentName: data.agentName || "agent",
-                  status: data.status,
-                  account: data.account,
-                  model: data.model,
-                },
-              ]);
-            }
-            if (debounce) window.clearTimeout(debounce);
-            debounce = window.setTimeout(() => {
-              void fetchSnapshot();
+            if (type === "task.updated" || type === "task.created") {
+              if (data && isTerminal(data.status) && data.account) {
+                setSettled((prev) => [
+                  ...prev.filter((item) => item.taskId !== data.taskId),
+                  {
+                    taskId: data.taskId,
+                    projectId: data.projectId,
+                    agentName: data.agentName || "agent",
+                    status: data.status,
+                    account: data.account,
+                    model: data.model,
+                  },
+                ]);
+              }
+              setSnapshot((prev) => mergeTaskEvent(prev, data));
               const drill = drillRef.current;
               if (drill && (!data?.sessionId || data.sessionId === drill.id)) {
                 void fetchSessionTasks(drill.id);
               }
+              return;
+            }
+            setSessionsByProject({});
+            if (debounce) window.clearTimeout(debounce);
+            debounce = window.setTimeout(() => {
+              void fetchSnapshot();
+              const drill = drillRef.current;
+              if (drill) void fetchSessionTasks(drill.id);
             }, 400);
           },
-          onError: () => setStale(true),
+          onError: () => {
+            setStale(true);
+            sourceRef.current = null;
+          },
         });
       } catch {
         setStale(true);
       }
     })();
-    const poll = window.setInterval(() => void fetchSnapshot(), POLL_MS);
+    const poll = window.setInterval(() => {
+      if (document.hidden) return;
+      if (sourceRef.current && Date.now() - lastSeenRef.current < HEARTBEAT_STALE_MS) return;
+      void fetchSnapshot();
+    }, POLL_MS);
     const watchdog = window.setInterval(() => {
       if (Date.now() - lastSeenRef.current > HEARTBEAT_STALE_MS) setStale(true);
     }, 5000);
@@ -531,6 +584,7 @@ export default function TaskGraph({ apiBase, health }) {
       if (debounce) window.clearTimeout(debounce);
       window.clearInterval(poll);
       window.clearInterval(watchdog);
+      sourceRef.current = null;
       if (source) source.close();
     };
   }, [apiBase, fetchSnapshot, fetchSessionTasks]);
