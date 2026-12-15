@@ -1852,6 +1852,24 @@ function App() {
                   </article>
                 ))}
               {sending &&
+                liveBubbles?.snapshot?.groups?.length > 0 &&
+                (liveBubbles.sessionId == null ||
+                  liveBubbles.sessionId === activeSessionId) &&
+                liveBubbles.snapshot.groups.every(
+                  (group) => group.complete,
+                ) && (
+                  <article className="msg msg-assistant">
+                    <div className="bubble progress is-current">
+                      <span className="loader-dots" aria-hidden="true">
+                        <span />
+                        <span />
+                        <span />
+                      </span>
+                      <span>Working…</span>
+                    </div>
+                  </article>
+                )}
+              {sending &&
                 waiting &&
                 (waiting.sessionId == null ||
                   waiting.sessionId === activeSessionId) &&
