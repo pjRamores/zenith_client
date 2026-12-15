@@ -4373,7 +4373,7 @@ textarea:focus-visible,
 .tg-legend {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   font-size: 12px;
   color: var(--text-muted);
 }
@@ -4382,22 +4382,46 @@ textarea:focus-visible,
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
 }
 
-.tg-legend-swatch {
-  width: 18px;
-  height: 0;
-  border-top: 2px solid var(--edge-order-active);
+.tg-legend-svg {
+  display: block;
+  overflow: visible;
 }
 
-.tg-legend-swatch.is-active {
-  border-top-color: var(--accent);
-  border-top-style: dashed;
+.tg-legend-rail.is-active {
+  stroke: var(--accent);
+  stroke-width: 2;
+  opacity: 0.26;
 }
 
-.tg-legend-swatch.is-settled {
-  border-top-color: var(--edge-order);
-  border-top-style: dotted;
+.tg-legend-flow {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 5 5;
+  animation: tg-legend-dash 1s linear infinite;
+}
+
+.tg-legend-settled {
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.tg-legend-settled.is-done {
+  stroke: color-mix(in srgb, var(--ok) 68%, var(--border-strong));
+}
+
+.tg-legend-settled.is-failed {
+  stroke: color-mix(in srgb, var(--danger) 76%, var(--border-strong));
+  stroke-dasharray: 3 3;
+}
+
+@keyframes tg-legend-dash {
+  to {
+    stroke-dashoffset: -10;
+  }
 }
 
 .tg-refresh-btn {
@@ -4463,6 +4487,17 @@ textarea:focus-visible,
   display: block;
 }
 
+.tg-canvas-field {
+  stroke: var(--border);
+  stroke-width: 1;
+  opacity: 0.72;
+}
+
+.tg-grid-dot {
+  fill: var(--dot-grid);
+  opacity: 0.85;
+}
+
 .tg-col-label {
   fill: var(--text-muted);
   font-size: 11px;
@@ -4485,7 +4520,7 @@ textarea:focus-visible,
 
 .tg-node-group.is-dimmed,
 .tg-connector-group.is-dimmed {
-  opacity: 0.24;
+  opacity: 0.22;
 }
 
 .tg-node {
@@ -4499,8 +4534,10 @@ textarea:focus-visible,
   fill: var(--bg-inset);
 }
 
-.tg-node-group:hover .tg-node {
+.tg-node-group:hover .tg-node,
+.tg-node-group.is-linked .tg-node {
   stroke: var(--accent-border);
+  stroke-width: 1.75;
 }
 
 .tg-node-group.is-selected .tg-node {
@@ -4530,7 +4567,7 @@ textarea:focus-visible,
 
 .tg-connector-group {
   cursor: pointer;
-  transition: opacity 150ms var(--ease);
+  transition: opacity 160ms var(--ease);
 }
 
 .tg-connector-group:focus-visible {
@@ -4544,58 +4581,375 @@ textarea:focus-visible,
 
 .tg-connector-hit {
   stroke: transparent;
-  stroke-width: 14;
+  stroke-width: 16;
+  stroke-linecap: round;
+}
+
+.tg-connector-halo {
+  stroke-width: 8;
+  stroke-linecap: round;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms var(--ease), stroke-width 160ms var(--ease);
+}
+
+.tg-connector-halo.is-active {
+  stroke: var(--accent);
+  opacity: 0.14;
+  animation: tg-halo-breathe 2.4s ease-in-out infinite;
+}
+
+.tg-connector-halo.is-queued {
+  stroke: var(--warn);
+  opacity: 0.09;
+}
+
+.tg-connector-halo.is-done {
+  stroke: var(--ok);
+  opacity: 0;
+  animation: tg-settle-halo 950ms var(--ease) 1;
+}
+
+.tg-connector-halo.is-failed {
+  stroke: var(--danger);
+  opacity: 0.08;
+  animation: tg-settle-halo 950ms var(--ease) 1;
+}
+
+.tg-connector-group.is-hovered .tg-connector-halo,
+.tg-connector-group.is-selected .tg-connector-halo {
+  opacity: 0.24;
+  stroke-width: 10;
+  animation: none;
+}
+
+.tg-connector-track {
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.tg-connector-track.is-active {
+  stroke: var(--accent);
+  opacity: 0.22;
+}
+
+.tg-connector-track.is-queued {
+  stroke: var(--warn);
+  opacity: 0.2;
 }
 
 .tg-connector {
   stroke: var(--edge-order-active);
   stroke-width: 1.75;
-  transition: stroke 150ms var(--ease), stroke-width 150ms var(--ease);
+  stroke-linecap: round;
+  transition: stroke 160ms var(--ease), stroke-width 160ms var(--ease), opacity 160ms var(--ease);
 }
 
-.tg-connector-settled {
-  stroke: var(--edge-order);
-  stroke-dasharray: 3 4;
-}
-
-.tg-connector-pulse {
+.tg-connector.is-active {
   stroke: var(--accent);
-  stroke-dasharray: 6 5;
-  animation: tg-dash 1s linear infinite;
+  stroke-width: 2.2;
+  stroke-dasharray: 10 14;
+  animation: tg-flow 1.05s linear infinite;
 }
 
-.tg-connector-group.is-hovered .tg-connector {
+.tg-connector.is-queued {
+  stroke: var(--warn);
+  stroke-width: 1.75;
+  stroke-dasharray: 4 6;
+  animation: tg-flow-slow 2.2s linear infinite;
+}
+
+.tg-connector.is-done {
+  stroke: color-mix(in srgb, var(--ok) 62%, var(--border-strong));
+  stroke-width: 1.75;
+  opacity: 0.88;
+  animation: tg-settle-fade 650ms var(--ease) 1;
+}
+
+.tg-connector.is-failed {
+  stroke: color-mix(in srgb, var(--danger) 76%, var(--border-strong));
+  stroke-width: 1.85;
+  stroke-dasharray: 6 4;
+  opacity: 0.92;
+  animation: tg-settle-fade 650ms var(--ease) 1;
+}
+
+.tg-connector-group.is-hovered .tg-connector,
+.tg-connector-group.is-selected .tg-connector {
+  stroke-width: 2.6;
+  opacity: 1;
+}
+
+.tg-connector-group.is-active.is-hovered .tg-connector,
+.tg-connector-group.is-active.is-selected .tg-connector {
   stroke: var(--accent);
-  stroke-width: 2.3;
 }
 
-@keyframes tg-dash {
+.tg-connector-group.is-done.is-hovered .tg-connector,
+.tg-connector-group.is-done.is-selected .tg-connector {
+  stroke: var(--ok);
+}
+
+.tg-connector-group.is-failed.is-hovered .tg-connector,
+.tg-connector-group.is-failed.is-selected .tg-connector {
+  stroke: var(--danger);
+}
+
+.tg-connector-group.is-queued.is-hovered .tg-connector,
+.tg-connector-group.is-queued.is-selected .tg-connector {
+  stroke: var(--warn);
+}
+
+@keyframes tg-flow {
   to {
-    stroke-dashoffset: -11;
+    stroke-dashoffset: -24;
+  }
+}
+
+@keyframes tg-flow-slow {
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+
+@keyframes tg-halo-breathe {
+  0%,
+  100% {
+    opacity: 0.1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+
+@keyframes tg-settle-halo {
+  0% {
+    opacity: 0.34;
+    stroke-width: 12;
+  }
+  100% {
+    opacity: 0;
+    stroke-width: 8;
+  }
+}
+
+@keyframes tg-settle-fade {
+  0% {
+    opacity: 0.35;
+  }
+  100% {
+    opacity: 0.9;
+  }
+}
+
+.tg-connector-packet {
+  pointer-events: none;
+}
+
+.tg-packet-glow {
+  fill: var(--accent);
+  opacity: 0.28;
+}
+
+.tg-packet-core {
+  fill: var(--bg-surface);
+  stroke: var(--accent);
+  stroke-width: 1.75;
+}
+
+.tg-arrow.is-active {
+  fill: var(--accent);
+}
+
+.tg-arrow.is-queued {
+  fill: var(--warn);
+}
+
+.tg-arrow.is-done {
+  fill: color-mix(in srgb, var(--ok) 72%, var(--border-strong));
+}
+
+.tg-arrow.is-failed {
+  fill: color-mix(in srgb, var(--danger) 80%, var(--border-strong));
+}
+
+.tg-port-ping {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tg-port-ripple 2.1s var(--ease) infinite;
+}
+
+@keyframes tg-port-ripple {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
   }
 }
 
 .tg-port {
-  fill: var(--bg-surface);
-  stroke: var(--edge-order-active);
+  fill: var(--edge-order-active);
+  stroke: var(--bg-surface);
   stroke-width: 1.5;
+  transition: fill 160ms var(--ease);
 }
 
 .tg-port.is-active {
   fill: var(--accent);
-  stroke: var(--bg-surface);
+}
+
+.tg-port.is-queued {
+  fill: var(--warn);
+}
+
+.tg-port.is-done {
+  fill: color-mix(in srgb, var(--ok) 74%, var(--border-strong));
+}
+
+.tg-port.is-failed {
+  fill: color-mix(in srgb, var(--danger) 80%, var(--border-strong));
+}
+
+.tg-port-target {
+  fill: var(--bg-surface);
+  stroke: var(--edge-order-active);
+  stroke-width: 1.6;
+  transition: fill 160ms var(--ease), stroke 160ms var(--ease);
+}
+
+.tg-port-target.is-active {
+  stroke: var(--accent);
+}
+
+.tg-port-target.is-queued {
+  stroke: var(--warn);
+}
+
+.tg-port-target.is-done {
+  stroke: color-mix(in srgb, var(--ok) 70%, var(--border-strong));
+}
+
+.tg-port-target.is-failed {
+  stroke: color-mix(in srgb, var(--danger) 78%, var(--border-strong));
+}
+
+.tg-connector-group.is-hovered .tg-port-target.is-active,
+.tg-connector-group.is-selected .tg-port-target.is-active {
+  fill: var(--accent);
+}
+
+.tg-connector-group.is-hovered .tg-port-target.is-done,
+.tg-connector-group.is-selected .tg-port-target.is-done {
+  fill: var(--ok);
+  stroke: var(--ok);
+}
+
+.tg-connector-group.is-hovered .tg-port-target.is-failed,
+.tg-connector-group.is-selected .tg-port-target.is-failed {
+  fill: var(--danger);
+  stroke: var(--danger);
 }
 
 .tg-connector-plate {
   fill: var(--bg-surface);
   stroke: var(--border);
-  stroke-width: 1;
-  transition: stroke 150ms var(--ease), fill 150ms var(--ease);
+  stroke-width: 1.1;
+  transition: stroke 160ms var(--ease), fill 160ms var(--ease);
 }
 
-.tg-connector-group.is-hovered .tg-connector-plate {
+.tg-connector-plate.is-active {
+  stroke: var(--accent-border);
+}
+
+.tg-connector-plate.is-done {
+  stroke: color-mix(in srgb, var(--ok-border) 80%, var(--border));
+}
+
+.tg-connector-plate.is-failed {
+  stroke: color-mix(in srgb, var(--danger-border) 85%, var(--border));
+}
+
+.tg-connector-plate.is-queued {
+  stroke: color-mix(in srgb, var(--warn-border) 80%, var(--border));
+}
+
+.tg-connector-group.is-hovered .tg-connector-plate.is-active,
+.tg-connector-group.is-selected .tg-connector-plate.is-active {
   stroke: var(--accent);
   fill: var(--accent-soft);
+}
+
+.tg-connector-group.is-hovered .tg-connector-plate.is-done,
+.tg-connector-group.is-selected .tg-connector-plate.is-done {
+  stroke: var(--ok);
+  fill: var(--ok-soft);
+}
+
+.tg-connector-group.is-hovered .tg-connector-plate.is-failed,
+.tg-connector-group.is-selected .tg-connector-plate.is-failed {
+  stroke: var(--danger);
+  fill: var(--danger-soft);
+}
+
+.tg-connector-group.is-hovered .tg-connector-plate.is-queued,
+.tg-connector-group.is-selected .tg-connector-plate.is-queued {
+  stroke: var(--warn);
+  fill: var(--warn-soft);
+}
+
+.tg-plate-status {
+  pointer-events: none;
+}
+
+.tg-plate-pulse {
+  fill: var(--accent);
+  opacity: 0.25;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tg-plate-breathe 1.8s ease-in-out infinite;
+}
+
+.tg-plate-dot {
+  fill: var(--accent);
+}
+
+.tg-plate-ring {
+  fill: none;
+  stroke: var(--warn);
+  stroke-width: 1.5;
+}
+
+.tg-plate-status.is-done .tg-plate-glyph {
+  stroke: var(--ok);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tg-plate-status.is-failed .tg-plate-glyph {
+  stroke: var(--danger);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+@keyframes tg-plate-breathe {
+  0%,
+  100% {
+    transform: scale(0.85);
+    opacity: 0.18;
+  }
+  50% {
+    transform: scale(1.2);
+    opacity: 0.35;
+  }
 }
 
 .tg-connector-label {
@@ -4603,10 +4957,13 @@ textarea:focus-visible,
   font-size: 10.5px;
   font-weight: 500;
   pointer-events: none;
+  transition: fill 160ms var(--ease);
 }
 
-.tg-connector-group.is-hovered .tg-connector-label {
-  fill: var(--accent);
+.tg-connector-group.is-hovered .tg-connector-label,
+.tg-connector-group.is-selected .tg-connector-label {
+  fill: var(--text-primary);
+  font-weight: 600;
 }
 
 .tg-tooltip {
@@ -4968,9 +5325,20 @@ textarea:focus-visible,
     animation: none;
   }
 
-  .tg-connector-pulse,
+  .tg-legend-flow,
+  .tg-connector.is-active,
+  .tg-connector.is-queued,
+  .tg-connector.is-done,
+  .tg-connector.is-failed,
+  .tg-connector-halo,
+  .tg-plate-pulse,
   .tg-spin {
     animation: none;
+  }
+
+  .tg-connector-packet,
+  .tg-port-ping {
+    display: none;
   }
 
   .pulse-dot {

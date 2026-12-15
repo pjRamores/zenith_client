@@ -771,7 +771,7 @@ export default function TaskGraph({ apiBase, health }) {
       const pairIdx = pairSeen.get(pairKey) || 0;
       pairSeen.set(pairKey, pairIdx + 1);
       const pairCount = pairTotals.get(pairKey) || 1;
-      const laneOffset = (pairIdx - (pairCount - 1) / 2) * 28;
+      const laneOffset = (pairIdx - (pairCount - 1) / 2) * 36;
 
       const sx = source.x + source.w;
       const sy = distributedPortY(source.y, source.h, outIdx, outTotals.get(task.projectId) || 1);
@@ -781,14 +781,16 @@ export default function TaskGraph({ apiBase, health }) {
       const midX = (sx + tx) / 2;
       const ctrl1X = midX - 24;
       const ctrl2X = midX + 24;
-      const ctrlYOffset = laneOffset * 0.9;
+      const ctrlYOffset = laneOffset * 1.04;
       const path = `M ${sx} ${sy} C ${ctrl1X} ${sy + ctrlYOffset}, ${ctrl2X} ${ty + ctrlYOffset}, ${tx} ${ty}`;
 
       const names = [task.agentName, task.model].filter(Boolean);
       const displayLabel = truncateLabel(names.length ? names.join(" · ") : "agent", 24);
-      const labelW = Math.min(184, Math.max(66, displayLabel.length * 6.4 + 16));
+      const labelW = Math.min(204, Math.max(82, Math.round(displayLabel.length * 6.3 + 34)));
       const labelX = midX;
-      const labelY = (sy + ty) / 2 + laneOffset * 0.72;
+      const labelY = (sy + ty) / 2 + laneOffset * 0.78;
+      const category = statusCategory(task.status);
+      const terminal = isTerminal(task.status);
 
       return {
         key: task.key,
@@ -809,10 +811,19 @@ export default function TaskGraph({ apiBase, health }) {
         fullLabel: names.join(" · ") || "agent",
         agentName: task.agentName,
         status: task.status,
+        category,
+        terminal,
       };
     });
 
-    const maxLabelY = connectors.reduce((max, item) => Math.max(max, item.labelY + 20), 0);
+    // Paint settled connectors beneath queued and active streams so live traffic stays unobstructed.
+    const layerRank = (item) => (item.category === "active" ? 2 : item.category === "queued" ? 1 : 0);
+    connectors.sort((a, b) => layerRank(a) - layerRank(b));
+
+    const maxLabelY = connectors.reduce(
+      (max, item) => Math.max(max, item.labelY + 26, item.sy + 16, item.ty + 16),
+      0,
+    );
     const height = Math.max(projectsBottom, accountsBottom, maxLabelY, 168);
 
     return { projectBoxes, accountBoxes, connectors, width, height };
@@ -976,12 +987,26 @@ export default function TaskGraph({ apiBase, health }) {
         <div className="tg-head-actions">
           <div className="tg-legend" aria-label="Connection legend">
             <span className="tg-legend-item">
-              <span className="tg-legend-swatch is-active" aria-hidden="true" />
+              <svg className="tg-legend-svg" viewBox="0 0 28 10" width="28" height="10" aria-hidden="true">
+                <line x1="1" y1="5" x2="21" y2="5" className="tg-legend-rail is-active" />
+                <line x1="1" y1="5" x2="21" y2="5" className="tg-legend-flow" />
+                <polygon points="20,2 27,5 20,8 21.8,5" className="tg-arrow is-active" />
+              </svg>
               Active
             </span>
             <span className="tg-legend-item">
-              <span className="tg-legend-swatch is-settled" aria-hidden="true" />
+              <svg className="tg-legend-svg" viewBox="0 0 28 10" width="28" height="10" aria-hidden="true">
+                <line x1="1" y1="5" x2="21" y2="5" className="tg-legend-settled is-done" />
+                <polygon points="20,2 27,5 20,8 21.8,5" className="tg-arrow is-done" />
+              </svg>
               Settled
+            </span>
+            <span className="tg-legend-item">
+              <svg className="tg-legend-svg" viewBox="0 0 28 10" width="28" height="10" aria-hidden="true">
+                <line x1="1" y1="5" x2="21" y2="5" className="tg-legend-settled is-failed" />
+                <polygon points="20,2 27,5 20,8 21.8,5" className="tg-arrow is-failed" />
+              </svg>
+              Failed
             </span>
           </div>
           <button
@@ -1033,6 +1058,47 @@ export default function TaskGraph({ apiBase, health }) {
                 role="img"
                 aria-label="Project to provider account routing graph"
               >
+                <defs>
+                  <pattern
+                    id="tg-dot-grid"
+                    width="18"
+                    height="18"
+                    patternUnits="userSpaceOnUse"
+                  >
+                    <circle cx="9" cy="9" r="1" className="tg-grid-dot" />
+                  </pattern>
+                  {[
+                    { id: "active", cls: "is-active" },
+                    { id: "queued", cls: "is-queued" },
+                    { id: "done", cls: "is-done" },
+                    { id: "failed", cls: "is-failed" },
+                  ].map((item) => (
+                    <marker
+                      key={item.id}
+                      id={`tg-arrow-${item.id}`}
+                      viewBox="0 0 10 10"
+                      refX="14.2"
+                      refY="5"
+                      markerWidth="9"
+                      markerHeight="9"
+                      markerUnits="userSpaceOnUse"
+                      orient="auto"
+                    >
+                      <path d="M 0 1 L 10 5 L 0 9 L 2.4 5 z" className={`tg-arrow ${item.cls}`} />
+                    </marker>
+                  ))}
+                </defs>
+
+                <rect
+                  x={268}
+                  y={28}
+                  width={284}
+                  height={Math.max(112, layout.height - 38)}
+                  rx="10"
+                  fill="url(#tg-dot-grid)"
+                  className="tg-canvas-field"
+                />
+
                 <text x={18} y={20} className="tg-col-label">
                   Projects
                 </text>
@@ -1043,25 +1109,39 @@ export default function TaskGraph({ apiBase, health }) {
                   Provider accounts
                 </text>
 
-                {layout.connectors.map((connector) => {
+                {layout.connectors.map((connector, idx) => {
                   const focused = isConnectorFocused(connector);
-                  const pulsing = String(connector.status).toUpperCase() === "PROCESSING";
-                  const terminal = isTerminal(connector.status);
+                  const isActive = connector.category === "active";
+                  const isQueued = connector.category === "queued";
+                  const isDone = connector.category === "done";
+                  const isFailed = connector.category === "failed";
+                  const isHovered = hoveredConnectorKey === connector.key;
+                  const isSelected = selectedTaskId === connector.taskId;
+                  const stateCls = isActive
+                    ? "is-active"
+                    : isQueued
+                      ? "is-queued"
+                      : isFailed
+                        ? "is-failed"
+                        : "is-done";
+                  const markerId = `tg-arrow-${connector.category}`;
+                  const iconX = connector.labelX - connector.labelW / 2 + 12;
+
                   return (
                     <g
                       key={connector.key}
-                      className={`tg-connector-group${focused ? "" : " is-dimmed"}${hoveredConnectorKey === connector.key ? " is-hovered" : ""}`}
+                      className={`tg-connector-group ${stateCls}${focused ? "" : " is-dimmed"}${isHovered ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}`}
                       tabIndex={0}
                       role="button"
                       aria-label={`Inspect task ${connector.fullLabel}`}
                       onMouseEnter={(event) => {
                         setHoveredConnectorKey(connector.key);
-                        if (!terminal) {
+                        if (!connector.terminal) {
                           setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
                         }
                       }}
                       onMouseMove={(event) => {
-                        if (!terminal) {
+                        if (!connector.terminal) {
                           setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
                         }
                       }}
@@ -1079,33 +1159,86 @@ export default function TaskGraph({ apiBase, health }) {
                     >
                       <title>{`${connector.fullLabel} (${connector.status}) — click for details`}</title>
                       <path d={connector.path} className="tg-connector-hit" fill="none" />
+                      <path d={connector.path} className={`tg-connector-halo ${stateCls}`} fill="none" />
+                      {(isActive || isQueued) && (
+                        <path d={connector.path} className={`tg-connector-track ${stateCls}`} fill="none" />
+                      )}
                       <path
                         d={connector.path}
-                        className={`tg-connector${pulsing ? " tg-connector-pulse" : ""}${terminal ? " tg-connector-settled" : ""}`}
+                        className={`tg-connector ${stateCls}`}
+                        markerEnd={`url(#${markerId})`}
                         fill="none"
                       />
+                      {isActive && (
+                        <g className="tg-connector-packet" aria-hidden="true">
+                          <circle r="5.5" className="tg-packet-glow" />
+                          <circle r="2.75" className="tg-packet-core" />
+                          <animateMotion
+                            dur="2.1s"
+                            begin={`${-((idx % 5) * 0.42).toFixed(2)}s`}
+                            repeatCount="indefinite"
+                            path={connector.path}
+                          />
+                        </g>
+                      )}
+                      {isActive && (
+                        <circle
+                          cx={connector.sx}
+                          cy={connector.sy}
+                          r="4.5"
+                          className="tg-port-ping"
+                          aria-hidden="true"
+                        />
+                      )}
                       <circle
                         cx={connector.sx}
                         cy={connector.sy}
-                        r="3"
-                        className={`tg-port${pulsing ? " is-active" : ""}`}
+                        r="3.2"
+                        className={`tg-port ${stateCls}`}
                       />
                       <circle
                         cx={connector.tx}
                         cy={connector.ty}
                         r="3"
-                        className={`tg-port${pulsing ? " is-active" : ""}`}
+                        className={`tg-port-target ${stateCls}`}
                       />
                       <rect
                         x={connector.labelX - connector.labelW / 2}
-                        y={connector.labelY - 10}
+                        y={connector.labelY - 11}
                         width={connector.labelW}
-                        height={20}
-                        rx="4"
-                        className="tg-connector-plate"
+                        height={22}
+                        rx="6"
+                        className={`tg-connector-plate ${stateCls}`}
                       />
+                      <g
+                        transform={`translate(${iconX}, ${connector.labelY})`}
+                        className={`tg-plate-status ${stateCls}`}
+                        aria-hidden="true"
+                      >
+                        {isActive && (
+                          <>
+                            <circle r="5" className="tg-plate-pulse" />
+                            <circle r="2.6" className="tg-plate-dot" />
+                          </>
+                        )}
+                        {isQueued && <circle r="3" className="tg-plate-ring" />}
+                        {isDone && (
+                          <path
+                            d="M -3.4 0.3 L -1 2.7 L 3.6 -2.4"
+                            className="tg-plate-glyph"
+                            fill="none"
+                          />
+                        )}
+                        {isFailed && (
+                          <path
+                            d="M -2.6 -2.6 L 2.6 2.6 M 2.6 -2.6 L -2.6 2.6"
+                            className="tg-plate-glyph"
+                            fill="none"
+                          />
+                        )}
+                      </g>
                       <text
-                        x={connector.labelX}
+                        x={connector.labelX + 7}
                         y={connector.labelY + 3.5}
                         textAnchor="middle"
                         className="tg-connector-label"
@@ -1118,6 +1251,7 @@ export default function TaskGraph({ apiBase, health }) {
 
                 {layout.projectBoxes.map((box) => {
                   const selected = selectedProjectId === box.project.id;
+                  const linked = hasFocusFilter && !selected && focusedProjectIds.has(box.project.id);
                   const highlighted = !hasFocusFilter || focusedProjectIds.has(box.project.id);
                   const runningCount = asArray(box.project.runningTasks).length;
                   const longest = runningCount > 0
@@ -1127,7 +1261,7 @@ export default function TaskGraph({ apiBase, health }) {
                   return (
                     <g
                       key={box.project.id}
-                      className={`tg-node-group${selected ? " is-selected" : ""}${highlighted ? "" : " is-dimmed"}`}
+                      className={`tg-node-group${selected ? " is-selected" : ""}${linked ? " is-linked" : ""}${highlighted ? "" : " is-dimmed"}`}
                       tabIndex={0}
                       role="button"
                       aria-pressed={selected}
@@ -1167,11 +1301,12 @@ export default function TaskGraph({ apiBase, health }) {
 
                 {layout.accountBoxes.map((box) => {
                   const selected = selectedAccountId === box.account.id;
+                  const linked = hasFocusFilter && !selected && focusedAccountIds.has(box.account.id);
                   const highlighted = !hasFocusFilter || focusedAccountIds.has(box.account.id);
                   return (
                     <g
                       key={box.account.id}
-                      className={`tg-node-group${selected ? " is-selected" : ""}${highlighted ? "" : " is-dimmed"}`}
+                      className={`tg-node-group${selected ? " is-selected" : ""}${linked ? " is-linked" : ""}${highlighted ? "" : " is-dimmed"}`}
                       tabIndex={0}
                       role="button"
                       aria-pressed={selected}
