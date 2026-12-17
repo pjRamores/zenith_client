@@ -79,11 +79,13 @@ function responseSession(res) {
  * Preview group and `<SUMMARY>…</SUMMARY>` replacing a group's live text
  * once it finishes. `<PROJECT_MEMORY>…</PROJECT_MEMORY>` and
  * `<SESSION_MEMORY>…</SESSION_MEMORY>` blocks are consumed and hidden: they
- * carry agent context, never display text. Text outside any group is a
+ * carry agent context, never display text. `<TASK>…</TASK>` right after a
+ * group's open tag is consumed the same way but recorded on the group: the
+ * producing run's id for per-message links. Text outside any group is a
  * plain reply.
  */
 const BUBBLE_TOKEN =
-  /<bubble-(\d+)\s+type=(Loader|Preview)>|<\/bubble-(\d+)>|<(TITLE|SUMMARY)>|<\/(TITLE|SUMMARY)>|<(PROJECT_MEMORY|SESSION_MEMORY)>|<\/(PROJECT_MEMORY|SESSION_MEMORY)>/gi;
+  /<bubble-(\d+)\s+type=(Loader|Preview)>|<\/bubble-(\d+)>|<(TITLE|SUMMARY)>|<\/(TITLE|SUMMARY)>|<(PROJECT_MEMORY|SESSION_MEMORY)>|<\/(PROJECT_MEMORY|SESSION_MEMORY)>|<(TASK)>|<\/(TASK)>/gi;
 
 /** A `<` this close to the buffer end may still become a tag; hold it. */
 const TAG_LOOKBEHIND = 64;
@@ -149,6 +151,7 @@ export function createBubbleParser() {
       complete: false,
       hasTitle: false,
       hasSummary: false,
+      taskId: null,
     };
     groups.set(index, group);
     const at = stack.indexOf(index);
@@ -203,6 +206,28 @@ export function createBubbleParser() {
     return "";
   }
 
+  /**
+   * Opens a run-attribution tag: unlike hidden blocks it records onto the
+   * current group instead of vanishing. The harness stamps it before any
+   * model text, so a group already carrying an id keeps model-literal
+   * `<TASK>` sequences as text. The target is held off-group so a malformed
+   * unclosed tag is dropped at group close instead of leaking into text.
+   */
+  function openTask(raw) {
+    const target = currentGroup();
+    if (sub || !target || target.taskId != null) return emitText(raw);
+    sub = { kind: "TASK", target, text: "" };
+    return "";
+  }
+
+  function closeTask(raw) {
+    if (!sub || sub.kind !== "TASK") return emitText(raw);
+    const id = sub.text.trim();
+    if (id) sub.target.taskId = id;
+    sub = null;
+    return "";
+  }
+
   function closeHidden(kind, raw) {
     if (!sub || sub.kind !== `HIDDEN:${kind}`) return emitText(raw);
     sub = null;
@@ -219,7 +244,9 @@ export function createBubbleParser() {
     if (match[4] !== undefined) return openSub(match[4].toUpperCase(), match[0]);
     if (match[5] !== undefined) return closeSub(match[5].toUpperCase(), match[0]);
     if (match[6] !== undefined) return openHidden(match[6].toUpperCase(), match[0]);
-    return closeHidden(match[7].toUpperCase(), match[0]);
+    if (match[7] !== undefined) return closeHidden(match[7].toUpperCase(), match[0]);
+    if (match[8] !== undefined) return openTask(match[0]);
+    return closeTask(match[0]);
   }
 
   function scan(holdPartial) {
@@ -257,6 +284,7 @@ export function createBubbleParser() {
           text: group.text,
           summary: group.summary,
           complete: group.complete,
+          taskId: group.taskId,
         })),
     };
   }

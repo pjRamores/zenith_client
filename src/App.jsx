@@ -200,6 +200,7 @@ function bubblesToMessages(snapshot) {
     // A finished group shows its summary with no title header.
     ...(group.title && group.summary == null ? { title: group.title } : {}),
     content: bubbleDisplay(group),
+    taskId: group.taskId ?? null,
   }));
 }
 
@@ -949,7 +950,9 @@ function App() {
       const finishedAt = new Date().toISOString();
       const bubbleMessages = bubblesToMessages(bubblesSnapshot).map((m) => ({
         ...m,
-        taskId: data.taskId || null,
+        // Prefer the producing run's id stamped on the group; the turn id covers the untagged
+        // reply and pre-stamp groups without one.
+        taskId: m.taskId || data.taskId || null,
         createdAt: finishedAt,
       }));
       const withReply = [...withUser, ...bubbleMessages];
