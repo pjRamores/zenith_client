@@ -16,6 +16,7 @@ import {
 } from "./api.js";
 import AgentsPage from "./AgentsPage.jsx";
 import AuditHistoryDrawer from "./AuditHistory.jsx";
+import FullscreenViewer from "./FullscreenViewer.jsx";
 import LoopPage from "./LoopPage.jsx";
 import TaskGraph from "./TaskGraph.jsx";
 import "./App.css";
@@ -378,6 +379,7 @@ function App() {
   const [selectedMessage, setSelectedMessage] = useState(null);
   const [showFullMessage, setShowFullMessage] = useState(false);
   const [fullMessageText, setFullMessageText] = useState("");
+  const [fullScreenMessage, setFullScreenMessage] = useState(false);
   const [fullMessageTaskId, setFullMessageTaskId] = useState("");
   const [fullMessageLoading, setFullMessageLoading] = useState(false);
   const [fullMessageError, setFullMessageError] = useState("");
@@ -2246,6 +2248,15 @@ function App() {
                       {!fullMessageLoading && !fullMessageError && fullMessageText && (
                         <button
                           type="button"
+                          className="mini"
+                          onClick={() => setFullScreenMessage(true)}
+                        >
+                          Full screen
+                        </button>
+                      )}
+                      {!fullMessageLoading && !fullMessageError && fullMessageText && (
+                        <button
+                          type="button"
                           className={`mini${copiedKey === "full-message-copy" ? " is-copied" : ""}`}
                           onClick={() => void copyText(fullMessageText, "full-message-copy")}
                         >
@@ -2270,6 +2281,13 @@ function App() {
                     <div className="full-message-text">
                       {fullMessageText || "(empty reply)"}
                     </div>
+                  )}
+                  {fullScreenMessage && !!fullMessageText && (
+                    <FullscreenViewer
+                      title="Full message"
+                      text={fullMessageText}
+                      onClose={() => setFullScreenMessage(false)}
+                    />
                   )}
                 </div>
               </div>

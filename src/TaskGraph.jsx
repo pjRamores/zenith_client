@@ -7,6 +7,7 @@ import {
   listTaskResult,
   openGraphEvents,
 } from "./api.js";
+import FullscreenViewer from "./FullscreenViewer.jsx";
 
 const SNAPSHOT_LIMIT = 20;
 const SESSION_TASK_LIMIT = 50;
@@ -203,6 +204,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   const [fullError, setFullError] = useState("");
   const [copiedKey, setCopiedKey] = useState(null);
   const [collapsedSections, setCollapsedSections] = useState(loadCollapsedSections);
+  const [fullScreen, setFullScreen] = useState(null);
   const copyTimerRef = useRef(null);
 
   const toggleSection = useCallback((key) => {
@@ -396,6 +398,15 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                 {payload.text && (
                   <button
                     type="button"
+                    className="mini tg-copy-btn"
+                    onClick={() => setFullScreen({ title: "User prompt", text: payload.text, taskId })}
+                  >
+                    Full screen
+                  </button>
+                )}
+                {payload.text && (
+                  <button
+                    type="button"
                     className={`mini tg-copy-btn${copiedKey === "prompt" ? " is-copied" : ""}`}
                     onClick={() => void copyField(payload.text, "prompt")}
                   >
@@ -419,6 +430,15 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                   <h4>Result</h4>
                 </div>
                 <div className="tg-section-actions">
+                  {result.text && (
+                    <button
+                      type="button"
+                      className="mini tg-copy-btn"
+                      onClick={() => setFullScreen({ title: "Result", text: result.text, taskId })}
+                    >
+                      Full screen
+                    </button>
+                  )}
                   {result.text && (
                     <button
                       type="button"
@@ -477,6 +497,13 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
               )}
             </section>
           </div>
+        )}
+        {fullScreen && fullScreen.taskId === taskId && (
+          <FullscreenViewer
+            title={fullScreen.title}
+            text={fullScreen.text}
+            onClose={() => setFullScreen(null)}
+          />
         )}
       </div>
     </div>
