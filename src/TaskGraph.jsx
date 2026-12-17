@@ -161,6 +161,39 @@ function distributedPortY(y, height, index, count) {
   return y + pad + (span * index) / (count - 1);
 }
 
+const TASK_DETAIL_COLLAPSED_KEY = "zenith:task-detail-collapsed";
+const TASK_DETAIL_SECTIONS = ["overview", "prompt", "result", "metrics"];
+
+/** Globally remembered collapse state for the task detail sections (shared across tasks). */
+function loadCollapsedSections() {
+  const allOpen = { overview: false, prompt: false, result: false, metrics: false };
+  try {
+    const raw = window.localStorage.getItem(TASK_DETAIL_COLLAPSED_KEY);
+    if (!raw) return allOpen;
+    const saved = JSON.parse(raw);
+    const next = { ...allOpen };
+    for (const key of TASK_DETAIL_SECTIONS) next[key] = saved[key] === true;
+    return next;
+  } catch {
+    return allOpen;
+  }
+}
+
+function SectionToggle({ collapsed, onToggle, label }) {
+  return (
+    <button
+      type="button"
+      className="mini tg-collapse-btn"
+      aria-expanded={!collapsed}
+      aria-label={`${collapsed ? "Expand" : "Collapse"} ${label}`}
+      title={`${collapsed ? "Expand" : "Collapse"} ${label}`}
+      onClick={onToggle}
+    >
+      <span aria-hidden="true">{collapsed ? "+" : "–"}</span>
+    </button>
+  );
+}
+
 function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -169,7 +202,20 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   const [fullLoading, setFullLoading] = useState(false);
   const [fullError, setFullError] = useState("");
   const [copiedKey, setCopiedKey] = useState(null);
+  const [collapsedSections, setCollapsedSections] = useState(loadCollapsedSections);
   const copyTimerRef = useRef(null);
+
+  const toggleSection = useCallback((key) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem(TASK_DETAIL_COLLAPSED_KEY, JSON.stringify(next));
+      } catch {
+        // Private mode: keep it for this session only.
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => () => {
     if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
@@ -283,7 +329,13 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
         {detail && (
           <div className="tg-detail">
             <section>
-              <h4>Overview</h4>
+              <div className="tg-section-head">
+                <div className="tg-section-title">
+                  <SectionToggle collapsed={collapsedSections.overview} onToggle={() => toggleSection("overview")} label="overview" />
+                  <h4>Overview</h4>
+                </div>
+              </div>
+              {!collapsedSections.overview && (
               <dl className="tg-fields tabular">
                 <div><dt>Agent</dt><dd>{detail.agentName || "—"}</dd></div>
                 <div><dt>Tier</dt><dd>{detail.topicTier ?? "—"}</dd></div>
@@ -333,10 +385,14 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                 <div><dt>Created</dt><dd>{displayDateTime(detail.createdAt) || "—"}</dd></div>
                 <div><dt>Updated</dt><dd>{displayDateTime(detail.updatedAt) || "—"}</dd></div>
               </dl>
+              )}
             </section>
             <section>
               <div className="tg-section-head">
-                <h4>User prompt</h4>
+                <div className="tg-section-title">
+                  <SectionToggle collapsed={collapsedSections.prompt} onToggle={() => toggleSection("prompt")} label="user prompt" />
+                  <h4>User prompt</h4>
+                </div>
                 {payload.text && (
                   <button
                     type="button"
@@ -347,16 +403,21 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                   </button>
                 )}
               </div>
+              {!collapsedSections.prompt && (<>
               {payload.text ? (
                 <pre className="tg-pre">{payload.text}</pre>
               ) : (
                 <p className="muted">No payload recorded.</p>
               )}
               {payloadTruncated && <p className="muted">Payload truncated at 32k characters.</p>}
+              </>)}
             </section>
             <section>
               <div className="tg-section-head">
-                <h4>Result</h4>
+                <div className="tg-section-title">
+                  <SectionToggle collapsed={collapsedSections.result} onToggle={() => toggleSection("result")} label="result" />
+                  <h4>Result</h4>
+                </div>
                 <div className="tg-section-actions">
                   {result.text && (
                     <button
@@ -377,6 +438,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                   </button>
                 </div>
               </div>
+              {!collapsedSections.result && (<>
               {result.text ? (
                 <pre className="tg-pre">{result.text}</pre>
               ) : (
@@ -384,9 +446,16 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
               )}
               {resultTruncated && <p className="muted">Result truncated at 32k characters.</p>}
               {fullError && <p className="error">{fullError}</p>}
+              </>)}
             </section>
             <section>
-              <h4>Execution metrics</h4>
+              <div className="tg-section-head">
+                <div className="tg-section-title">
+                  <SectionToggle collapsed={collapsedSections.metrics} onToggle={() => toggleSection("metrics")} label="execution metrics" />
+                  <h4>Execution metrics</h4>
+                </div>
+              </div>
+              {!collapsedSections.metrics && (
               <dl className="tg-fields tabular">
                 <div>
                   <dt>Tokens (in / out / cached)</dt>
@@ -405,6 +474,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                   </dd>
                 </div>
               </dl>
+              )}
             </section>
           </div>
         )}

@@ -5289,6 +5289,22 @@ textarea:focus-visible,
   gap: 6px;
 }
 
+.tg-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tg-section-title h4 {
+  margin: 0;
+}
+
+.tg-collapse-btn {
+  min-width: 26px;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
 .tg-fields {
   margin: 0;
   display: flex;
