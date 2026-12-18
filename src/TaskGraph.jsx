@@ -313,7 +313,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                 className={`mini tg-copy-btn${copiedKey === "id" ? " is-copied" : ""}`}
                 onClick={() => void copyField(String(taskId), "id")}
               >
-                {copiedKey === "id" ? "Copied!" : "Copy ID"}
+                {copiedKey === "id" ? "Copied!" : "Copy task ID"}
               </button>
             </div>
           </div>
@@ -353,7 +353,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                         className={`mini tg-copy-btn${copiedKey === "parent-id" ? " is-copied" : ""}`}
                         onClick={() => void copyField(detail.parentTaskId, "parent-id")}
                       >
-                        {copiedKey === "parent-id" ? "Copied!" : "Copy"}
+                        {copiedKey === "parent-id" ? "Copied!" : "Copy parent task ID"}
                       </button>
                     )}
                   </dd>
@@ -370,7 +370,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                         className={`mini tg-copy-btn${copiedKey === "project-id" ? " is-copied" : ""}`}
                         onClick={() => void copyField(detail.projectId, "project-id")}
                       >
-                        {copiedKey === "project-id" ? "Copied!" : "Copy project"}
+                        {copiedKey === "project-id" ? "Copied!" : "Copy project ID"}
                       </button>
                     )}
                     {detail.sessionId && (
@@ -379,7 +379,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                         className={`mini tg-copy-btn${copiedKey === "session-id" ? " is-copied" : ""}`}
                         onClick={() => void copyField(detail.sessionId, "session-id")}
                       >
-                        {copiedKey === "session-id" ? "Copied!" : "Copy session"}
+                        {copiedKey === "session-id" ? "Copied!" : "Copy session ID"}
                       </button>
                     )}
                   </dd>
