@@ -370,6 +370,13 @@ function App() {
   const [preview, setPreview] = useState(null);
   const [liveBubbles, setLiveBubbles] = useState(null);
   const [waiting, setWaiting] = useState(null);
+  const [nowMs, setNowMs] = useState(0);
+
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [waiting]);
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectRoot, setNewProjectRoot] = useState("");
@@ -853,7 +860,8 @@ function App() {
     let bubblesPaintedAt = 0;
     setPreview(null);
     setLiveBubbles(null);
-    setWaiting({ sessionId: activeSessionIdRef.current ?? null });
+    setWaiting({ sessionId: activeSessionIdRef.current ?? null, startedAt: Date.now() });
+    setNowMs(Date.now());
     setProgress({
       startedAt,
       sessionId: activeSessionIdRef.current ?? null,
@@ -879,7 +887,8 @@ function App() {
       // only show on that conversation, wherever the user navigates.
       streamSessionId = target?.sessionId ?? null;
       setProgress({ startedAt, sessionId: streamSessionId });
-      setWaiting({ sessionId: streamSessionId });
+      setWaiting({ sessionId: streamSessionId, startedAt: Date.now() });
+      setNowMs(Date.now());
 
       // If the user moved elsewhere while the target was being created, keep
       // the user bubble with its own session instead of the visible one.
@@ -1883,7 +1892,9 @@ function App() {
                   <article className="msg msg-assistant">
                     <div className="bubble progress is-current">
                       <span className="pulse-dot" aria-hidden="true" />
-                      <span>Thinking…</span>
+                      <span>
+                        Thinking…{waiting.startedAt ? ` · ${elapsedLabel(nowMs - waiting.startedAt)}` : ""}
+                      </span>
                     </div>
                   </article>
                 )}
