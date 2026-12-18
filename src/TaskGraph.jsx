@@ -599,7 +599,18 @@ export default function TaskGraph({ apiBase, health }) {
       const next = data && typeof data === "object" ? data : { projects: [], instances: [] };
       snapshotRef.current = next;
       setSnapshot(next);
-      setSettled([]);
+      setSettled(
+        asArray(next.recentSettled).map((task) => ({
+          taskId: task.taskId,
+          projectId: task.projectId,
+          agentName: task.agentName || "agent",
+          status: task.status,
+          model: task.model || "",
+          account: task.account || null,
+          createdAt: task.createdAt || null,
+          updatedAt: task.updatedAt || null,
+        })),
+      );
       setStatus("ready");
       setStale(false);
       setError("");
@@ -662,7 +673,7 @@ export default function TaskGraph({ apiBase, health }) {
             setStale(false);
             if (type === "heartbeat") return;
             if (type === "task.updated" || type === "task.created") {
-              if (data && isTerminal(data.status) && data.account) {
+              if (data && isTerminal(data.status)) {
                 setSettled((prev) => [
                   ...prev.filter((item) => item.taskId !== data.taskId),
                   {
@@ -670,8 +681,10 @@ export default function TaskGraph({ apiBase, health }) {
                     projectId: data.projectId,
                     agentName: data.agentName || "agent",
                     status: data.status,
-                    account: data.account,
-                    model: data.model,
+                    account: data.account || null,
+                    model: data.model || "",
+                    createdAt: data.createdAt || null,
+                    updatedAt: new Date().toISOString(),
                   },
                 ]);
               }
@@ -827,9 +840,17 @@ export default function TaskGraph({ apiBase, health }) {
         model: item.model || "",
         status: item.status || "COMPLETED",
         account: item.account || null,
+        createdAt: item.createdAt || null,
+        updatedAt: item.updatedAt || null,
         settled: true,
       });
     }
+    items.sort((a, b) => {
+      if (!a.createdAt && !b.createdAt) return 0;
+      if (!a.createdAt) return 1;
+      if (!b.createdAt) return -1;
+      return b.createdAt < a.createdAt ? -1 : b.createdAt > a.createdAt ? 1 : 0;
+    });
     return items;
   }, [projects, settled]);
 
