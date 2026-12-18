@@ -116,7 +116,7 @@ function mergeTaskEvent(prev, data) {
         status: data.status || "PROCESSING",
         account: data.account ?? existing?.account ?? null,
         model: data.model ?? existing?.model ?? null,
-        createdAt: existing?.createdAt ?? null,
+        createdAt: data.createdAt ?? existing?.createdAt ?? null,
       });
     } else if (!existing && !data.account) {
       return project;
