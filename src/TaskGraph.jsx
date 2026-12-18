@@ -197,6 +197,7 @@ function SectionToggle({ collapsed, onToggle, label }) {
 
 function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   const [detail, setDetail] = useState(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [fullResult, setFullResult] = useState(null);
@@ -224,6 +225,12 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   }, []);
 
   useEffect(() => {
+    if (!detail || detail.updatedAt) return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [detail]);
+
+  useEffect(() => {
     const onKeyDown = (event) => {
       if (event.key === "Escape") onClose();
     };
@@ -238,7 +245,10 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
       if (cancelled) return;
       try {
         const data = await getTaskDetail(apiBase, taskId);
-        if (!cancelled) setDetail(data);
+        if (!cancelled) {
+          setDetail(data);
+          setNowMs(Date.now());
+        }
       } catch (err) {
         if (!cancelled) setError(errorText(err));
       } finally {
@@ -477,6 +487,18 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
               </div>
               {!collapsedSections.metrics && (
               <dl className="tg-fields tabular">
+                <div>
+                  <dt>Elapsed</dt>
+                  <dd>
+                    {(() => {
+                      if (!detail.createdAt) return "—";
+                      const from = new Date(detail.createdAt).getTime();
+                      const to = detail.updatedAt ? new Date(detail.updatedAt).getTime() : nowMs;
+                      if (Number.isNaN(from) || Number.isNaN(to) || to < from) return "—";
+                      return formatElapsed((to - from) / 1000);
+                    })()}
+                  </dd>
+                </div>
                 <div>
                   <dt>Tokens (in / out / cached)</dt>
                   <dd>
@@ -1325,7 +1347,6 @@ export default function TaskGraph({ apiBase, health }) {
                         }
                       }}
                     >
-                      <title>{`${connector.fullLabel}${isGrouped ? "" : ` (${connector.status}) — click for details`}`}</title>
                       <path d={connector.path} className="tg-connector-hit" fill="none" />
                       <path d={connector.path} className={`tg-connector-halo ${stateCls}`} fill="none" />
                       {(isActive || isQueued) && (
@@ -1522,6 +1543,7 @@ export default function TaskGraph({ apiBase, health }) {
                       <div className="tg-tooltip-title">{hoveredConnector.agentName || "agent"}</div>
                       <div className="muted mono">{hoveredConnector.model || "model unknown"}</div>
                       <div className="tabular">{elapsedLabel(hoveredConnector.createdAt, nowMs)}</div>
+                      <div className="muted">click for details</div>
                     </>
                   )}
                 </div>
