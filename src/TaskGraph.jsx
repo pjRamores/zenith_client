@@ -540,6 +540,15 @@ export default function TaskGraph({ apiBase, health }) {
   const [tasksError, setTasksError] = useState("");
   const [taskFilter, setTaskFilter] = useState("all");
   const [selectedTaskId, setSelectedTaskId] = useState(null);
+  const [expandedPairs, setExpandedPairs] = useState(() => new Set());
+  const togglePairExpanded = useCallback((pairKey) => {
+    setExpandedPairs((prev) => {
+      const next = new Set(prev);
+      if (next.has(pairKey)) next.delete(pairKey);
+      else next.add(pairKey);
+      return next;
+    });
+  }, []);
   const [settled, setSettled] = useState([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [hoverTip, setHoverTip] = useState(null);
@@ -842,10 +851,53 @@ export default function TaskGraph({ apiBase, health }) {
         accountBoxes.some((box) => box.account.id === task.account.id),
     );
 
+    // Collapse terminal lanes per project→account pair into one grouped connector, so settled
+    // history reads as a single lane beside the live ones. Expanded pairs keep individual lanes.
+    const terminalByPair = new Map();
+    for (const task of linkedTasks) {
+      if (!isTerminal(task.status)) continue;
+      const pairKey = `${task.projectId}::${task.account.id}`;
+      if (!terminalByPair.has(pairKey)) terminalByPair.set(pairKey, []);
+      terminalByPair.get(pairKey).push(task);
+    }
+    const groupEntry = (pairKey, projectId, accountId) => {
+      const members = terminalByPair.get(pairKey) || [];
+      const doneCount = members.filter((t) => statusCategory(t.status) === "done").length;
+      const createdAts = members.map((t) => t.createdAt).filter(Boolean);
+      return {
+        key: `grouped:${pairKey}`,
+        taskId: null,
+        projectId,
+        account: { id: accountId },
+        agentName: null,
+        model: null,
+        status: "GROUPED",
+        createdAt: createdAts.length ? createdAts.reduce((a, b) => (a < b ? a : b)) : null,
+        isGroup: true,
+        pairKey,
+        memberIds: members.map((t) => t.taskId),
+        doneCount,
+        failedCount: members.length - doneCount,
+      };
+    };
+    const laneTasks = [];
+    const emittedGroups = new Set();
+    for (const task of linkedTasks) {
+      const pairKey = `${task.projectId}::${task.account.id}`;
+      if (isTerminal(task.status) && !expandedPairs.has(pairKey)) {
+        if (!emittedGroups.has(pairKey)) {
+          emittedGroups.add(pairKey);
+          laneTasks.push(groupEntry(pairKey, task.projectId, task.account.id));
+        }
+        continue;
+      }
+      laneTasks.push(task);
+    }
+
     const outTotals = new Map();
     const inTotals = new Map();
     const pairTotals = new Map();
-    for (const task of linkedTasks) {
+    for (const task of laneTasks) {
       outTotals.set(task.projectId, (outTotals.get(task.projectId) || 0) + 1);
       inTotals.set(task.account.id, (inTotals.get(task.account.id) || 0) + 1);
       const pairKey = `${task.projectId}::${task.account.id}`;
@@ -856,7 +908,7 @@ export default function TaskGraph({ apiBase, health }) {
     const inSeen = new Map();
     const pairSeen = new Map();
 
-    const connectors = linkedTasks.map((task) => {
+    const connectors = laneTasks.map((task) => {
       const source = projectBoxes.find((box) => box.project.id === task.projectId);
       const target = accountBoxes.find((box) => box.account.id === task.account.id);
       const outIdx = outSeen.get(task.projectId) || 0;
@@ -881,13 +933,17 @@ export default function TaskGraph({ apiBase, health }) {
       const ctrlYOffset = laneOffset * 1.04;
       const path = `M ${sx} ${sy} C ${ctrl1X} ${sy + ctrlYOffset}, ${ctrl2X} ${ty + ctrlYOffset}, ${tx} ${ty}`;
 
+      const isGroup = Boolean(task.isGroup);
       const names = [task.agentName, task.model].filter(Boolean);
-      const displayLabel = truncateLabel(names.length ? names.join(" · ") : "agent", 24);
+      const groupTotal = (task.doneCount || 0) + (task.failedCount || 0);
+      const displayLabel = isGroup
+        ? `${groupTotal} settled`
+        : truncateLabel(names.length ? names.join(" · ") : "agent", 24);
       const labelW = Math.min(204, Math.max(82, Math.round(displayLabel.length * 6.3 + 34)));
       const labelX = midX;
       const labelY = (sy + ty) / 2 + laneOffset * 0.78;
-      const category = statusCategory(task.status);
-      const terminal = isTerminal(task.status);
+      const category = isGroup ? "grouped" : statusCategory(task.status);
+      const terminal = isGroup ? true : isTerminal(task.status);
 
       return {
         key: task.key,
@@ -905,11 +961,18 @@ export default function TaskGraph({ apiBase, health }) {
         labelY,
         labelW,
         label: displayLabel,
-        fullLabel: names.join(" · ") || "agent",
+        fullLabel: isGroup
+          ? `${task.doneCount || 0} completed · ${task.failedCount || 0} failed — click to expand`
+          : names.join(" · ") || "agent",
         agentName: task.agentName,
         status: task.status,
         category,
         terminal,
+        isGroup,
+        pairKey: task.pairKey || null,
+        memberIds: task.memberIds || null,
+        doneCount: task.doneCount || 0,
+        failedCount: task.failedCount || 0,
       };
     });
 
@@ -924,13 +987,15 @@ export default function TaskGraph({ apiBase, health }) {
     const height = Math.max(projectsBottom, accountsBottom, maxLabelY, 168);
 
     return { projectBoxes, accountBoxes, connectors, width, height };
-  }, [projects, accounts, rawTasks]);
+  }, [projects, accounts, rawTasks, expandedPairs]);
 
   const hoveredConnector = hoverTip
     ? layout.connectors.find((item) => item.key === hoverTip.key)
     : null;
   const showHoverTip = Boolean(
-    hoveredConnector && !isTerminal(hoveredConnector.status) && hoveredConnector.createdAt,
+    hoveredConnector
+      && (hoveredConnector.category === "grouped"
+        || (!isTerminal(hoveredConnector.status) && hoveredConnector.createdAt)),
   );
 
   const activeSelectionProject = useMemo(
@@ -1213,7 +1278,9 @@ export default function TaskGraph({ apiBase, health }) {
                   const isDone = connector.category === "done";
                   const isFailed = connector.category === "failed";
                   const isHovered = hoveredConnectorKey === connector.key;
-                  const isSelected = selectedTaskId === connector.taskId;
+                  const isGrouped = connector.category === "grouped";
+                  const isSelected = selectedTaskId === connector.taskId
+                    || (connector.memberIds != null && connector.memberIds.includes(selectedTaskId));
                   const stateCls = isActive
                     ? "is-active"
                     : isQueued
@@ -1221,7 +1288,7 @@ export default function TaskGraph({ apiBase, health }) {
                       : isFailed
                         ? "is-failed"
                         : "is-done";
-                  const markerId = `tg-arrow-${connector.category}`;
+                  const markerId = isGrouped ? "tg-arrow-done" : `tg-arrow-${connector.category}`;
                   const iconX = connector.labelX - connector.labelW / 2 + 12;
 
                   return (
@@ -1230,15 +1297,15 @@ export default function TaskGraph({ apiBase, health }) {
                       className={`tg-connector-group ${stateCls}${focused ? "" : " is-dimmed"}${isHovered ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}`}
                       tabIndex={0}
                       role="button"
-                      aria-label={`Inspect task ${connector.fullLabel}`}
+                      aria-label={isGrouped ? `Inspect ${connector.fullLabel}` : `Inspect task ${connector.fullLabel}`}
                       onMouseEnter={(event) => {
                         setHoveredConnectorKey(connector.key);
-                        if (!connector.terminal) {
+                        if (!connector.terminal || isGrouped) {
                           setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
                         }
                       }}
                       onMouseMove={(event) => {
-                        if (!connector.terminal) {
+                        if (!connector.terminal || isGrouped) {
                           setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
                         }
                       }}
@@ -1246,15 +1313,19 @@ export default function TaskGraph({ apiBase, health }) {
                         setHoveredConnectorKey(null);
                         setHoverTip(null);
                       }}
-                      onClick={() => setSelectedTaskId(connector.taskId)}
+                      onClick={() => {
+                        if (isGrouped) togglePairExpanded(connector.pairKey);
+                        else setSelectedTaskId(connector.taskId);
+                      }}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
-                          setSelectedTaskId(connector.taskId);
+                          if (isGrouped) togglePairExpanded(connector.pairKey);
+                          else setSelectedTaskId(connector.taskId);
                         }
                       }}
                     >
-                      <title>{`${connector.fullLabel} (${connector.status}) — click for details`}</title>
+                      <title>{`${connector.fullLabel}${isGrouped ? "" : ` (${connector.status}) — click for details`}`}</title>
                       <path d={connector.path} className="tg-connector-hit" fill="none" />
                       <path d={connector.path} className={`tg-connector-halo ${stateCls}`} fill="none" />
                       {(isActive || isQueued) && (
@@ -1441,9 +1512,18 @@ export default function TaskGraph({ apiBase, health }) {
                   style={{ left: hoverTip.x + 14, top: hoverTip.y + 12 }}
                   role="status"
                 >
-                  <div className="tg-tooltip-title">{hoveredConnector.agentName || "agent"}</div>
-                  <div className="muted mono">{hoveredConnector.model || "model unknown"}</div>
-                  <div className="tabular">{elapsedLabel(hoveredConnector.createdAt, nowMs)}</div>
+                  {hoveredConnector.category === "grouped" ? (
+                    <>
+                      <div className="tg-tooltip-title">{`${hoveredConnector.doneCount || 0} completed · ${hoveredConnector.failedCount || 0} failed`}</div>
+                      <div className="muted mono">Click to expand</div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="tg-tooltip-title">{hoveredConnector.agentName || "agent"}</div>
+                      <div className="muted mono">{hoveredConnector.model || "model unknown"}</div>
+                      <div className="tabular">{elapsedLabel(hoveredConnector.createdAt, nowMs)}</div>
+                    </>
+                  )}
                 </div>
               )}
             </div>
