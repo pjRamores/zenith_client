@@ -1596,6 +1596,40 @@ function InstanceForm({ busy, accounts, models, onCreate, onCancel }) {
   );
 }
 
+function PromptPartEditor({ label, placeholder, value, onChange, onCopy, copied, onFullscreen }) {
+  return (
+    <label>
+      <span className="prompt-label-row">
+        <span>{label}</span>
+        <span className="prompt-label-actions">
+          <button
+            type="button"
+            className={`mini${copied ? " is-copied" : ""}`}
+            onClick={onCopy}
+            disabled={!value}
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+          <button
+            type="button"
+            className="mini"
+            onClick={onFullscreen}
+            disabled={!value}
+          >
+            Fullscreen
+          </button>
+        </span>
+      </span>
+      <textarea
+        className="prompt"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+      />
+    </label>
+  );
+}
+
 function AgentEditor({
   agent,
   instances,
@@ -1609,9 +1643,11 @@ function AgentEditor({
   onSaveTools,
   onShowHistory,
 }) {
-  const [prompt, setPrompt] = useState(agent.systemPrompt || "");
-  const [copiedPrompt, setCopiedPrompt] = useState(false);
-  const [promptFull, setPromptFull] = useState(false);
+  const [rolePrompt, setRolePrompt] = useState(agent.rolePrompt || "");
+  const [actionsPrompt, setActionsPrompt] = useState(agent.actionsPrompt || "");
+  const [outputPolicyPrompt, setOutputPolicyPrompt] = useState(agent.outputPolicyPrompt || "");
+  const [copiedSection, setCopiedSection] = useState(null);
+  const [fullSection, setFullSection] = useState(null);
   const copyTimerRef = useRef(null);
   const [isActive, setIsActive] = useState(activeFlag(agent));
   const rowKeyRef = useRef(0);
@@ -1662,22 +1698,22 @@ function AgentEditor({
     setRows((prev) => prev.filter((row) => row.key !== key));
   }
 
-  async function copyPrompt() {
+  async function copySection(text, section) {
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(prompt);
+        await navigator.clipboard.writeText(text);
       } else {
         // Fallback for non-secure contexts without the async API.
         const ta = document.createElement("textarea");
-        ta.value = prompt;
+        ta.value = text;
         document.body.appendChild(ta);
         ta.select();
         document.execCommand("copy");
         ta.remove();
       }
-      setCopiedPrompt(true);
+      setCopiedSection(section);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopiedPrompt(false), 1500);
+      copyTimerRef.current = setTimeout(() => setCopiedSection(null), 1500);
     } catch {
       // Clipboard unavailable: leave the button unchanged.
     }
@@ -1686,7 +1722,7 @@ function AgentEditor({
   async function saveAgent(e) {
     e.preventDefault();
     setFormError("");
-    await onSaveAgent(agent, { systemPrompt: prompt, active: isActive });
+    await onSaveAgent(agent, { rolePrompt, actionsPrompt, outputPolicyPrompt, active: isActive });
   }
 
   async function saveMappings() {
@@ -1749,35 +1785,33 @@ function AgentEditor({
           />
           Agent active
         </label>
-        <label>
-          <span className="prompt-label-row">
-            <span>Base system prompt</span>
-            <span className="prompt-label-actions">
-              <button
-                type="button"
-                className={`mini${copiedPrompt ? " is-copied" : ""}`}
-                onClick={copyPrompt}
-                disabled={!prompt}
-              >
-                {copiedPrompt ? "Copied" : "Copy"}
-              </button>
-              <button
-                type="button"
-                className="mini"
-                onClick={() => setPromptFull(true)}
-                disabled={!prompt}
-              >
-                Fullscreen
-              </button>
-            </span>
-          </span>
-          <textarea
-            className="prompt"
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Base system instructions for this agent…"
-          />
-        </label>
+        <PromptPartEditor
+          label="Role prompt"
+          placeholder="Who this agent is and who reads its output…"
+          value={rolePrompt}
+          onChange={setRolePrompt}
+          onCopy={() => copySection(rolePrompt, "role")}
+          copied={copiedSection === "role"}
+          onFullscreen={() => setFullSection("role")}
+        />
+        <PromptPartEditor
+          label="Actions prompt"
+          placeholder="Domain rules and deliverable structure…"
+          value={actionsPrompt}
+          onChange={setActionsPrompt}
+          onCopy={() => copySection(actionsPrompt, "actions")}
+          copied={copiedSection === "actions"}
+          onFullscreen={() => setFullSection("actions")}
+        />
+        <PromptPartEditor
+          label="Output policy prompt"
+          placeholder="Response contract and envelope rules…"
+          value={outputPolicyPrompt}
+          onChange={setOutputPolicyPrompt}
+          onCopy={() => copySection(outputPolicyPrompt, "policy")}
+          copied={copiedSection === "policy"}
+          onFullscreen={() => setFullSection("policy")}
+        />
         <div className="form-actions">
           <button type="submit" className="primary" disabled={busy}>
             Save agent
@@ -1931,12 +1965,30 @@ function AgentEditor({
         busy={busy}
         onSave={(payload) => onSaveTools(agent, payload)}
       />
-      {promptFull && (
+      {fullSection && (
         <FullscreenViewer
-          title={`${agentName(agent)} — Base system prompt`}
-          text={prompt}
-          onClose={() => setPromptFull(false)}
-          onSave={(next) => setPrompt(next)}
+          title={`${agentName(agent)} — ${
+            fullSection === "role"
+              ? "Role prompt"
+              : fullSection === "actions"
+                ? "Actions prompt"
+                : "Output policy prompt"
+          }`}
+          text={
+            fullSection === "role"
+              ? rolePrompt
+              : fullSection === "actions"
+                ? actionsPrompt
+                : outputPolicyPrompt
+          }
+          onClose={() => setFullSection(null)}
+          onSave={(next) =>
+            (fullSection === "role"
+              ? setRolePrompt
+              : fullSection === "actions"
+                ? setActionsPrompt
+                : setOutputPolicyPrompt)(next)
+          }
         />
       )}
     </div>
