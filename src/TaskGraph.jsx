@@ -250,11 +250,12 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
     if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
   }, []);
 
+  const isRunning = detail != null && (detail.status === "DISPATCHED" || detail.status === "PROCESSING");
   useEffect(() => {
-    if (!detail || detail.updatedAt) return undefined;
+    if (!isRunning || detail.elapsedMs == null) return undefined;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [detail]);
+  }, [isRunning, detail]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -523,11 +524,14 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                   <dt>Elapsed</dt>
                   <dd>
                     {(() => {
-                      if (!detail.createdAt) return "—";
-                      const from = new Date(detail.createdAt).getTime();
-                      const to = detail.updatedAt ? new Date(detail.updatedAt).getTime() : nowMs;
-                      if (Number.isNaN(from) || Number.isNaN(to) || to < from) return "—";
-                      return formatElapsed((to - from) / 1000);
+                      if (detail.elapsedMs == null || Number.isNaN(Number(detail.elapsedMs))) return "—";
+                      // Running tasks keep ticking from the last ledger stamp; settled rows show the stored total.
+                      let extraMs = 0;
+                      if (isRunning && detail.updatedAt) {
+                        const updatedMs = new Date(detail.updatedAt).getTime();
+                        if (!Number.isNaN(updatedMs)) extraMs = Math.max(0, nowMs - updatedMs);
+                      }
+                      return formatElapsed((Number(detail.elapsedMs) + extraMs) / 1000);
                     })()}
                   </dd>
                 </div>
