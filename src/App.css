@@ -4861,9 +4861,30 @@ textarea:focus-visible,
   stroke-width: 2.2;
 }
 
-.tg-node-group.is-dimmed,
-.tg-connector-group.is-dimmed {
+.tg-node-group.is-dimmed {
+  opacity: 0.24;
+}
+
+.tg-layer-connectors-dimmed {
   opacity: 0.22;
+}
+
+.tg-layer-plates-dimmed .tg-connector-plate {
+  stroke: var(--border);
+  fill: var(--bg-surface);
+}
+
+.tg-layer-plates-dimmed .tg-connector-plate-shadow {
+  opacity: 0.14;
+}
+
+.tg-layer-plates-dimmed .tg-connector-label {
+  fill: var(--text-muted);
+  opacity: 0.6;
+}
+
+.tg-layer-plates-dimmed .tg-plate-status {
+  opacity: 0.45;
 }
 
 .tg-node {
@@ -4910,7 +4931,6 @@ textarea:focus-visible,
 
 .tg-connector-group {
   cursor: pointer;
-  transition: opacity 160ms var(--ease);
 }
 
 .tg-connector-group:focus-visible {
@@ -5201,12 +5221,21 @@ textarea:focus-visible,
   stroke: var(--danger);
 }
 
+.tg-connector-plate-shadow {
+  fill: rgba(15, 23, 42, 0.14);
+  pointer-events: none;
+}
+
+.tg-connector-group.is-hovered .tg-connector-plate-shadow,
+.tg-connector-group.is-selected .tg-connector-plate-shadow {
+  fill: rgba(15, 23, 42, 0.22);
+}
+
 .tg-connector-plate {
   fill: var(--bg-surface);
   stroke: var(--border-strong);
   stroke-width: 1.1;
-  filter: drop-shadow(0 1px 2.5px rgba(15, 23, 42, 0.14));
-  transition: stroke 160ms var(--ease), fill 160ms var(--ease), filter 160ms var(--ease);
+  transition: stroke 160ms var(--ease), fill 160ms var(--ease);
 }
 
 .tg-connector-plate.is-active {
@@ -5223,11 +5252,6 @@ textarea:focus-visible,
 
 .tg-connector-plate.is-queued {
   stroke: color-mix(in srgb, var(--warn-border) 80%, var(--border-strong));
-}
-
-.tg-connector-group.is-hovered .tg-connector-plate,
-.tg-connector-group.is-selected .tg-connector-plate {
-  filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.2));
 }
 
 .tg-connector-group.is-hovered .tg-connector-plate.is-active,
