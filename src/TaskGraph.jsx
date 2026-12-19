@@ -294,9 +294,11 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   }, [apiBase, taskId]);
 
   const payload = detail ? capText(bodyText(detail.payload)) : { text: "", truncated: false };
+  const payloadFull = detail ? bodyText(detail.payload) : "";
   const result = detail
     ? capText(fullResult ?? resultText(detail.result))
     : { text: "", truncated: false };
+  const resultFull = detail ? fullResult ?? resultText(detail.result) : "";
   const payloadTruncated = payload.truncated || detail?.payloadTruncated || detail?.truncated;
   const resultTruncated = result.truncated || detail?.resultTruncated;
   const loop = detail?.loop ?? null;
@@ -409,7 +411,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                   <button
                     type="button"
                     className="mini tg-copy-btn"
-                    onClick={() => setFullScreen({ title: "User prompt", text: payload.text, taskId })}
+                    onClick={() => setFullScreen({ title: "User prompt", text: payloadFull, taskId })}
                   >
                     Full screen
                   </button>
@@ -418,7 +420,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                   <button
                     type="button"
                     className={`mini tg-copy-btn${copiedKey === "prompt" ? " is-copied" : ""}`}
-                    onClick={() => void copyField(payload.text, "prompt")}
+                    onClick={() => void copyField(payloadFull || payload.text, "prompt")}
                   >
                     {copiedKey === "prompt" ? "Copied!" : "Copy"}
                   </button>
@@ -444,7 +446,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                     <button
                       type="button"
                       className="mini tg-copy-btn"
-                      onClick={() => setFullScreen({ title: "Result", text: result.text, taskId })}
+                      onClick={() => setFullScreen({ title: "Result", text: resultFull || result.text, taskId })}
                     >
                       Full screen
                     </button>
@@ -453,7 +455,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                     <button
                       type="button"
                       className={`mini tg-copy-btn${copiedKey === "result" ? " is-copied" : ""}`}
-                      onClick={() => void copyField(result.text, "result")}
+                      onClick={() => void copyField(resultFull || result.text, "result")}
                     >
                       {copiedKey === "result" ? "Copied!" : "Copy"}
                     </button>
