@@ -32,6 +32,21 @@ import {
   toolCountLabel,
 } from "./agentUtils.js";
 
+const AGENTS_SELECTION_KEY = "zenith:agents-selection";
+
+function loadSavedAgentsSelection(base) {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(AGENTS_SELECTION_KEY));
+    if (!saved || saved.base !== (base || "").trim().replace(/\/$/, "")) return null;
+    return {
+      section: typeof saved.section === "string" ? saved.section : null,
+      agentId: saved.agentId ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 const IMPLEMENTATIONS = [
   "OPENAI_COMPATIBLE",
   "GEMINI_NATIVE",
@@ -1289,7 +1304,12 @@ export default function AgentsPage({
   health,
   sidebarCollapsed = false,
 }) {
-  const [section, setSection] = useState("agents");
+  const [section, setSection] = useState(() => {
+    const saved = loadSavedAgentsSelection(apiBase);
+    return saved?.section && SECTIONS.some((item) => item.id === saved.section)
+      ? saved.section
+      : "agents";
+  });
   const [providers, setProviders] = useState([]);
   const [models, setModels] = useState([]);
   const [instances, setInstances] = useState([]);
@@ -1302,7 +1322,24 @@ export default function AgentsPage({
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const [selectedAgentId, setSelectedAgentId] = useState(null);
+  const [selectedAgentId, setSelectedAgentId] = useState(
+    () => loadSavedAgentsSelection(apiBase)?.agentId ?? null,
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        AGENTS_SELECTION_KEY,
+        JSON.stringify({
+          base: (apiBase || "").trim().replace(/\/$/, ""),
+          section,
+          agentId: selectedAgentId,
+        }),
+      );
+    } catch {
+      // Private mode: keep it for this mount only.
+    }
+  }, [apiBase, section, selectedAgentId]);
   const [historyAgentId, setHistoryAgentId] = useState(null);
   const [agentQuery, setAgentQuery] = useState("");
   const [agentStatusFilter, setAgentStatusFilter] = useState("all");

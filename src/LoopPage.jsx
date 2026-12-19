@@ -25,6 +25,7 @@ const STEP_MIME = "application/x-zenith-loop-step";
 const AGENT_MIME = "application/x-zenith-loop-agent";
 const ORCHESTRATOR = "__orchestrator__";
 const LOOP_SELECTION_KEY = "zenith:loop-selection";
+const LOOP_STEP_SELECTION_KEY = "zenith:loop-step-selection";
 
 const ROLE_LABELS = {
   orchestrator: "Orchestrator",
@@ -124,6 +125,33 @@ function readSavedLoop(base) {
       : "";
   } catch {
     return "";
+  }
+}
+
+function readSavedStep(base, loopName) {
+  try {
+    const saved = JSON.parse(
+      window.localStorage.getItem(LOOP_STEP_SELECTION_KEY) || "null",
+    );
+    return saved &&
+      saved.base === baseKey(base) &&
+      saved.loop === loopName &&
+      typeof saved.step === "string"
+      ? saved.step
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSavedStep(base, loopName, stepKey) {
+  try {
+    window.localStorage.setItem(
+      LOOP_STEP_SELECTION_KEY,
+      JSON.stringify({ base: baseKey(base), loop: loopName, step: stepKey ?? null }),
+    );
+  } catch {
+    // Private mode: keep it for this mount only.
   }
 }
 
@@ -4082,6 +4110,7 @@ export default function LoopPage({
 
   const loadRef = useRef(0);
   const stepsRef = useRef(0);
+  const stepsLoadedRef = useRef(false);
   const loopByNameRef = useRef(new Map());
 
   const selectedLoop = loops.find((loop) => loop.name === selectedName) || null;
@@ -4227,9 +4256,12 @@ export default function LoopPage({
           layout: cloneLayout(savedL),
         });
         setUndoStack([]);
-        setSelectedStepKey((previous) =>
-          nextSteps.some((step) => step.stepKey === previous) ? previous : null,
-        );
+        setSelectedStepKey((previous) => {
+          if (previous && nextSteps.some((step) => step.stepKey === previous)) return previous;
+          const savedStep = readSavedStep(apiBase, selectedName);
+          return savedStep && nextSteps.some((step) => step.stepKey === savedStep) ? savedStep : null;
+        });
+        stepsLoadedRef.current = true;
       } catch (err) {
         if (cancelled || requestId !== stepsRef.current) return;
         setSteps([]);
@@ -4248,6 +4280,11 @@ export default function LoopPage({
       stepsRef.current += 1;
     };
   }, [apiBase, selectedName, sandboxMode]);
+
+  useEffect(() => {
+    if (!stepsLoadedRef.current) return;
+    saveSavedStep(apiBase, selectedName, selectedStepKey);
+  }, [apiBase, selectedName, selectedStepKey]);
 
   // Recent executions of the selected loop (read-only status).
   // A slow poll keeps running executions fresh, but only while the tab is visible and at least one loaded run is
