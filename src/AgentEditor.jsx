@@ -276,7 +276,7 @@ export function AgentToolsEditor({ agent, tools, busy, onSave }) {
 }
 
 
-function PromptPartEditor({ label, placeholder, value, onChange, onCopy, copied, onFullscreen }) {
+function PromptPartEditor({ label, placeholder, value, onChange, onCopy, copied, onFullscreen, hint }) {
   return (
     <label>
       <span className="prompt-label-row">
@@ -300,6 +300,7 @@ function PromptPartEditor({ label, placeholder, value, onChange, onCopy, copied,
           </button>
         </span>
       </span>
+      {hint && <span className="muted">{hint}</span>}
       <textarea
         className="prompt"
         value={value}
@@ -479,6 +480,7 @@ export default function AgentEditor({
         />
         <PromptPartEditor
           label="Actions prompt"
+          hint="Discarded when this agent runs inside a loop — the step's instruction prompt applies instead."
           placeholder="Domain rules and deliverable structure…"
           value={actionsPrompt}
           onChange={setActionsPrompt}
@@ -488,6 +490,7 @@ export default function AgentEditor({
         />
         <PromptPartEditor
           label="Output policy prompt"
+          hint="Discarded when this agent runs inside a loop — the step's output policy prompts apply instead."
           placeholder="Response contract and envelope rules…"
           value={outputPolicyPrompt}
           onChange={setOutputPolicyPrompt}
