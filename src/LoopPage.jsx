@@ -9,6 +9,7 @@ import {
   replaceLoopSteps,
   updateLoop,
 } from "./api.js";
+import FullscreenViewer from "./FullscreenViewer.jsx";
 
 /** Drag payloads: one carries a step to connect, the other a new agent. */
 const STEP_MIME = "application/x-zenith-loop-step";
@@ -3343,6 +3344,35 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
   );
 }
 
+function StepPromptField({ label, placeholder, value, onChange, onCopy, copied, onFullscreen }) {
+  return (
+    <label>
+      <span className="prompt-label-row">
+        <span>{label}</span>
+        <span className="prompt-label-actions">
+          <button
+            type="button"
+            className={`mini${copied ? " is-copied" : ""}`}
+            onClick={onCopy}
+            disabled={!value}
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+          <button
+            type="button"
+            className="mini"
+            onClick={onFullscreen}
+            disabled={!value}
+          >
+            Fullscreen
+          </button>
+        </span>
+      </span>
+      <textarea value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} />
+    </label>
+  );
+}
+
 function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
   const [name, setName] = useState(step.name || "");
   const [agentName, setAgentName] = useState(step.agentName || "");
@@ -3358,6 +3388,35 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
   const [finalStep, setFinalStep] = useState(Boolean(step.finalStep));
   const [active, setActive] = useState(step.active !== false);
   const [formError, setFormError] = useState("");
+  const [copiedSection, setCopiedSection] = useState(null);
+  const [fullSection, setFullSection] = useState(null);
+  const copyTimerRef = useRef(null);
+
+  async function copySection(text, section) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      setCopiedSection(section);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedSection(null), 1500);
+    } catch {
+      // Clipboard unavailable: leave the button unchanged.
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const linkOptions = steps.filter(
     (candidate) =>
@@ -3449,30 +3508,33 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
             />
           </label>
         </div>
-        <label>
-          Instruction prompt
-          <textarea
-            value={instructionPrompt}
-            onChange={(event) => setInstructionPrompt(event.target.value)}
-            placeholder="What this agent should do in this step…"
-          />
-        </label>
-        <label>
-          Success policy prompt
-          <textarea
-            value={successPolicyPrompt}
-            onChange={(event) => setSuccessPolicyPrompt(event.target.value)}
-            placeholder="Required output shape when the step succeeds…"
-          />
-        </label>
-        <label>
-          Failure policy prompt
-          <textarea
-            value={failurePolicyPrompt}
-            onChange={(event) => setFailurePolicyPrompt(event.target.value)}
-            placeholder="Required output shape when the step fails…"
-          />
-        </label>
+        <StepPromptField
+          label="Instruction prompt"
+          placeholder="What this agent should do in this step…"
+          value={instructionPrompt}
+          onChange={setInstructionPrompt}
+          onCopy={() => copySection(instructionPrompt, "instruction")}
+          copied={copiedSection === "instruction"}
+          onFullscreen={() => setFullSection("instruction")}
+        />
+        <StepPromptField
+          label="Success policy prompt"
+          placeholder="Required output shape when the step succeeds…"
+          value={successPolicyPrompt}
+          onChange={setSuccessPolicyPrompt}
+          onCopy={() => copySection(successPolicyPrompt, "success")}
+          copied={copiedSection === "success"}
+          onFullscreen={() => setFullSection("success")}
+        />
+        <StepPromptField
+          label="Failure policy prompt"
+          placeholder="Required output shape when the step fails…"
+          value={failurePolicyPrompt}
+          onChange={setFailurePolicyPrompt}
+          onCopy={() => copySection(failurePolicyPrompt, "failure")}
+          copied={copiedSection === "failure"}
+          onFullscreen={() => setFullSection("failure")}
+        />
         <label>
           On success
           <select
@@ -3552,6 +3614,32 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
           </button>
         </div>
       </form>
+      {fullSection && (
+        <FullscreenViewer
+          title={`${step.stepKey} — ${
+            fullSection === "instruction"
+              ? "Instruction prompt"
+              : fullSection === "success"
+                ? "Success policy prompt"
+                : "Failure policy prompt"
+          }`}
+          text={
+            fullSection === "instruction"
+              ? instructionPrompt
+              : fullSection === "success"
+                ? successPolicyPrompt
+                : failurePolicyPrompt
+          }
+          onClose={() => setFullSection(null)}
+          onSave={(next) =>
+            (fullSection === "instruction"
+              ? setInstructionPrompt
+              : fullSection === "success"
+                ? setSuccessPolicyPrompt
+                : setFailurePolicyPrompt)(next)
+          }
+        />
+      )}
     </section>
   );
 }
