@@ -5426,6 +5426,27 @@ textarea:focus-visible,
   word-break: break-word;
 }
 
+.fs-body-edit {
+  display: flex;
+  flex-direction: column;
+}
+
+.fs-edit {
+  flex: 1;
+  width: 100%;
+  min-height: 240px;
+  box-sizing: border-box;
+  resize: vertical;
+  background: var(--bg-input, var(--bg-surface));
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 /* Collapsible JSON tree. */
 .jv-toolbar {
   display: flex;

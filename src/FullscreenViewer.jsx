@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 /**
  * Shared fullscreen viewer for JSON or Markdown text fields (task graph
  * payload/result, chat full message). Detects the content kind: JSON gets a
  * collapsible attribute tree, Markdown gets a lightweight rendered view, and
- * anything else falls back to preformatted text. No new dependencies.
+ * anything else falls back to preformatted text. No new dependencies. When
+ * onSave is provided, an Edit toggle swaps the rendered view for a textarea;
+ * saving calls onSave with the draft and returns to the rendered view.
  */
 
 function detectContentKind(text) {
@@ -309,7 +311,13 @@ function renderMarkdown(text) {
   return blocks;
 }
 
-export default function FullscreenViewer({ title, text, onClose }) {
+export default function FullscreenViewer({ title, text, onClose, onSave }) {
+  const editable = typeof onSave === "function";
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef(null);
   const kind = useMemo(() => detectContentKind(text), [text]);
   const parsed = useMemo(() => {
     if (kind !== "json") return null;
@@ -320,13 +328,66 @@ export default function FullscreenViewer({ title, text, onClose }) {
     }
   }, [kind, text]);
 
+  function startEdit() {
+    setDraft(String(text ?? ""));
+    setEditing(true);
+  }
+
+  function cancelEdit() {
+    setEditing(false);
+    setSaving(false);
+  }
+
+  async function saveEdit() {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await onSave(draft);
+    } finally {
+      setSaving(false);
+    }
+    setEditing(false);
+  }
+
+  async function copyContent() {
+    const value = String(editing ? draft : (text ?? ""));
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        // Fallback for non-secure contexts without the async API.
+        const ta = document.createElement("textarea");
+        ta.value = value;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      setCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard unavailable: leave the button unchanged.
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event) => {
-      if (event.key === "Escape") onClose();
+      if (event.key !== "Escape") return;
+      if (editing) {
+        setEditing(false);
+        setSaving(false);
+      } else onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [editing, onClose]);
 
   return (
     <div
@@ -345,16 +406,61 @@ export default function FullscreenViewer({ title, text, onClose }) {
             {kind !== "empty" && <span className="fs-kind">{kind.toUpperCase()}</span>}
           </div>
           <div className="fs-actions">
-            <button type="button" className="mini" onClick={onClose}>
-              Close
+            <button
+              type="button"
+              className="mini"
+              onClick={copyContent}
+              disabled={editing ? !draft : text == null || String(text) === ""}
+            >
+              {copied ? "Copied" : "Copy"}
             </button>
+            {editable && !editing && (
+              <button type="button" className="mini" onClick={startEdit}>
+                Edit
+              </button>
+            )}
+            {editing ? (
+              <>
+                <button
+                  type="button"
+                  className="mini"
+                  onClick={saveEdit}
+                  disabled={saving}
+                >
+                  {saving ? "Saving…" : "Save"}
+                </button>
+                <button
+                  type="button"
+                  className="mini"
+                  onClick={cancelEdit}
+                  disabled={saving}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button type="button" className="mini" onClick={onClose}>
+                Close
+              </button>
+            )}
           </div>
         </div>
-        <div className="fs-body">
-          {kind === "json" && parsed !== null && <JsonTree data={parsed} />}
-          {kind === "markdown" && <div className="md-doc">{renderMarkdown(text)}</div>}
-          {kind === "text" && <pre className="fs-pre">{String(text)}</pre>}
-          {kind === "empty" && <p className="muted">Nothing to show.</p>}
+        <div className={editing ? "fs-body fs-body-edit" : "fs-body"}>
+          {editing ? (
+            <textarea
+              className="fs-edit"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              aria-label="Edit content"
+            />
+          ) : (
+            <>
+              {kind === "json" && parsed !== null && <JsonTree data={parsed} />}
+              {kind === "markdown" && <div className="md-doc">{renderMarkdown(text)}</div>}
+              {kind === "text" && <pre className="fs-pre">{String(text)}</pre>}
+              {kind === "empty" && <p className="muted">Nothing to show.</p>}
+            </>
+          )}
         </div>
       </div>
     </div>

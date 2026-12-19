@@ -21,6 +21,7 @@ import {
   updateSkill,
 } from "./api.js";
 import AuditHistoryDrawer from "./AuditHistory.jsx";
+import FullscreenViewer from "./FullscreenViewer.jsx";
 
 const IMPLEMENTATIONS = [
   "OPENAI_COMPATIBLE",
@@ -1608,6 +1609,7 @@ function AgentEditor({
 }) {
   const [prompt, setPrompt] = useState(agent.systemPrompt || "");
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [promptFull, setPromptFull] = useState(false);
   const copyTimerRef = useRef(null);
   const [isActive, setIsActive] = useState(activeFlag(agent));
   const rowKeyRef = useRef(0);
@@ -1754,6 +1756,14 @@ function AgentEditor({
               disabled={!prompt}
             >
               {copiedPrompt ? "Copied" : "Copy"}
+            </button>
+            <button
+              type="button"
+              className="mini"
+              onClick={() => setPromptFull(true)}
+              disabled={!prompt}
+            >
+              Fullscreen
             </button>
           </span>
           <textarea
@@ -1914,6 +1924,14 @@ function AgentEditor({
         busy={busy}
         onSave={(payload) => onSaveTools(agent, payload)}
       />
+      {promptFull && (
+        <FullscreenViewer
+          title={`${agentName(agent)} — Base system prompt`}
+          text={prompt}
+          onClose={() => setPromptFull(false)}
+          onSave={(next) => setPrompt(next)}
+        />
+      )}
     </div>
   );
 }
