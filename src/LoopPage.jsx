@@ -2,14 +2,23 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createLoop,
   deleteLoop,
+  listLlmInstances,
   listLoopRuns,
   listLoopSteps,
   listLoops,
   listManagedAgents,
+  listSkills,
+  listTools,
+  replaceAgentMappings,
+  replaceAgentSkills,
+  replaceAgentTools,
   replaceLoopSteps,
   updateLoop,
+  updateManagedAgent,
 } from "./api.js";
 import FullscreenViewer from "./FullscreenViewer.jsx";
+import AgentEditor from "./AgentEditor.jsx";
+import { asArray } from "./agentUtils.js";
 
 /** Drag payloads: one carries a step to connect, the other a new agent. */
 const STEP_MIME = "application/x-zenith-loop-step";
@@ -91,10 +100,6 @@ const SAMPLE_STEPS = [
     active: true,
   },
 ];
-
-function asArray(value) {
-  return Array.isArray(value) ? value : [];
-}
 
 function errorText(error) {
   return error?.message || "Request failed.";
@@ -3373,7 +3378,12 @@ function StepPromptField({ label, placeholder, value, onChange, onCopy, copied, 
   );
 }
 
-function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
+function instanceLabel(instance) {
+  if (!instance) return "Unknown instance";
+  return instance.name || `Instance #${instance.id}`;
+}
+
+function StepInspector({ step, steps, agents, busy, onSave, onDelete, apiBase, onAgentSaved }) {
   const [name, setName] = useState(step.name || "");
   const [agentName, setAgentName] = useState(step.agentName || "");
   const [role, setRole] = useState(roleValue(step.role));
@@ -3388,6 +3398,48 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
   const [finalStep, setFinalStep] = useState(Boolean(step.finalStep));
   const [active, setActive] = useState(step.active !== false);
   const [formError, setFormError] = useState("");
+  const [showAgent, setShowAgent] = useState(false);
+  const [catalog, setCatalog] = useState(null);
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [agentError, setAgentError] = useState("");
+  const matchedAgent = agents.find((agent) => agent.name === agentName.trim());
+
+  async function openAgent() {
+    setAgentError("");
+    setShowAgent(true);
+    if (catalog || catalogLoading) return;
+    setCatalogLoading(true);
+    try {
+      const [instances, skills, tools] = await Promise.all([
+        listLlmInstances(apiBase),
+        listSkills(apiBase),
+        listTools(apiBase),
+      ]);
+      setCatalog({ instances: asArray(instances), skills: asArray(skills), tools: asArray(tools) });
+    } catch (error) {
+      setCatalogError(error?.message || "Request failed.");
+    } finally {
+      setCatalogLoading(false);
+    }
+  }
+
+  async function saveAgentCall(agent, payload, saver) {
+    setAgentBusy(true);
+    setAgentError("");
+    try {
+      const updated = await saver(apiBase, agent.id, payload);
+      if (updated && updated.name && updated.name !== agentName) setAgentName(updated.name);
+      if (onAgentSaved) await onAgentSaved();
+      return updated;
+    } catch (error) {
+      setAgentError(error?.message || "Request failed.");
+      throw error;
+    } finally {
+      setAgentBusy(false);
+    }
+  }
   const [copiedSection, setCopiedSection] = useState(null);
   const [fullSection, setFullSection] = useState(null);
   const copyTimerRef = useRef(null);
@@ -3477,7 +3529,20 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
           />
         </label>
         <label>
-          Agent
+          <span className="prompt-label-row">
+            <span>Agent</span>
+            <span className="prompt-label-actions">
+              <button
+                type="button"
+                className="mini"
+                onClick={openAgent}
+                disabled={!matchedAgent}
+                title={matchedAgent ? `Open ${matchedAgent.name} details` : "Type a known agent name first"}
+              >
+                Details
+              </button>
+            </span>
+          </span>
           <input
             type="text"
             list="loop-agent-names"
@@ -3639,6 +3704,53 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
                 : setFailurePolicyPrompt)(next)
           }
         />
+      )}
+      {showAgent && matchedAgent && (
+        <div className="loop-modal-backdrop" onClick={() => setShowAgent(false)}>
+          <div
+            className="loop-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Agent ${matchedAgent.name}`}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="loop-modal-head">
+              <div>
+                <h3>Agent details</h3>
+                <p className="muted mono loop-modal-subtitle">{matchedAgent.name}</p>
+              </div>
+              <button type="button" className="mini" onClick={() => setShowAgent(false)}>
+                Close
+              </button>
+            </div>
+            {agentError && (
+              <p className="form-error" role="alert">
+                {agentError}
+              </p>
+            )}
+            {catalogError && (
+              <p className="form-error" role="alert">
+                {catalogError}
+              </p>
+            )}
+            {!catalog && !catalogError && <p className="muted">Loading agent details…</p>}
+            {catalog && (
+              <AgentEditor
+                key={matchedAgent.id}
+                agent={matchedAgent}
+                instances={catalog.instances}
+                instanceLabel={instanceLabel}
+                skills={catalog.skills}
+                tools={catalog.tools}
+                busy={agentBusy}
+                onSaveAgent={(agent, payload) => saveAgentCall(agent, payload, updateManagedAgent)}
+                onSaveMappings={(agent, payload) => saveAgentCall(agent, payload, replaceAgentMappings)}
+                onSaveSkills={(agent, payload) => saveAgentCall(agent, payload, replaceAgentSkills)}
+                onSaveTools={(agent, payload) => saveAgentCall(agent, payload, replaceAgentTools)}
+              />
+            )}
+          </div>
+        </div>
       )}
     </section>
   );
@@ -4018,6 +4130,14 @@ export default function LoopPage({
     };
     setUndoStack((prev) => [...prev.slice(-39), snap]);
   }
+
+  const refreshAgents = useCallback(async () => {
+    try {
+      setAgents(asArray(await listManagedAgents(apiBase)));
+    } catch {
+      // Keep the stale list; the editor already shows the saved state.
+    }
+  }, [apiBase]);
 
   const load = useCallback(async () => {
     const requestId = ++loadRef.current;
@@ -5029,6 +5149,8 @@ export default function LoopPage({
                       removeStepDraft(selectedStep);
                       setShowStepModal(false);
                     }}
+                    apiBase={apiBase}
+                    onAgentSaved={refreshAgents}
                   />
                 </div>
               </div>
