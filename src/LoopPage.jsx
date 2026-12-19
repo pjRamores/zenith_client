@@ -35,11 +35,7 @@ const SAMPLE_LOOPS = [
     name: "feature-delivery-loop",
     description:
       "Multi-agent feature loop with planning, implementation, code review, and QA verification.",
-    systemPrompt:
-      "Coordinate each step cleanly. Route review rejections back to implementation and escalate repeated QA failures.",
     maxAttempts: 3,
-    drainSettleMs: 3000,
-    drainTimeoutMs: 0,
     active: true,
   },
 ];
@@ -51,12 +47,9 @@ const SAMPLE_STEPS = [
     agentName: "PlannerAgent",
     role: "orchestrator",
     stepOrder: 1,
-    instruction: "Break down the user specification into concrete implementation tasks.",
-    targetFile: "docs/plan.md",
-    specFile: "specs/feature.md",
+    instructionPrompt: "Break down the user specification into concrete implementation tasks.",
     onSuccessNext: "implement",
     onErrorNext: "",
-    drainBefore: false,
     finalStep: false,
     active: true,
   },
@@ -66,12 +59,9 @@ const SAMPLE_STEPS = [
     agentName: "ImplementerAgent",
     role: "agent",
     stepOrder: 2,
-    instruction: "Apply code edits cleanly and keep unit coverage passing.",
-    targetFile: "src/feature.ts",
-    specFile: "docs/plan.md",
+    instructionPrompt: "Apply code edits cleanly and keep unit coverage passing.",
     onSuccessNext: "review",
     onErrorNext: "",
-    drainBefore: true,
     finalStep: false,
     active: true,
   },
@@ -81,12 +71,9 @@ const SAMPLE_STEPS = [
     agentName: "ReviewerAgent",
     role: "sub_agent",
     stepOrder: 3,
-    instruction: "Audit diff for correctness, security, and edge cases.",
-    targetFile: "",
-    specFile: "",
+    instructionPrompt: "Audit diff for correctness, security, and edge cases.",
     onSuccessNext: "qa-verify",
     onErrorNext: "implement",
-    drainBefore: false,
     finalStep: false,
     active: true,
   },
@@ -96,12 +83,9 @@ const SAMPLE_STEPS = [
     agentName: "QaVerifierAgent",
     role: "agent",
     stepOrder: 4,
-    instruction: "Run end-to-end checks and verify acceptance criteria.",
-    targetFile: "tests/feature.spec.ts",
-    specFile: "specs/feature.md",
+    instructionPrompt: "Run end-to-end checks and verify acceptance criteria.",
     onSuccessNext: "",
     onErrorNext: "implement",
-    drainBefore: true,
     finalStep: true,
     active: true,
   },
@@ -161,14 +145,6 @@ function orderedSteps(steps) {
 function roleValue(role) {
   const value = String(role || "agent").toLowerCase();
   return ROLE_LABELS[value] ? value : "agent";
-}
-
-/** Parses an optional millisecond field; blank or invalid means "unset". */
-function numberOrNull(value) {
-  const text = String(value ?? "").trim();
-  if (!text) return null;
-  const number = Number(text);
-  return Number.isFinite(number) ? number : null;
 }
 
 function roleLabel(role) {
@@ -1297,10 +1273,7 @@ function canonicalLoop(loop) {
   return {
     name: loop.name || "",
     description: loop.description || "",
-    systemPrompt: loop.systemPrompt || "",
     maxAttempts: Number(loop.maxAttempts ?? 3),
-    drainSettleMs: loop.drainSettleMs ?? null,
-    drainTimeoutMs: loop.drainTimeoutMs ?? null,
     active: loop.active !== false,
   };
 }
@@ -1312,12 +1285,11 @@ function canonicalStep(step) {
     agentName: step.agentName || "",
     role: roleValue(step.role),
     stepOrder: Number(step.stepOrder ?? 0),
-    instruction: step.instruction || "",
-    targetFile: step.targetFile || "",
-    specFile: step.specFile || "",
+    instructionPrompt: step.instructionPrompt || "",
+    successPolicyPrompt: step.successPolicyPrompt || "",
+    failurePolicyPrompt: step.failurePolicyPrompt || "",
     onSuccessNext: step.onSuccessNext || "",
     onErrorNext: step.onErrorNext || "",
-    drainBefore: Boolean(step.drainBefore),
     finalStep: Boolean(step.finalStep),
     active: step.active !== false,
   };
@@ -1336,10 +1308,7 @@ function canonicalLayout(layout) {
 function loopToPayload(loop) {
   return {
     description: (loop.description || "").trim(),
-    system_prompt: (loop.systemPrompt || "").trim(),
     max_attempts: Math.max(1, Number(loop.maxAttempts) || 1),
-    drain_settle_ms: loop.drainSettleMs ?? null,
-    drain_timeout_ms: loop.drainTimeoutMs ?? null,
     active: loop.active !== false,
   };
 }
@@ -1689,10 +1658,7 @@ function NewLoopForm({ busy, onCreate }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [systemPrompt, setSystemPrompt] = useState("");
   const [maxAttempts, setMaxAttempts] = useState("3");
-  const [drainSettle, setDrainSettle] = useState("");
-  const [drainTimeout, setDrainTimeout] = useState("");
   const [formError, setFormError] = useState("");
 
   async function submit(event) {
@@ -1702,26 +1668,15 @@ function NewLoopForm({ busy, onCreate }) {
       setFormError("A loop name is required.");
       return;
     }
-    if (!systemPrompt.trim()) {
-      setFormError("A system prompt is required.");
-      return;
-    }
     const created = await onCreate({
       name: name.trim(),
       description: description.trim() || null,
-      system_prompt: systemPrompt.trim(),
       max_attempts: Math.max(1, Number(maxAttempts) || 1),
-      drain_settle_ms: numberOrNull(drainSettle),
-      drain_timeout_ms: numberOrNull(drainTimeout),
     });
     if (created) {
       setName("");
       setDescription("");
-      setSystemPrompt("");
       setMaxAttempts("3");
-      setDrainSettle("");
-      setDrainTimeout("");
-      setStartTaskConsumer(false);
       setOpen(false);
     }
   }
@@ -1748,15 +1703,6 @@ function NewLoopForm({ busy, onCreate }) {
               spellCheck={false}
             />
           </label>
-          <label>
-            System prompt
-            <textarea
-              className="prompt"
-              value={systemPrompt}
-              onChange={(event) => setSystemPrompt(event.target.value)}
-              placeholder="How the orchestrator should run this loop…"
-            />
-          </label>
           <div className="form-row">
             <label>
               Max attempts
@@ -1777,31 +1723,6 @@ function NewLoopForm({ busy, onCreate }) {
               />
             </label>
           </div>
-          <details className="loop-advanced">
-            <summary>Drain settings</summary>
-            <div className="form-row">
-              <label>
-                Drain settle (ms)
-                <input
-                  type="number"
-                  min="0"
-                  value={drainSettle}
-                  onChange={(event) => setDrainSettle(event.target.value)}
-                  placeholder="3000"
-                />
-              </label>
-              <label>
-                Drain timeout (ms)
-                <input
-                  type="number"
-                  min="0"
-                  value={drainTimeout}
-                  onChange={(event) => setDrainTimeout(event.target.value)}
-                  placeholder="0 = wait indefinitely"
-                />
-              </label>
-            </div>
-          </details>
           {formError && (
             <p className="form-error" role="alert">
               {formError}
@@ -3254,9 +3175,6 @@ function LoopGraph({
                       <span className="loop-trace-endpoint-tag to">To</span>
                     )}
                     {step.finalStep && <span className="loop-flag">Final</span>}
-                    {step.drainBefore && (
-                      <span className="loop-flag drain">Drain</span>
-                    )}
                     {inactive && <span className="loop-flag muted">Inactive</span>}
                     <button
                       type="button"
@@ -3273,13 +3191,6 @@ function LoopGraph({
 
                   <strong className="loop-node-title">{stepTitle(step)}</strong>
                   <span className="loop-node-agent mono">{step.agentName}</span>
-                  <span
-                    className={`loop-node-target mono ${
-                      step.targetFile ? "" : "muted"
-                    }`}
-                  >
-                    {step.targetFile || "No target file"}
-                  </span>
 
                   <footer className="loop-node-foot">
                     <span className="mono tabular">
@@ -3359,30 +3270,16 @@ function LoopGraph({
 
 function LoopSettings({ loop, busy, onSave, onDelete }) {
   const [description, setDescription] = useState(loop.description || "");
-  const [systemPrompt, setSystemPrompt] = useState(loop.systemPrompt || "");
   const [maxAttempts, setMaxAttempts] = useState(String(loop.maxAttempts ?? 3));
-  const [drainSettle, setDrainSettle] = useState(
-    loop.drainSettleMs == null ? "" : String(loop.drainSettleMs),
-  );
-  const [drainTimeout, setDrainTimeout] = useState(
-    loop.drainTimeoutMs == null ? "" : String(loop.drainTimeoutMs),
-  );
   const [active, setActive] = useState(loop.active !== false);
   const [formError, setFormError] = useState("");
 
   async function submit(event) {
     event.preventDefault();
     setFormError("");
-    if (!systemPrompt.trim()) {
-      setFormError("The loop system prompt must not be blank.");
-      return;
-    }
     await onSave({
       description: description.trim(),
-      system_prompt: systemPrompt.trim(),
       max_attempts: Math.max(1, Number(maxAttempts) || 1),
-      drain_settle_ms: numberOrNull(drainSettle),
-      drain_timeout_ms: numberOrNull(drainTimeout),
       active,
     });
   }
@@ -3404,14 +3301,6 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
             placeholder="What this loop builds"
           />
         </label>
-        <label>
-          System prompt
-          <textarea
-            className="prompt"
-            value={systemPrompt}
-            onChange={(event) => setSystemPrompt(event.target.value)}
-          />
-        </label>
         <div className="form-row">
           <label>
             Max attempts
@@ -3431,31 +3320,6 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
             Loop active
           </label>
         </div>
-        <fieldset className="loop-drain-fieldset">
-          <legend>Drain settings</legend>
-          <div className="form-row">
-            <label>
-              Drain settle (ms)
-              <input
-                type="number"
-                min="0"
-                value={drainSettle}
-                onChange={(event) => setDrainSettle(event.target.value)}
-                placeholder="Use loop default"
-              />
-            </label>
-            <label>
-              Drain timeout (ms)
-              <input
-                type="number"
-                min="0"
-                value={drainTimeout}
-                onChange={(event) => setDrainTimeout(event.target.value)}
-                placeholder="0 = wait indefinitely"
-              />
-            </label>
-          </div>
-        </fieldset>
         {formError && (
           <p className="form-error" role="alert">
             {formError}
@@ -3484,14 +3348,13 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
   const [agentName, setAgentName] = useState(step.agentName || "");
   const [role, setRole] = useState(roleValue(step.role));
   const [stepOrder, setStepOrder] = useState(String(step.stepOrder ?? 0));
-  const [instruction, setInstruction] = useState(step.instruction || "");
-  const [targetFile, setTargetFile] = useState(step.targetFile || "");
-  const [specFile, setSpecFile] = useState(step.specFile || "");
+  const [instructionPrompt, setInstructionPrompt] = useState(step.instructionPrompt || "");
+  const [successPolicyPrompt, setSuccessPolicyPrompt] = useState(step.successPolicyPrompt || "");
+  const [failurePolicyPrompt, setFailurePolicyPrompt] = useState(step.failurePolicyPrompt || "");
   const [onSuccessNext, setOnSuccessNext] = useState(
     step.onSuccessNext || "",
   );
   const [onErrorNext, setOnErrorNext] = useState(step.onErrorNext || "");
-  const [drainBefore, setDrainBefore] = useState(Boolean(step.drainBefore));
   const [finalStep, setFinalStep] = useState(Boolean(step.finalStep));
   const [active, setActive] = useState(step.active !== false);
   const [formError, setFormError] = useState("");
@@ -3524,12 +3387,11 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
       agent_name: agentName.trim(),
       role,
       step_order: order,
-      instruction: instruction.trim(),
-      target_file: targetFile.trim(),
-      spec_file: specFile.trim(),
+      instruction_prompt: instructionPrompt.trim(),
+      success_policy_prompt: successPolicyPrompt.trim() || null,
+      failure_policy_prompt: failurePolicyPrompt.trim() || null,
       on_success_next: onSuccessNext,
       on_error_next: onErrorNext,
-      drain_before: drainBefore,
       final_step: finalStep,
       active,
     });
@@ -3588,33 +3450,29 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
           </label>
         </div>
         <label>
-          Instruction
+          Instruction prompt
           <textarea
-            value={instruction}
-            onChange={(event) => setInstruction(event.target.value)}
+            value={instructionPrompt}
+            onChange={(event) => setInstructionPrompt(event.target.value)}
             placeholder="What this agent should do in this step…"
           />
         </label>
-        <div className="form-row">
-          <label>
-            Target file
-            <input
-              type="text"
-              value={targetFile}
-              onChange={(event) => setTargetFile(event.target.value)}
-              spellCheck={false}
-            />
-          </label>
-          <label>
-            Spec file
-            <input
-              type="text"
-              value={specFile}
-              onChange={(event) => setSpecFile(event.target.value)}
-              spellCheck={false}
-            />
-          </label>
-        </div>
+        <label>
+          Success policy prompt
+          <textarea
+            value={successPolicyPrompt}
+            onChange={(event) => setSuccessPolicyPrompt(event.target.value)}
+            placeholder="Required output shape when the step succeeds…"
+          />
+        </label>
+        <label>
+          Failure policy prompt
+          <textarea
+            value={failurePolicyPrompt}
+            onChange={(event) => setFailurePolicyPrompt(event.target.value)}
+            placeholder="Required output shape when the step fails…"
+          />
+        </label>
         <label>
           On success
           <select
@@ -3675,14 +3533,6 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
             Step active
           </label>
         </div>
-        <label className="check-row">
-          <input
-            type="checkbox"
-            checked={drainBefore}
-            onChange={(event) => setDrainBefore(event.target.checked)}
-          />
-          Drain task queue before running
-        </label>
         {formError && (
           <p className="form-error" role="alert">
             {formError}
@@ -3893,8 +3743,8 @@ function QuickInspector({
           #{step.stepKey} · {step.agentName}
         </p>
 
-        {step.instruction && (
-          <p className="inspector-desc">{step.instruction}</p>
+        {step.instructionPrompt && (
+          <p className="inspector-desc">{step.instructionPrompt}</p>
         )}
 
         <div className="inspector-section">
@@ -4342,10 +4192,7 @@ export default function LoopPage({
       const created = {
         name: payload.name,
         description: payload.description || "",
-        systemPrompt: payload.system_prompt,
         maxAttempts: payload.max_attempts ?? 3,
-        drainSettleMs: payload.drain_settle_ms ?? null,
-        drainTimeoutMs: payload.drain_timeout_ms ?? null,
         active: true,
       };
       setLoops((prev) =>
@@ -4388,10 +4235,7 @@ export default function LoopPage({
     const updated = {
       ...selectedLoop,
       description: payload.description,
-      systemPrompt: payload.system_prompt,
       maxAttempts: payload.max_attempts,
-      drainSettleMs: payload.drain_settle_ms,
-      drainTimeoutMs: payload.drain_timeout_ms,
       active: payload.active,
     };
     setLoops((prev) =>
@@ -4463,12 +4307,11 @@ export default function LoopPage({
       agentName: payload.agent_name,
       role: payload.role,
       stepOrder: payload.step_order,
-      instruction: payload.instruction,
-      targetFile: payload.target_file,
-      specFile: payload.spec_file,
+      instructionPrompt: payload.instruction_prompt,
+      successPolicyPrompt: payload.success_policy_prompt,
+      failurePolicyPrompt: payload.failure_policy_prompt,
       onSuccessNext: payload.on_success_next,
       onErrorNext: payload.on_error_next,
-      drainBefore: payload.drain_before,
       finalStep: payload.final_step,
       active: payload.active,
     };
@@ -4515,12 +4358,11 @@ export default function LoopPage({
       agentName,
       role: "agent",
       stepOrder: order,
-      instruction: "",
-      targetFile: "",
-      specFile: "",
+      instructionPrompt: "",
+      successPolicyPrompt: "",
+      failurePolicyPrompt: "",
       onSuccessNext: "",
       onErrorNext: "",
-      drainBefore: false,
       finalStep: false,
       active: true,
     };
@@ -4698,12 +4540,11 @@ export default function LoopPage({
           agent_name: (draftStep.agentName || "").trim(),
           role: roleValue(draftStep.role),
           step_order: Math.max(0, Number(draftStep.stepOrder) || 0),
-          instruction: (draftStep.instruction || "").trim(),
-          target_file: (draftStep.targetFile || "").trim(),
-          spec_file: (draftStep.specFile || "").trim(),
+          instruction_prompt: (draftStep.instructionPrompt || "").trim(),
+          success_policy_prompt: (draftStep.successPolicyPrompt || "").trim() || null,
+          failure_policy_prompt: (draftStep.failurePolicyPrompt || "").trim() || null,
           on_success_next: draftStep.onSuccessNext || null,
           on_error_next: draftStep.onErrorNext || null,
-          drain_before: Boolean(draftStep.drainBefore),
           final_step: Boolean(draftStep.finalStep),
           active: draftStep.active !== false,
         })),
