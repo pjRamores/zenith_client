@@ -1494,157 +1494,222 @@ export default function TaskGraph({ apiBase, health }) {
                   Provider accounts
                 </text>
 
-                {layout.connectors.map((connector, idx) => {
-                  const focused = isConnectorFocused(connector);
-                  const isActive = connector.category === "active";
-                  const isQueued = connector.category === "queued";
-                  const isDone = connector.category === "done";
-                  const isFailed = connector.category === "failed";
-                  const isHovered = hoveredConnectorKey === connector.key;
-                  const isGrouped = connector.category === "grouped";
-                  const isSelected = selectedTaskId === connector.taskId
-                    || (connector.memberIds != null && connector.memberIds.includes(selectedTaskId));
-                  const stateCls = isActive
-                    ? "is-active"
-                    : isQueued
-                      ? "is-queued"
-                      : isFailed
-                        ? "is-failed"
-                        : "is-done";
-                  const markerId = isGrouped ? "tg-arrow-done" : `tg-arrow-${connector.category}`;
-                  const iconX = connector.labelX - connector.labelW / 2 + 12;
+                <g className="tg-layer-connectors">
+                  {layout.connectors.map((connector, idx) => {
+                    const focused = isConnectorFocused(connector);
+                    const isActive = connector.category === "active";
+                    const isQueued = connector.category === "queued";
+                    const isFailed = connector.category === "failed";
+                    const isHovered = hoveredConnectorKey === connector.key;
+                    const isGrouped = connector.category === "grouped";
+                    const isSelected = selectedTaskId === connector.taskId
+                      || (connector.memberIds != null && connector.memberIds.includes(selectedTaskId));
+                    const stateCls = isActive
+                      ? "is-active"
+                      : isQueued
+                        ? "is-queued"
+                        : isFailed
+                          ? "is-failed"
+                          : "is-done";
+                    const markerId = isGrouped ? "tg-arrow-done" : `tg-arrow-${connector.category}`;
 
-                  return (
-                    <g
-                      key={connector.key}
-                      className={`tg-connector-group ${stateCls}${focused ? "" : " is-dimmed"}${isHovered ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}`}
-                      tabIndex={0}
-                      role="button"
-                      aria-label={isGrouped ? `Inspect ${connector.fullLabel}` : `Inspect task ${connector.fullLabel}`}
-                      onMouseEnter={(event) => {
-                        setHoveredConnectorKey(connector.key);
-                        if (!connector.terminal || isGrouped) {
-                          setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
-                        }
-                      }}
-                      onMouseMove={(event) => {
-                        if (!connector.terminal || isGrouped) {
-                          setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
-                        }
-                      }}
-                      onMouseLeave={() => {
-                        setHoveredConnectorKey(null);
-                        setHoverTip(null);
-                      }}
-                      onClick={() => {
-                        if (isGrouped) togglePairExpanded(connector.pairKey);
-                        else setSelectedTaskId(connector.taskId);
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
+                    return (
+                      <g
+                        key={connector.key}
+                        className={`tg-connector-group ${stateCls}${focused ? "" : " is-dimmed"}${isHovered ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}`}
+                        aria-hidden="true"
+                        onMouseEnter={(event) => {
+                          setHoveredConnectorKey(connector.key);
+                          if (!connector.terminal || isGrouped) {
+                            setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
+                          }
+                        }}
+                        onMouseMove={(event) => {
+                          if (!connector.terminal || isGrouped) {
+                            setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
+                          }
+                        }}
+                        onMouseLeave={() => {
+                          setHoveredConnectorKey(null);
+                          setHoverTip(null);
+                        }}
+                        onClick={() => {
                           if (isGrouped) togglePairExpanded(connector.pairKey);
                           else setSelectedTaskId(connector.taskId);
-                        }
-                      }}
-                    >
-                      <path d={connector.path} className="tg-connector-hit" fill="none" />
-                      <path d={connector.path} className={`tg-connector-halo ${stateCls}`} fill="none" />
-                      {(isActive || isQueued) && (
-                        <path d={connector.path} className={`tg-connector-track ${stateCls}`} fill="none" />
-                      )}
-                      <path
-                        d={connector.path}
-                        className={`tg-connector ${stateCls}`}
-                        markerEnd={`url(#${markerId})`}
-                        fill="none"
-                      />
-                      {isActive && (
-                        <g className="tg-connector-packet" aria-hidden="true">
-                          <circle r="5.5" className="tg-packet-glow" />
-                          <circle r="2.75" className="tg-packet-core" />
-                          <animateMotion
-                            dur="2.1s"
-                            begin={`${-((idx % 5) * 0.42).toFixed(2)}s`}
-                            repeatCount="indefinite"
-                            path={connector.path}
+                        }}
+                      >
+                        <path d={connector.path} className="tg-connector-hit" fill="none" />
+                        <path d={connector.path} className={`tg-connector-halo ${stateCls}`} fill="none" />
+                        {(isActive || isQueued) && (
+                          <path d={connector.path} className={`tg-connector-track ${stateCls}`} fill="none" />
+                        )}
+                        <path
+                          d={connector.path}
+                          className={`tg-connector ${stateCls}`}
+                          markerEnd={`url(#${markerId})`}
+                          fill="none"
+                        />
+                        {isActive && (
+                          <g className="tg-connector-packet" aria-hidden="true">
+                            <circle r="5.5" className="tg-packet-glow" />
+                            <circle r="2.75" className="tg-packet-core" />
+                            <animateMotion
+                              dur="2.1s"
+                              begin={`${-((idx % 5) * 0.42).toFixed(2)}s`}
+                              repeatCount="indefinite"
+                              path={connector.path}
+                            />
+                          </g>
+                        )}
+                        {isActive && (
+                          <circle
+                            cx={connector.sx}
+                            cy={connector.sy}
+                            r="4.5"
+                            className="tg-port-ping"
+                            aria-hidden="true"
                           />
-                        </g>
-                      )}
-                      {isActive && (
+                        )}
                         <circle
                           cx={connector.sx}
                           cy={connector.sy}
-                          r="4.5"
-                          className="tg-port-ping"
-                          aria-hidden="true"
+                          r="3.2"
+                          className={`tg-port ${stateCls}`}
                         />
-                      )}
-                      <circle
-                        cx={connector.sx}
-                        cy={connector.sy}
-                        r="3.2"
-                        className={`tg-port ${stateCls}`}
-                      />
-                      <circle
-                        cx={connector.tx}
-                        cy={connector.ty}
-                        r="3"
-                        className={`tg-port-target ${stateCls}`}
-                      />
-                      <rect
-                        x={connector.labelX - connector.labelW / 2}
-                        y={connector.labelY - 11}
-                        width={connector.labelW}
-                        height={22}
-                        rx="6"
-                        className={`tg-connector-plate ${stateCls}`}
-                      />
-                      <g
-                        transform={`translate(${iconX}, ${connector.labelY})`}
-                        className={`tg-plate-status ${stateCls}${isGrouped ? " is-grouped" : ""}`}
-                        aria-hidden="true"
-                      >
-                        {isActive && (
-                          <>
-                            <circle r="5" className="tg-plate-pulse" />
-                            <circle r="2.6" className="tg-plate-dot" />
-                          </>
-                        )}
-                        {isQueued && <circle r="3" className="tg-plate-ring" />}
-                        {isGrouped && (
-                          <path
-                            d="M -3.8 -2.2 L 0 -4.2 L 3.8 -2.2 L 0 -0.2 Z M -3.8 0.9 L 0 2.9 L 3.8 0.9"
-                            className="tg-plate-glyph"
-                            fill="none"
-                          />
-                        )}
-                        {isDone && (
-                          <path
-                            d="M -3.4 0.3 L -1 2.7 L 3.6 -2.4"
-                            className="tg-plate-glyph"
-                            fill="none"
-                          />
-                        )}
-                        {isFailed && (
-                          <path
-                            d="M -2.6 -2.6 L 2.6 2.6 M 2.6 -2.6 L -2.6 2.6"
-                            className="tg-plate-glyph"
-                            fill="none"
-                          />
-                        )}
+                        <circle
+                          cx={connector.tx}
+                          cy={connector.ty}
+                          r="3"
+                          className={`tg-port-target ${stateCls}`}
+                        />
                       </g>
-                      <text
-                        x={connector.labelX + 7}
-                        y={connector.labelY + 3.5}
-                        textAnchor="middle"
-                        className="tg-connector-label"
-                      >
-                        {connector.label}
-                      </text>
-                    </g>
-                  );
-                })}
+                    );
+                  })}
+                </g>
+
+                <g className="tg-layer-plates">
+                  {layout.connectors
+                    .slice()
+                    .sort((a, b) => {
+                      const rank = (c) => {
+                        const hovered = hoveredConnectorKey === c.key;
+                        const selected = selectedTaskId === c.taskId
+                          || (c.memberIds != null && c.memberIds.includes(selectedTaskId));
+                        if (hovered) return 4;
+                        if (selected) return 3;
+                        if (c.category === "active") return 2;
+                        if (c.category === "queued") return 1;
+                        return 0;
+                      };
+                      return rank(a) - rank(b);
+                    })
+                    .map((connector) => {
+                      const focused = isConnectorFocused(connector);
+                      const isActive = connector.category === "active";
+                      const isQueued = connector.category === "queued";
+                      const isDone = connector.category === "done";
+                      const isFailed = connector.category === "failed";
+                      const isHovered = hoveredConnectorKey === connector.key;
+                      const isGrouped = connector.category === "grouped";
+                      const isSelected = selectedTaskId === connector.taskId
+                        || (connector.memberIds != null && connector.memberIds.includes(selectedTaskId));
+                      const stateCls = isActive
+                        ? "is-active"
+                        : isQueued
+                          ? "is-queued"
+                          : isFailed
+                            ? "is-failed"
+                            : "is-done";
+                      const iconX = connector.labelX - connector.labelW / 2 + 12;
+
+                      return (
+                        <g
+                          key={`plate:${connector.key}`}
+                          className={`tg-connector-group tg-plate-group ${stateCls}${focused ? "" : " is-dimmed"}${isHovered ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}`}
+                          tabIndex={0}
+                          role="button"
+                          aria-label={isGrouped ? `Inspect ${connector.fullLabel}` : `Inspect task ${connector.fullLabel}`}
+                          onMouseEnter={(event) => {
+                            setHoveredConnectorKey(connector.key);
+                            if (!connector.terminal || isGrouped) {
+                              setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
+                            }
+                          }}
+                          onMouseMove={(event) => {
+                            if (!connector.terminal || isGrouped) {
+                              setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
+                            }
+                          }}
+                          onMouseLeave={() => {
+                            setHoveredConnectorKey(null);
+                            setHoverTip(null);
+                          }}
+                          onClick={() => {
+                            if (isGrouped) togglePairExpanded(connector.pairKey);
+                            else setSelectedTaskId(connector.taskId);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              if (isGrouped) togglePairExpanded(connector.pairKey);
+                              else setSelectedTaskId(connector.taskId);
+                            }
+                          }}
+                        >
+                          <rect
+                            x={connector.labelX - connector.labelW / 2}
+                            y={connector.labelY - 11}
+                            width={connector.labelW}
+                            height={22}
+                            rx="6"
+                            className={`tg-connector-plate ${stateCls}`}
+                          />
+                          <g
+                            transform={`translate(${iconX}, ${connector.labelY})`}
+                            className={`tg-plate-status ${stateCls}${isGrouped ? " is-grouped" : ""}`}
+                            aria-hidden="true"
+                          >
+                            {isActive && (
+                              <>
+                                <circle r="5" className="tg-plate-pulse" />
+                                <circle r="2.6" className="tg-plate-dot" />
+                              </>
+                            )}
+                            {isQueued && <circle r="3" className="tg-plate-ring" />}
+                            {isGrouped && (
+                              <path
+                                d="M -3.8 -2.2 L 0 -4.2 L 3.8 -2.2 L 0 -0.2 Z M -3.8 0.9 L 0 2.9 L 3.8 0.9"
+                                className="tg-plate-glyph"
+                                fill="none"
+                              />
+                            )}
+                            {isDone && (
+                              <path
+                                d="M -3.4 0.3 L -1 2.7 L 3.6 -2.4"
+                                className="tg-plate-glyph"
+                                fill="none"
+                              />
+                            )}
+                            {isFailed && (
+                              <path
+                                d="M -2.6 -2.6 L 2.6 2.6 M 2.6 -2.6 L -2.6 2.6"
+                                className="tg-plate-glyph"
+                                fill="none"
+                              />
+                            )}
+                          </g>
+                          <text
+                            x={connector.labelX + 7}
+                            y={connector.labelY + 3.5}
+                            textAnchor="middle"
+                            className="tg-connector-label"
+                          >
+                            {connector.label}
+                          </text>
+                        </g>
+                      );
+                    })}
+                </g>
 
                 {layout.projectBoxes.map((box) => {
                   const selected = selectedProjectId === box.project.id;

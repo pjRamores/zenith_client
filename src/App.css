@@ -5203,9 +5203,10 @@ textarea:focus-visible,
 
 .tg-connector-plate {
   fill: var(--bg-surface);
-  stroke: var(--border);
+  stroke: var(--border-strong);
   stroke-width: 1.1;
-  transition: stroke 160ms var(--ease), fill 160ms var(--ease);
+  filter: drop-shadow(0 1px 2.5px rgba(15, 23, 42, 0.14));
+  transition: stroke 160ms var(--ease), fill 160ms var(--ease), filter 160ms var(--ease);
 }
 
 .tg-connector-plate.is-active {
@@ -5213,39 +5214,44 @@ textarea:focus-visible,
 }
 
 .tg-connector-plate.is-done {
-  stroke: color-mix(in srgb, var(--ok-border) 80%, var(--border));
+  stroke: color-mix(in srgb, var(--ok-border) 80%, var(--border-strong));
 }
 
 .tg-connector-plate.is-failed {
-  stroke: color-mix(in srgb, var(--danger-border) 85%, var(--border));
+  stroke: color-mix(in srgb, var(--danger-border) 85%, var(--border-strong));
 }
 
 .tg-connector-plate.is-queued {
-  stroke: color-mix(in srgb, var(--warn-border) 80%, var(--border));
+  stroke: color-mix(in srgb, var(--warn-border) 80%, var(--border-strong));
+}
+
+.tg-connector-group.is-hovered .tg-connector-plate,
+.tg-connector-group.is-selected .tg-connector-plate {
+  filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.2));
 }
 
 .tg-connector-group.is-hovered .tg-connector-plate.is-active,
 .tg-connector-group.is-selected .tg-connector-plate.is-active {
   stroke: var(--accent);
-  fill: var(--accent-soft);
+  fill: color-mix(in srgb, var(--accent) 13%, var(--bg-surface));
 }
 
 .tg-connector-group.is-hovered .tg-connector-plate.is-done,
 .tg-connector-group.is-selected .tg-connector-plate.is-done {
   stroke: var(--ok);
-  fill: var(--ok-soft);
+  fill: color-mix(in srgb, var(--ok) 13%, var(--bg-surface));
 }
 
 .tg-connector-group.is-hovered .tg-connector-plate.is-failed,
 .tg-connector-group.is-selected .tg-connector-plate.is-failed {
   stroke: var(--danger);
-  fill: var(--danger-soft);
+  fill: color-mix(in srgb, var(--danger) 13%, var(--bg-surface));
 }
 
 .tg-connector-group.is-hovered .tg-connector-plate.is-queued,
 .tg-connector-group.is-selected .tg-connector-plate.is-queued {
   stroke: var(--warn);
-  fill: var(--warn-soft);
+  fill: color-mix(in srgb, var(--warn) 14%, var(--bg-surface));
 }
 
 .tg-plate-status {
