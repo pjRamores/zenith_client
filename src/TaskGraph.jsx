@@ -157,9 +157,34 @@ function longestElapsed(tasks, nowMs) {
 
 function distributedPortY(y, height, index, count) {
   if (count <= 1) return y + height / 2;
-  const pad = 16;
-  const span = Math.max(8, height - pad * 2);
+  const pad = Math.min(16, Math.max(11, Math.round(height * 0.2)));
+  const span = Math.max(10, height - pad * 2);
   return y + pad + (span * index) / (count - 1);
+}
+
+function cubicPoint(p0, p1, p2, p3, t) {
+  const mt = 1 - t;
+  const mt2 = mt * mt;
+  const t2 = t * t;
+  return {
+    x: mt2 * mt * p0.x + 3 * mt2 * t * p1.x + 3 * mt * t2 * p2.x + t2 * t * p3.x,
+    y: mt2 * mt * p0.y + 3 * mt2 * t * p1.y + 3 * mt * t2 * p2.y + t2 * t * p3.y,
+  };
+}
+
+function boxesOverlap(a, b, padX = 8, padY = 5) {
+  return (
+    Math.abs(a.labelX - b.labelX) < (a.labelW + b.labelW) / 2 + padX
+    && Math.abs(a.labelY - b.labelY) < a.labelH / 2 + b.labelH / 2 + padY
+  );
+}
+
+function lanePriority(category) {
+  if (category === "active") return 0;
+  if (category === "queued") return 1;
+  if (category === "grouped") return 2;
+  if (category === "done") return 3;
+  return 4;
 }
 
 const TASK_DETAIL_COLLAPSED_KEY = "zenith:task-detail-collapsed";
@@ -357,7 +382,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                 <div><dt>Depth</dt><dd>{detail.continuationDepth ?? 0}</dd></div>
                 <div>
                   <dt>Parent task</dt>
-                  <dd>
+                  <dd className="tg-field-value">
                     <span className="mono">{detail.parentTaskId || "—"}</span>
                     {detail.parentTaskId && (
                       <button
@@ -365,34 +390,38 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                         className={`mini tg-copy-btn${copiedKey === "parent-id" ? " is-copied" : ""}`}
                         onClick={() => void copyField(detail.parentTaskId, "parent-id")}
                       >
-                        {copiedKey === "parent-id" ? "Copied!" : "Copy parent task ID"}
+                        {copiedKey === "parent-id" ? "Copied!" : "Copy ID"}
                       </button>
                     )}
                   </dd>
                 </div>
                 <div>
                   <dt>Project / session</dt>
-                  <dd>
+                  <dd className="tg-field-value">
                     <span className="mono">
                       {[detail.projectId, detail.sessionId].filter(Boolean).join(" / ") || "—"}
                     </span>
-                    {detail.projectId && (
-                      <button
-                        type="button"
-                        className={`mini tg-copy-btn${copiedKey === "project-id" ? " is-copied" : ""}`}
-                        onClick={() => void copyField(detail.projectId, "project-id")}
-                      >
-                        {copiedKey === "project-id" ? "Copied!" : "Copy project ID"}
-                      </button>
-                    )}
-                    {detail.sessionId && (
-                      <button
-                        type="button"
-                        className={`mini tg-copy-btn${copiedKey === "session-id" ? " is-copied" : ""}`}
-                        onClick={() => void copyField(detail.sessionId, "session-id")}
-                      >
-                        {copiedKey === "session-id" ? "Copied!" : "Copy session ID"}
-                      </button>
+                    {(detail.projectId || detail.sessionId) && (
+                      <span className="tg-copy-group">
+                        {detail.projectId && (
+                          <button
+                            type="button"
+                            className={`mini tg-copy-btn${copiedKey === "project-id" ? " is-copied" : ""}`}
+                            onClick={() => void copyField(detail.projectId, "project-id")}
+                          >
+                            {copiedKey === "project-id" ? "Copied!" : "Copy project ID"}
+                          </button>
+                        )}
+                        {detail.sessionId && (
+                          <button
+                            type="button"
+                            className={`mini tg-copy-btn${copiedKey === "session-id" ? " is-copied" : ""}`}
+                            onClick={() => void copyField(detail.sessionId, "session-id")}
+                          >
+                            {copiedKey === "session-id" ? "Copied!" : "Copy session ID"}
+                          </button>
+                        )}
+                      </span>
                     )}
                   </dd>
                 </div>
@@ -408,22 +437,22 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                   <h4>User prompt</h4>
                 </div>
                 {payload.text && (
-                  <button
-                    type="button"
-                    className="mini tg-copy-btn"
-                    onClick={() => setFullScreen({ title: "User prompt", text: payloadFull, taskId })}
-                  >
-                    Full screen
-                  </button>
-                )}
-                {payload.text && (
-                  <button
-                    type="button"
-                    className={`mini tg-copy-btn${copiedKey === "prompt" ? " is-copied" : ""}`}
-                    onClick={() => void copyField(payloadFull || payload.text, "prompt")}
-                  >
-                    {copiedKey === "prompt" ? "Copied!" : "Copy"}
-                  </button>
+                  <div className="tg-section-actions">
+                    <button
+                      type="button"
+                      className="mini tg-copy-btn"
+                      onClick={() => setFullScreen({ title: "User prompt", text: payloadFull, taskId })}
+                    >
+                      Full screen
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini tg-copy-btn${copiedKey === "prompt" ? " is-copied" : ""}`}
+                      onClick={() => void copyField(payloadFull || payload.text, "prompt")}
+                    >
+                      {copiedKey === "prompt" ? "Copied!" : "Copy"}
+                    </button>
+                  </div>
                 )}
               </div>
               {!collapsedSections.prompt && (<>
@@ -857,43 +886,22 @@ export default function TaskGraph({ apiBase, health }) {
   }, [projects, settled]);
 
   const layout = useMemo(() => {
-    const width = 820;
+    const width = 940;
     const projectX = 16;
-    const projectW = 248;
-    const accountX = 556;
-    const accountW = 248;
-    const nodeH = 62;
-    const rowGap = 14;
+    const projectW = 232;
+    const accountX = 692;
+    const accountW = 232;
+    const baseNodeH = 62;
+    const rowGap = 16;
+    const headerTop = 38;
+    const labelH = 22;
 
-    const projectBoxes = projects.map((project, index) => ({
-      project,
-      x: projectX,
-      y: 34 + index * (nodeH + rowGap),
-      w: projectW,
-      h: nodeH,
-    }));
+    const projectIdSet = new Set(projects.map((p) => p.id));
+    const accountIdSet = new Set(accounts.map((a) => a.id));
 
-    const accountBoxes = accounts.map((account, index) => ({
-      account,
-      x: accountX,
-      y: 34 + index * (nodeH + rowGap),
-      w: accountW,
-      h: nodeH,
-    }));
-
-    const projectsBottom = projectBoxes.length
-      ? projectBoxes[projectBoxes.length - 1].y + nodeH + 18
-      : 96;
-    const accountsBottom = accountBoxes.length
-      ? accountBoxes[accountBoxes.length - 1].y + nodeH + 18
-      : 96;
-
-    // Count outgoing edges per project, incoming edges per account, and parallel edges per pair.
+    // Only keep tasks whose endpoints are both present on the canvas.
     const linkedTasks = rawTasks.filter(
-      (task) =>
-        task.account &&
-        projectBoxes.some((box) => box.project.id === task.projectId) &&
-        accountBoxes.some((box) => box.account.id === task.account.id),
+      (task) => task.account && projectIdSet.has(task.projectId) && accountIdSet.has(task.account.id),
     );
 
     // Collapse terminal lanes per project→account pair into one grouped connector, so settled
@@ -939,6 +947,7 @@ export default function TaskGraph({ apiBase, health }) {
       laneTasks.push(task);
     }
 
+    // Count lanes per node so heavily connected nodes expand slightly instead of crowding ports.
     const outTotals = new Map();
     const inTotals = new Map();
     const pairTotals = new Map();
@@ -949,45 +958,120 @@ export default function TaskGraph({ apiBase, health }) {
       pairTotals.set(pairKey, (pairTotals.get(pairKey) || 0) + 1);
     }
 
-    const outSeen = new Map();
-    const inSeen = new Map();
-    const pairSeen = new Map();
+    const nodeHeightForCount = (count) => (count <= 3 ? baseNodeH : Math.max(baseNodeH, 32 + (count - 1) * 14));
 
-    const connectors = laneTasks.map((task) => {
-      const source = projectBoxes.find((box) => box.project.id === task.projectId);
-      const target = accountBoxes.find((box) => box.account.id === task.account.id);
-      const outIdx = outSeen.get(task.projectId) || 0;
-      outSeen.set(task.projectId, outIdx + 1);
-      const inIdx = inSeen.get(task.account.id) || 0;
-      inSeen.set(task.account.id, inIdx + 1);
+    // Initial node Y placement with adaptive heights.
+    const projectBoxes = [];
+    let projectCursorY = headerTop;
+    for (const project of projects) {
+      const h = nodeHeightForCount(outTotals.get(project.id) || 0);
+      projectBoxes.push({ project, x: projectX, y: projectCursorY, w: projectW, h });
+      projectCursorY += h + rowGap;
+    }
 
-      const pairKey = `${task.projectId}::${task.account.id}`;
-      const pairIdx = pairSeen.get(pairKey) || 0;
-      pairSeen.set(pairKey, pairIdx + 1);
+    const accountBoxes = [];
+    let accountCursorY = headerTop;
+    for (const account of accounts) {
+      const h = nodeHeightForCount(inTotals.get(account.id) || 0);
+      accountBoxes.push({ account, x: accountX, y: accountCursorY, w: accountW, h });
+      accountCursorY += h + rowGap;
+    }
+
+    const projectById = new Map(projectBoxes.map((b) => [b.project.id, b]));
+    const accountById = new Map(accountBoxes.map((b) => [b.account.id, b]));
+
+    // Annotate lanes with category metadata and pre-sort ports to minimize edge crossings:
+    // outgoing ports order by target Y; incoming ports order by source Y.
+    const laneMeta = laneTasks.map((task, origIndex) => {
+      const isGroup = Boolean(task.isGroup);
+      const category = isGroup ? "grouped" : statusCategory(task.status);
+      return {
+        task,
+        origIndex,
+        isGroup,
+        category,
+        pairKey: `${task.projectId}::${task.account.id}`,
+        source: projectById.get(task.projectId),
+        target: accountById.get(task.account.id),
+      };
+    });
+
+    const outOrderMap = new Map();
+    for (const project of projects) {
+      const outgoing = laneMeta
+        .filter((m) => m.task.projectId === project.id)
+        .sort(
+          (a, b) =>
+            a.target.y - b.target.y
+            || lanePriority(a.category) - lanePriority(b.category)
+            || a.origIndex - b.origIndex,
+        );
+      outgoing.forEach((m, idx) => outOrderMap.set(m.task.key, idx));
+    }
+
+    const inOrderMap = new Map();
+    for (const account of accounts) {
+      const incoming = laneMeta
+        .filter((m) => m.task.account.id === account.id)
+        .sort(
+          (a, b) =>
+            a.source.y - b.source.y
+            || lanePriority(a.category) - lanePriority(b.category)
+            || a.origIndex - b.origIndex,
+        );
+      incoming.forEach((m, idx) => inOrderMap.set(m.task.key, idx));
+    }
+
+    // Order parallel lanes within each project→account pair consistently from top to bottom.
+    const pairOrderMap = new Map();
+    const pairGroups = new Map();
+    for (const m of laneMeta) {
+      if (!pairGroups.has(m.pairKey)) pairGroups.set(m.pairKey, []);
+      pairGroups.get(m.pairKey).push(m);
+    }
+    for (const [, members] of pairGroups) {
+      members.sort(
+        (a, b) =>
+          (outOrderMap.get(a.task.key) ?? 0) - (outOrderMap.get(b.task.key) ?? 0)
+          || lanePriority(a.category) - lanePriority(b.category)
+          || a.origIndex - b.origIndex,
+      );
+      members.forEach((m, idx) => pairOrderMap.set(m.task.key, idx));
+    }
+
+    const corridorSpan = accountX - (projectX + projectW);
+    const connectors = laneMeta.map(({ task, isGroup, category, pairKey, source, target }) => {
+      const outIdx = outOrderMap.get(task.key) || 0;
+      const inIdx = inOrderMap.get(task.key) || 0;
+      const pairIdx = pairOrderMap.get(task.key) || 0;
       const pairCount = pairTotals.get(pairKey) || 1;
-      const laneOffset = (pairIdx - (pairCount - 1) / 2) * 36;
+
+      // Scale vertical bow smoothly for parallel edges so bundles fan out gracefully without exploding.
+      const maxSpread = pairCount <= 1 ? 0 : Math.min(34, 118 / Math.max(1, pairCount - 1));
+      const laneStep = pairCount <= 1 ? 0 : Math.max(24, maxSpread);
+      const laneOffset = pairCount <= 1 ? 0 : (pairIdx - (pairCount - 1) / 2) * laneStep;
 
       const sx = source.x + source.w;
       const sy = distributedPortY(source.y, source.h, outIdx, outTotals.get(task.projectId) || 1);
       const tx = target.x;
       const ty = distributedPortY(target.y, target.h, inIdx, inTotals.get(task.account.id) || 1);
 
-      const midX = (sx + tx) / 2;
-      const ctrl1X = midX - 24;
-      const ctrl2X = midX + 24;
-      const ctrlYOffset = laneOffset * 1.04;
-      const path = `M ${sx} ${sy} C ${ctrl1X} ${sy + ctrlYOffset}, ${ctrl2X} ${ty + ctrlYOffset}, ${tx} ${ty}`;
+      // Gentle horizontal-tangent cubic S-curve with symmetric parallel bowing.
+      const handleDx = corridorSpan * (pairCount > 1 ? 0.36 : 0.42);
+      const bowY = laneOffset * (pairCount > 1 ? 0.96 : 0);
+      const p0 = { x: sx, y: sy };
+      const p1 = { x: sx + handleDx, y: sy + bowY };
+      const p2 = { x: tx - handleDx, y: ty + bowY };
+      const p3 = { x: tx, y: ty };
+      const path = `M ${p0.x} ${p0.y} C ${p1.x} ${p1.y}, ${p2.x} ${p2.y}, ${p3.x} ${p3.y}`;
 
-      const isGroup = Boolean(task.isGroup);
       const names = [task.agentName, task.model].filter(Boolean);
       const groupTotal = (task.doneCount || 0) + (task.failedCount || 0);
       const displayLabel = isGroup
         ? `${groupTotal} settled`
         : truncateLabel(names.length ? names.join(" · ") : "agent", 24);
-      const labelW = Math.min(204, Math.max(82, Math.round(displayLabel.length * 6.3 + 34)));
-      const labelX = midX;
-      const labelY = (sy + ty) / 2 + laneOffset * 0.78;
-      const category = isGroup ? "grouped" : statusCategory(task.status);
+      const labelW = Math.min(198, Math.max(82, Math.round(displayLabel.length * 6.2 + 34)));
+      const midPt = cubicPoint(p0, p1, p2, p3, 0.5);
       const terminal = isGroup ? true : isTerminal(task.status);
 
       return {
@@ -998,13 +1082,19 @@ export default function TaskGraph({ apiBase, health }) {
         createdAt: task.createdAt || null,
         model: task.model || null,
         path,
+        p0,
+        p1,
+        p2,
+        p3,
         sx,
         sy,
         tx,
         ty,
-        labelX,
-        labelY,
+        labelX: midPt.x,
+        labelY: midPt.y,
         labelW,
+        labelH,
+        labelT: 0.5,
         label: displayLabel,
         fullLabel: isGroup
           ? `${task.doneCount || 0} completed · ${task.failedCount || 0} failed — click to expand`
@@ -1021,17 +1111,105 @@ export default function TaskGraph({ apiBase, health }) {
       };
     });
 
+    // Anchor every label plate cleanly along its own Bézier curve while avoiding plate overlaps.
+    // Higher-priority routes (active, queued) claim t = 0.5 first; crossing/parallel neighbors
+    // slide smoothly left/right along their own curves inside the routing corridor.
+    const candidateTs = [0.5, 0.36, 0.64, 0.28, 0.72, 0.43, 0.57, 0.22, 0.78];
+    const placed = [];
+    const placementOrder = connectors
+      .slice()
+      .sort(
+        (a, b) =>
+          lanePriority(a.category) - lanePriority(b.category)
+          || a.labelY - b.labelY,
+      );
+    for (const item of placementOrder) {
+      let chosen = null;
+      let fallback = null;
+      let minOverlapScore = Infinity;
+      const minX = item.sx + item.labelW / 2 + 14;
+      const maxX = item.tx - item.labelW / 2 - 20;
+
+      for (const t of candidateTs) {
+        const pt = cubicPoint(item.p0, item.p1, item.p2, item.p3, t);
+        if (minX <= maxX && (pt.x < minX || pt.x > maxX)) continue;
+        const candidate = { labelX: pt.x, labelY: pt.y, labelW: item.labelW, labelH: item.labelH };
+        let overlapScore = 0;
+        for (const other of placed) {
+          if (boxesOverlap(candidate, other, 8, 5)) {
+            const dx = (candidate.labelW + other.labelW) / 2 + 8 - Math.abs(candidate.labelX - other.labelX);
+            const dy = candidate.labelH + 5 - Math.abs(candidate.labelY - other.labelY);
+            overlapScore += Math.max(0, dx) * Math.max(0, dy);
+          }
+        }
+        if (overlapScore === 0) {
+          chosen = { ...candidate, t };
+          break;
+        }
+        if (overlapScore < minOverlapScore) {
+          minOverlapScore = overlapScore;
+          fallback = { ...candidate, t };
+        }
+      }
+      if (chosen) {
+        item.labelX = chosen.labelX;
+        item.labelY = chosen.labelY;
+        item.labelT = chosen.t;
+      } else if (fallback) {
+        item.labelX = fallback.labelX;
+        item.labelY = fallback.labelY;
+        item.labelT = fallback.t;
+      }
+      placed.push(item);
+    }
+
+    // Clamp top overflow if parallel fanning arches above the top column headers.
+    let minGraphY = headerTop;
+    for (const item of connectors) {
+      minGraphY = Math.min(minGraphY, item.labelY - item.labelH / 2 - 8, item.p1.y - 6, item.p2.y - 6);
+    }
+    const shiftY = minGraphY < 32 ? Math.ceil(32 - minGraphY) : 0;
+    if (shiftY > 0) {
+      for (const box of projectBoxes) box.y += shiftY;
+      for (const box of accountBoxes) box.y += shiftY;
+      for (const item of connectors) {
+        item.sy += shiftY;
+        item.ty += shiftY;
+        item.p0.y += shiftY;
+        item.p1.y += shiftY;
+        item.p2.y += shiftY;
+        item.p3.y += shiftY;
+        item.labelY += shiftY;
+        item.path = `M ${item.p0.x} ${item.p0.y} C ${item.p1.x} ${item.p1.y}, ${item.p2.x} ${item.p2.y}, ${item.p3.x} ${item.p3.y}`;
+      }
+    }
+
     // Paint settled connectors beneath queued and active streams so live traffic stays unobstructed.
     const layerRank = (item) => (item.category === "active" ? 2 : item.category === "queued" ? 1 : 0);
     connectors.sort((a, b) => layerRank(a) - layerRank(b));
 
-    const maxLabelY = connectors.reduce(
-      (max, item) => Math.max(max, item.labelY + 26, item.sy + 16, item.ty + 16),
+    const projectsBottom = projectBoxes.length
+      ? projectBoxes[projectBoxes.length - 1].y + projectBoxes[projectBoxes.length - 1].h + 20
+      : 96 + shiftY;
+    const accountsBottom = accountBoxes.length
+      ? accountBoxes[accountBoxes.length - 1].y + accountBoxes[accountBoxes.length - 1].h + 20
+      : 96 + shiftY;
+    const maxCurveY = connectors.reduce(
+      (max, item) => Math.max(max, item.labelY + 24, item.p1.y + 14, item.p2.y + 14, item.sy + 16, item.ty + 16),
       0,
     );
-    const height = Math.max(projectsBottom, accountsBottom, maxLabelY, 168);
+    const height = Math.max(projectsBottom, accountsBottom, maxCurveY, 176);
 
-    return { projectBoxes, accountBoxes, connectors, width, height };
+    return {
+      projectBoxes,
+      accountBoxes,
+      connectors,
+      width,
+      height,
+      fieldX: projectX + projectW + 4,
+      fieldW: accountX - (projectX + projectW) - 8,
+      accountX,
+    };
   }, [projects, accounts, rawTasks, expandedPairs]);
 
   const hoveredConnector = hoverTip
@@ -1284,7 +1462,7 @@ export default function TaskGraph({ apiBase, health }) {
                       key={item.id}
                       id={`tg-arrow-${item.id}`}
                       viewBox="0 0 10 10"
-                      refX="14.2"
+                      refX="13.2"
                       refY="5"
                       markerWidth="9"
                       markerHeight="9"
@@ -1297,10 +1475,10 @@ export default function TaskGraph({ apiBase, health }) {
                 </defs>
 
                 <rect
-                  x={268}
+                  x={layout.fieldX}
                   y={28}
-                  width={284}
-                  height={Math.max(112, layout.height - 38)}
+                  width={layout.fieldW}
+                  height={Math.max(120, layout.height - 38)}
                   rx="10"
                   fill="url(#tg-dot-grid)"
                   className="tg-canvas-field"
@@ -1312,7 +1490,7 @@ export default function TaskGraph({ apiBase, health }) {
                 <text x={layout.width / 2} y={20} textAnchor="middle" className="tg-col-label">
                   Active & recent routes
                 </text>
-                <text x={558} y={20} className="tg-col-label">
+                <text x={layout.accountX + 2} y={20} className="tg-col-label">
                   Provider accounts
                 </text>
 
@@ -1424,7 +1602,7 @@ export default function TaskGraph({ apiBase, health }) {
                       />
                       <g
                         transform={`translate(${iconX}, ${connector.labelY})`}
-                        className={`tg-plate-status ${stateCls}`}
+                        className={`tg-plate-status ${stateCls}${isGrouped ? " is-grouped" : ""}`}
                         aria-hidden="true"
                       >
                         {isActive && (
@@ -1434,6 +1612,13 @@ export default function TaskGraph({ apiBase, health }) {
                           </>
                         )}
                         {isQueued && <circle r="3" className="tg-plate-ring" />}
+                        {isGrouped && (
+                          <path
+                            d="M -3.8 -2.2 L 0 -4.2 L 3.8 -2.2 L 0 -0.2 Z M -3.8 0.9 L 0 2.9 L 3.8 0.9"
+                            className="tg-plate-glyph"
+                            fill="none"
+                          />
+                        )}
                         {isDone && (
                           <path
                             d="M -3.4 0.3 L -1 2.7 L 3.6 -2.4"
@@ -1497,14 +1682,14 @@ export default function TaskGraph({ apiBase, health }) {
                       />
                       <circle
                         cx={box.x + 16}
-                        cy={box.y + 22}
+                        cy={box.y + box.h / 2 - 9}
                         r="4"
                         className={runningCount > 0 ? "tg-dot-running" : "tg-dot-idle"}
                       />
-                      <text x={box.x + 27} y={box.y + 26} className="tg-node-title">
-                        {truncateLabel(box.project.name, 25)}
+                      <text x={box.x + 27} y={box.y + box.h / 2 - 5} className="tg-node-title">
+                        {truncateLabel(box.project.name, 22)}
                       </text>
-                      <text x={box.x + 16} y={box.y + 45} className="tg-node-sub tabular">
+                      <text x={box.x + 16} y={box.y + box.h / 2 + 14} className="tg-node-sub tabular">
                         {runningCount} running · {longest ?? "—"} · {lastActive}
                       </text>
                     </g>
@@ -1540,11 +1725,11 @@ export default function TaskGraph({ apiBase, health }) {
                         rx="8"
                         className="tg-node tg-node-instance"
                       />
-                      <text x={box.x + 14} y={box.y + 25} className="tg-node-title">
-                        {truncateLabel(box.account.provider || "provider", 26)}
+                      <text x={box.x + 14} y={box.y + box.h / 2 - 6} className="tg-node-title">
+                        {truncateLabel(box.account.provider || "provider", 24)}
                       </text>
-                      <text x={box.x + 14} y={box.y + 44} className="tg-node-sub">
-                        {truncateLabel([box.account.account, box.account.endpoint].filter(Boolean).join(" · ") || "default", 32)}
+                      <text x={box.x + 14} y={box.y + box.h / 2 + 13} className="tg-node-sub">
+                        {truncateLabel([box.account.account, box.account.endpoint].filter(Boolean).join(" · ") || "default", 29)}
                       </text>
                     </g>
                   );
@@ -1578,29 +1763,32 @@ export default function TaskGraph({ apiBase, health }) {
         <aside className="tg-panel tg-inspector" aria-label="Graph inspector">
           {drillSession ? (
             <div className="tg-inspector-body">
-              <div className="tg-inspector-head">
-                <button
-                  type="button"
-                  className="mini"
-                  onClick={() => setDrillSession(null)}
-                >
-                  ← Sessions
-                </button>
+              <div className="tg-inspector-head is-drill">
+                <div className="tg-drill-back">
+                  <button
+                    type="button"
+                    className="mini"
+                    onClick={() => setDrillSession(null)}
+                  >
+                    ← Sessions
+                  </button>
+                </div>
                 <div className="tg-inspector-titles">
                   <h3 title={drillSession.name || drillSession.id}>
                     {drillSession.name || drillSession.id}
                   </h3>
-                  <p className="muted">
-                    {drillSession.projectName} · <span className="mono">{truncateLabel(drillSession.id, 22)}</span>
-                    {" "}
+                  <div className="tg-drawer-id-row">
+                    <span className="muted">
+                      {drillSession.projectName} · <span className="mono">{truncateLabel(drillSession.id, 20)}</span>
+                    </span>
                     <button
                       type="button"
                       className={`mini tg-copy-btn${copiedSessionId ? " is-copied" : ""}`}
                       onClick={() => void copySessionId(drillSession.id)}
                     >
-                      {copiedSessionId ? "Copied!" : "Copy session ID"}
+                      {copiedSessionId ? "Copied!" : "Copy ID"}
                     </button>
-                  </p>
+                  </div>
                 </div>
               </div>
 

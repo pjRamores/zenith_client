@@ -2776,6 +2776,7 @@ function LoopGraph({
           )}
           {isFullscreen && (
             <>
+              <span className="action-divider" aria-hidden="true" />
               <button
                 type="button"
                 className="mini"
@@ -2804,6 +2805,7 @@ function LoopGraph({
               </button>
             </>
           )}
+          <span className="action-divider" aria-hidden="true" />
           <button
             type="button"
             className={`mini loop-fullscreen-btn ${isFullscreen ? "is-active" : ""}`}
@@ -3460,16 +3462,16 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
           </p>
         )}
         <div className="form-actions">
-          <button type="submit" className="primary" disabled={busy}>
-            Apply settings
-          </button>
           <button
             type="button"
-            className="mini danger"
+            className="ghost danger btn-split-start"
             disabled={busy}
             onClick={onDelete}
           >
             Delete loop
+          </button>
+          <button type="submit" className="primary" disabled={busy}>
+            Apply settings
           </button>
         </div>
       </form>
@@ -3687,16 +3689,16 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete }) {
           </p>
         )}
         <div className="form-actions">
-          <button type="submit" className="primary" disabled={busy}>
-            Apply step
-          </button>
           <button
             type="button"
-            className="mini danger"
+            className="ghost danger btn-split-start"
             disabled={busy}
             onClick={onDelete}
           >
             Delete step
+          </button>
+          <button type="submit" className="primary" disabled={busy}>
+            Apply step
           </button>
         </div>
       </form>
@@ -3794,7 +3796,7 @@ function QuickInspector({
             {selectedEdge.explicit && (
               <button
                 type="button"
-                className="mini danger"
+                className="mini danger btn-split-start"
                 disabled={busy}
                 onClick={() => {
                   onClearSingleConnection(selectedEdge.from, selectedEdge.kind);
@@ -3980,16 +3982,16 @@ function QuickInspector({
         </dl>
 
         <div className="form-actions">
-          <button type="button" className="primary" onClick={onOpenStepModal}>
-            Edit step
-          </button>
           <button
             type="button"
-            className="mini danger"
+            className="ghost danger btn-split-start"
             disabled={busy}
             onClick={() => onRemoveStep(step)}
           >
             Delete
+          </button>
+          <button type="button" className="primary" onClick={onOpenStepModal}>
+            Edit step
           </button>
         </div>
       </div>
@@ -4802,7 +4804,7 @@ export default function LoopPage({
         </p>
         <button
           type="button"
-          className="mini"
+          className="mini sidebar-refresh-btn"
           onClick={refresh}
           disabled={busy || status === "loading"}
         >
@@ -4828,12 +4830,13 @@ export default function LoopPage({
               </p>
             )}
             {selectedLoop && !sandboxMode && loopRuns.length > 0 && (
-              <p className="context tabular">
+              <p className="context tabular loop-recent-runs">
                 Recent runs:{" "}
-                {loopRuns.slice(0, 3).map((run) => (
-                  <span key={run.loopRunId} className="mini" title={run.loopRunId}>
+                {loopRuns.slice(0, 3).map((run, index) => (
+                  <span key={run.loopRunId} className="loop-run-item" title={run.loopRunId}>
+                    {index > 0 && <span aria-hidden="true"> · </span>}
                     {run.status}
-                    {run.currentStepKey ? ` @ ${run.currentStepKey}` : ""} ·{" "}
+                    {run.currentStepKey ? ` @ ${run.currentStepKey}` : ""}
                   </span>
                 ))}
               </p>
@@ -4846,6 +4849,14 @@ export default function LoopPage({
                   Unsaved changes
                 </span>
               )}
+              <button
+                type="button"
+                className="mini"
+                onClick={() => setShowLoopSettings(true)}
+              >
+                Loop settings
+              </button>
+              <span className="action-divider" aria-hidden="true" />
               <button
                 type="button"
                 className="mini"
@@ -4871,13 +4882,6 @@ export default function LoopPage({
                 onClick={() => void handleSaveAll()}
               >
                 {busy ? "Saving…" : "Save"}
-              </button>
-              <button
-                type="button"
-                className="mini"
-                onClick={() => setShowLoopSettings(true)}
-              >
-                Loop settings
               </button>
             </div>
           )}

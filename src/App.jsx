@@ -341,6 +341,9 @@ function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [colorTheme, setColorTheme] = useState(readColorTheme);
   const [colorMode, setColorMode] = useState(readColorMode);
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+  const settingsMenuRef = useRef(null);
+  const settingsTriggerRef = useRef(null);
   const [apiBase, setApiBase] = useState(getDefaultApiBase());
   const [health, setHealth] = useState({ state: "checking", agent: "" });
   const [messages, setMessages] = useState([]);
@@ -439,6 +442,27 @@ function App() {
       // Best-effort persistence.
     }
   }, [colorMode]);
+
+  useEffect(() => {
+    if (!settingsMenuOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (settingsMenuRef.current && !settingsMenuRef.current.contains(event.target)) {
+        setSettingsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setSettingsMenuOpen(false);
+        settingsTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [settingsMenuOpen]);
 
   useEffect(() => {
     apiBaseRef.current = apiBase;
@@ -1361,6 +1385,7 @@ function App() {
           </svg>
         </button>
         <span className="app-brand">Zenith</span>
+        <span className="nav-divider" aria-hidden="true" />
         <div className="nav-tabs" aria-label="Pages">
           <button
             type="button"
@@ -1396,105 +1421,207 @@ function App() {
           </button>
         </div>
         <div className="nav-utilities">
-          <div
-            className="theme-swatch-group"
-            role="radiogroup"
-            aria-label="Color theme"
-          >
-            {COLOR_THEMES.map((theme) => {
-              const active = colorTheme === theme.id;
-              const swatch =
-                colorMode === "dark" ? theme.swatchDark : theme.swatchLight;
-              return (
-                <button
-                  key={theme.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  aria-label={`${theme.label} theme`}
-                  title={`${theme.label} theme`}
-                  className={`theme-swatch-btn ${active ? "is-active" : ""}`}
-                  style={{ "--swatch": swatch }}
-                  onClick={() => setColorTheme(theme.id)}
-                />
-              );
-            })}
-          </div>
-
-          <div
-            className="mode-toggle"
-            role="group"
-            aria-label="Color mode"
-          >
-            <button
-              type="button"
-              className={`mode-toggle-btn ${colorMode === "light" ? "is-active" : ""}`}
-              aria-pressed={colorMode === "light"}
-              title="Light mode"
-              aria-label="Light mode"
-              onClick={() => setColorMode("light")}
-            >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="8" cy="8" r="3" />
-                <line x1="8" y1="1.5" x2="8" y2="3" />
-                <line x1="8" y1="13" x2="8" y2="14.5" />
-                <line x1="1.5" y1="8" x2="3" y2="8" />
-                <line x1="13" y1="8" x2="14.5" y2="8" />
-                <line x1="3.4" y1="3.4" x2="4.5" y2="4.5" />
-                <line x1="11.5" y1="11.5" x2="12.6" y2="12.6" />
-                <line x1="3.4" y1="12.6" x2="4.5" y2="11.5" />
-                <line x1="11.5" y1="4.5" x2="12.6" y2="3.4" />
-              </svg>
-              <span>Light</span>
-            </button>
-            <button
-              type="button"
-              className={`mode-toggle-btn ${colorMode === "dark" ? "is-active" : ""}`}
-              aria-pressed={colorMode === "dark"}
-              title="Dark mode"
-              aria-label="Dark mode"
-              onClick={() => setColorMode("dark")}
-            >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M13.5 9.8A5.6 5.6 0 0 1 6.2 2.5a5.8 5.8 0 1 0 7.3 7.3Z" />
-              </svg>
-              <span>Dark</span>
-            </button>
-          </div>
-
-          <span className="nav-status">
+          <span className="nav-status" title={
+            health.state === "ok"
+              ? "API connected"
+              : health.state === "checking"
+                ? "Checking API…"
+                : "API unreachable"
+          }>
             <span
               className={`dot dot-${health.state}`}
               aria-label={`API ${health.state}`}
             />
             <span className="nav-status-label">
               {health.state === "ok"
-                ? "API connected"
+                ? "Connected"
                 : health.state === "checking"
-                  ? "Checking API…"
-                  : "API unreachable"}
+                  ? "Checking…"
+                  : "Unreachable"}
             </span>
           </span>
+
+          <span className="nav-divider" aria-hidden="true" />
+
+          <div className="nav-settings-wrap" ref={settingsMenuRef}>
+            <button
+              ref={settingsTriggerRef}
+              type="button"
+              className={`nav-settings-trigger${settingsMenuOpen ? " is-open" : ""}`}
+              aria-expanded={settingsMenuOpen}
+              aria-haspopup="dialog"
+              aria-label="Settings"
+              title="Settings"
+              onClick={() => setSettingsMenuOpen((value) => !value)}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="8" r="2.2" />
+                <path d="M13.2 9.9a1 1 0 0 0 .2 1.1l.05.05a1.2 1.2 0 1 1-1.7 1.7l-.05-.05a1 1 0 0 0-1.1-.2 1 1 0 0 0-.6.92V13.6a1.2 1.2 0 1 1-2.4 0v-.06a1 1 0 0 0-.65-.92 1 1 0 0 0-1.1.2l-.05.05a1.2 1.2 0 1 1-1.7-1.7l.05-.05a1 1 0 0 0 .2-1.1 1 1 0 0 0-.92-.6H2.4a1.2 1.2 0 1 1 0-2.4h.06a1 1 0 0 0 .92-.65 1 1 0 0 0-.2-1.1l-.05-.05a1.2 1.2 0 1 1 1.7-1.7l.05.05a1 1 0 0 0 1.1.2h.05a1 1 0 0 0 .6-.92V2.4a1.2 1.2 0 1 1 2.4 0v.06a1 1 0 0 0 .6.92 1 1 0 0 0 1.1-.2l.05-.05a1.2 1.2 0 1 1 1.7 1.7l-.05.05a1 1 0 0 0-.2 1.1v.05a1 1 0 0 0 .92.6h.06a1.2 1.2 0 1 1 0 2.4h-.06a1 1 0 0 0-.92.6Z" />
+              </svg>
+              <span className="nav-settings-trigger-label">Settings</span>
+              <svg
+                className="nav-settings-chevron"
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="4 6 8 10 12 6" />
+              </svg>
+            </button>
+
+            {settingsMenuOpen && (
+              <div
+                className="settings-menu"
+                role="dialog"
+                aria-label="Settings"
+              >
+                <div className="settings-menu-head">Settings</div>
+
+                <div className="settings-menu-section">
+                  <div className="settings-menu-label">Appearance</div>
+                  <div className="mode-toggle settings-menu-mode" role="group" aria-label="Color mode">
+                    <button
+                      type="button"
+                      className={`mode-toggle-btn ${colorMode === "light" ? "is-active" : ""}`}
+                      aria-pressed={colorMode === "light"}
+                      onClick={() => setColorMode("light")}
+                    >
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="8" cy="8" r="3" />
+                        <line x1="8" y1="1.5" x2="8" y2="3" />
+                        <line x1="8" y1="13" x2="8" y2="14.5" />
+                        <line x1="1.5" y1="8" x2="3" y2="8" />
+                        <line x1="13" y1="8" x2="14.5" y2="8" />
+                        <line x1="3.4" y1="3.4" x2="4.5" y2="4.5" />
+                        <line x1="11.5" y1="11.5" x2="12.6" y2="12.6" />
+                        <line x1="3.4" y1="12.6" x2="4.5" y2="11.5" />
+                        <line x1="11.5" y1="4.5" x2="12.6" y2="3.4" />
+                      </svg>
+                      <span>Light</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`mode-toggle-btn ${colorMode === "dark" ? "is-active" : ""}`}
+                      aria-pressed={colorMode === "dark"}
+                      onClick={() => setColorMode("dark")}
+                    >
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M13.5 9.8A5.6 5.6 0 0 1 6.2 2.5a5.8 5.8 0 1 0 7.3 7.3Z" />
+                      </svg>
+                      <span>Dark</span>
+                    </button>
+                  </div>
+
+                  <div
+                    className="settings-theme-list"
+                    role="radiogroup"
+                    aria-label="Accent theme"
+                  >
+                    {COLOR_THEMES.map((theme) => {
+                      const active = colorTheme === theme.id;
+                      const swatch =
+                        colorMode === "dark" ? theme.swatchDark : theme.swatchLight;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`settings-theme-item${active ? " is-active" : ""}`}
+                          onClick={() => setColorTheme(theme.id)}
+                        >
+                          <span
+                            className="settings-theme-swatch"
+                            style={{ "--swatch": swatch }}
+                            aria-hidden="true"
+                          />
+                          <span className="settings-theme-name">{theme.label}</span>
+                          {active && (
+                            <svg
+                              className="settings-theme-check"
+                              width="13"
+                              height="13"
+                              viewBox="0 0 16 16"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <polyline points="3.5 8.5 6.5 11.5 12.5 4.8" />
+                            </svg>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="settings-menu-divider" aria-hidden="true" />
+
+                <div className="settings-menu-section">
+                  <label className="settings-menu-label" htmlFor="nav-settings-api-base">
+                    Connection
+                  </label>
+                  <div className="settings-menu-row">
+                    <input
+                      id="nav-settings-api-base"
+                      className="settings-menu-input"
+                      value={apiBase}
+                      onChange={(e) => setApiBase(e.target.value)}
+                      onBlur={(e) => refreshHealth(e.target.value)}
+                      placeholder="http://localhost:8081"
+                      spellCheck={false}
+                    />
+                    <button
+                      type="button"
+                      className="mini"
+                      onClick={() => void refreshHealth(apiBase)}
+                    >
+                      Check
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </nav>
 
@@ -1608,8 +1735,8 @@ function App() {
                   </svg>
                   <span>API settings</span>
                 </button>
-                <button type="button" className="ghost chat-header-btn" onClick={startNewChat}>
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                <button type="button" className="primary chat-header-btn" onClick={startNewChat}>
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
                     <path d="M8 3.2v9.6M3.2 8h9.6" />
                   </svg>
                   <span>New chat</span>
@@ -2134,13 +2261,17 @@ function App() {
                     <div className="form-actions">
                       <button
                         type="button"
-                        className="mini"
+                        className="ghost"
                         disabled={creatingProject}
                         onClick={() => setShowNewProject(false)}
                       >
                         Cancel
                       </button>
-                      <button type="submit" disabled={creatingProject}>
+                      <button
+                        type="submit"
+                        className="primary"
+                        disabled={creatingProject}
+                      >
                         {creatingProject ? "Creating…" : "Create project"}
                       </button>
                     </div>
@@ -2185,19 +2316,19 @@ function App() {
                   <div className="form-actions">
                     <button
                       type="button"
-                      className="mini"
-                      disabled={deletingProject}
-                      onClick={() => setProjectPendingDelete(null)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="mini danger"
+                      className="ghost danger btn-split-start"
                       disabled={deletingProject}
                       onClick={() => void confirmDeleteProject()}
                     >
                       {deletingProject ? "Deleting…" : "Delete project"}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={deletingProject}
+                      onClick={() => setProjectPendingDelete(null)}
+                    >
+                      Cancel
                     </button>
                   </div>
                 </div>
@@ -2273,6 +2404,9 @@ function App() {
                         >
                           {copiedKey === "full-message-copy" ? "Copied!" : "Copy"}
                         </button>
+                      )}
+                      {!fullMessageLoading && !fullMessageError && (fullMessageTaskId || fullMessageText) && (
+                        <span className="action-divider" aria-hidden="true" />
                       )}
                       <button
                         type="button"

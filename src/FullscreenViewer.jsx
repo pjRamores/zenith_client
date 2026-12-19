@@ -419,16 +419,9 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
                 Edit
               </button>
             )}
+            <span className="action-divider" aria-hidden="true" />
             {editing ? (
               <>
-                <button
-                  type="button"
-                  className="mini"
-                  onClick={saveEdit}
-                  disabled={saving}
-                >
-                  {saving ? "Saving…" : "Save"}
-                </button>
                 <button
                   type="button"
                   className="mini"
@@ -436,6 +429,14 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
                   disabled={saving}
                 >
                   Cancel
+                </button>
+                <button
+                  type="button"
+                  className="mini is-primary"
+                  onClick={saveEdit}
+                  disabled={saving}
+                >
+                  {saving ? "Saving…" : "Save"}
                 </button>
               </>
             ) : (

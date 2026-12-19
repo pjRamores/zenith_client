@@ -283,9 +283,6 @@ function SectionCreatePanel({
     <section className="admin-card admin-create-panel" aria-label={title}>
       <div className="admin-panel-head">
         <h3>{title}</h3>
-        <button type="button" className="mini" onClick={onCancel}>
-          Cancel
-        </button>
       </div>
       <form
         className="admin-form"
@@ -296,6 +293,9 @@ function SectionCreatePanel({
       >
         {children}
         <div className="form-actions">
+          <button type="button" className="ghost" onClick={onCancel}>
+            Cancel
+          </button>
           <button type="submit" className="primary" disabled={disabled}>
             {submitLabel}
           </button>
@@ -438,9 +438,6 @@ function AccountForm({ busy, onCreate, onCancel }) {
     <div className="admin-inline-editor">
       <div className="admin-panel-head">
         <h4>New pooled account</h4>
-        <button type="button" className="mini" onClick={onCancel}>
-          Cancel
-        </button>
       </div>
       <form
         className="admin-form"
@@ -488,6 +485,9 @@ function AccountForm({ busy, onCreate, onCancel }) {
         </label>
         <FormError message={formError} />
         <div className="form-actions">
+          <button type="button" className="ghost" onClick={onCancel}>
+            Cancel
+          </button>
           <button type="submit" className="primary" disabled={busy}>
             Add account
           </button>
@@ -532,9 +532,6 @@ function ProviderEditForm({ provider, busy, onSave, onCancel }) {
     <div className="admin-inline-editor">
       <div className="admin-panel-head">
         <h4>Edit provider configuration</h4>
-        <button type="button" className="mini" onClick={onCancel}>
-          Cancel
-        </button>
       </div>
       <form
         className="admin-form"
@@ -576,6 +573,9 @@ function ProviderEditForm({ provider, busy, onSave, onCancel }) {
         </label>
         <FormError message={formError} />
         <div className="form-actions">
+          <button type="button" className="ghost" onClick={onCancel}>
+            Cancel
+          </button>
           <button type="submit" className="primary" disabled={busy}>
             Save provider
           </button>
@@ -621,9 +621,6 @@ function AccountEditForm({ account, busy, onSave, onCancel }) {
     <div className="admin-inline-editor">
       <div className="admin-panel-head">
         <h4>Edit or rotate credentials</h4>
-        <button type="button" className="mini" onClick={onCancel}>
-          Cancel
-        </button>
       </div>
       <form
         className="admin-form"
@@ -659,6 +656,9 @@ function AccountEditForm({ account, busy, onSave, onCancel }) {
         </label>
         <FormError message={formError} />
         <div className="form-actions">
+          <button type="button" className="ghost" onClick={onCancel}>
+            Cancel
+          </button>
           <button type="submit" className="primary" disabled={busy}>
             Save account
           </button>
@@ -767,7 +767,7 @@ function ProviderCard({
           </button>
           <button
             type="button"
-            className="mini"
+            className={`mini${addingAccount ? "" : " is-accent"}`}
             onClick={() => {
               setAddingAccount((v) => !v);
               setEditing(false);
@@ -857,9 +857,6 @@ function InstanceEditForm({ instance, busy, onSave, onCancel }) {
     <div className="admin-inline-editor">
       <div className="admin-panel-head">
         <h4>Edit parameter overrides</h4>
-        <button type="button" className="mini" onClick={onCancel}>
-          Cancel
-        </button>
       </div>
       <form
         className="admin-form"
@@ -879,6 +876,9 @@ function InstanceEditForm({ instance, busy, onSave, onCancel }) {
         </label>
         <FormError message={formError} />
         <div className="form-actions">
+          <button type="button" className="ghost" onClick={onCancel}>
+            Cancel
+          </button>
           <button type="submit" className="primary" disabled={busy}>
             Save overrides
           </button>
@@ -1049,9 +1049,6 @@ function SkillEditForm({ skill, busy, onSave, onCancel }) {
     <div className="admin-inline-editor">
       <div className="admin-panel-head">
         <h4>Edit skill</h4>
-        <button type="button" className="mini" onClick={onCancel}>
-          Cancel
-        </button>
       </div>
       <form
         className="admin-form"
@@ -1095,6 +1092,9 @@ function SkillEditForm({ skill, busy, onSave, onCancel }) {
         </label>
         <FormError message={formError} />
         <div className="form-actions">
+          <button type="button" className="ghost" onClick={onCancel}>
+            Cancel
+          </button>
           <button type="submit" className="primary" disabled={busy}>
             Save skill
           </button>
@@ -1272,24 +1272,26 @@ function AgentSkillsEditor({ agent, skills, busy, onSave }) {
                 ))}
               </select>
               <div className="mapping-actions">
-                <button
-                  type="button"
-                  className="mini"
-                  onClick={() => moveRow(index, -1)}
-                  disabled={busy || index === 0}
-                  aria-label={`Move skill ${index + 1} up`}
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  className="mini"
-                  onClick={() => moveRow(index, 1)}
-                  disabled={busy || index === rows.length - 1}
-                  aria-label={`Move skill ${index + 1} down`}
-                >
-                  ↓
-                </button>
+                <div className="mapping-reorder-group" role="group" aria-label={`Reorder skill ${index + 1}`}>
+                  <button
+                    type="button"
+                    className="mini"
+                    onClick={() => moveRow(index, -1)}
+                    disabled={busy || index === 0}
+                    aria-label={`Move skill ${index + 1} up`}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    className="mini"
+                    onClick={() => moveRow(index, 1)}
+                    disabled={busy || index === rows.length - 1}
+                    aria-label={`Move skill ${index + 1} down`}
+                  >
+                    ↓
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="mini danger"
@@ -1717,18 +1719,19 @@ function AgentEditor({
           </div>
           <p className="muted mono admin-row-meta">{agent.className}</p>
         </div>
-        <div className="agent-editor-stats tabular">
-          <span>
-            {rows.length} {rows.length === 1 ? "LLM mapping" : "LLM mappings"}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            {agentSkills(agent).length}{" "}
-            {agentSkills(agent).length === 1 ? "skill" : "skills"}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>{toolCountLabel(agent)}</span>
-          <span aria-hidden="true">·</span>
+        <div className="agent-editor-actions">
+          <div className="agent-editor-stats tabular">
+            <span>
+              {rows.length} {rows.length === 1 ? "LLM mapping" : "LLM mappings"}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {agentSkills(agent).length}{" "}
+              {agentSkills(agent).length === 1 ? "skill" : "skills"}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>{toolCountLabel(agent)}</span>
+          </div>
           <button type="button" className="mini" onClick={onShowHistory}>
             History
           </button>
@@ -1748,23 +1751,25 @@ function AgentEditor({
         </label>
         <label>
           <span className="prompt-label-row">
-            Base system prompt
-            <button
-              type="button"
-              className="mini"
-              onClick={copyPrompt}
-              disabled={!prompt}
-            >
-              {copiedPrompt ? "Copied" : "Copy"}
-            </button>
-            <button
-              type="button"
-              className="mini"
-              onClick={() => setPromptFull(true)}
-              disabled={!prompt}
-            >
-              Fullscreen
-            </button>
+            <span>Base system prompt</span>
+            <span className="prompt-label-actions">
+              <button
+                type="button"
+                className={`mini${copiedPrompt ? " is-copied" : ""}`}
+                onClick={copyPrompt}
+                disabled={!prompt}
+              >
+                {copiedPrompt ? "Copied" : "Copy"}
+              </button>
+              <button
+                type="button"
+                className="mini"
+                onClick={() => setPromptFull(true)}
+                disabled={!prompt}
+              >
+                Fullscreen
+              </button>
+            </span>
           </span>
           <textarea
             className="prompt"
@@ -1842,24 +1847,26 @@ function AgentEditor({
                     Active
                   </label>
                   <div className="mapping-actions">
-                    <button
-                      type="button"
-                      className="mini"
-                      onClick={() => moveRow(index, -1)}
-                      disabled={busy || index === 0}
-                      aria-label={`Move mapping ${index + 1} up`}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="mini"
-                      onClick={() => moveRow(index, 1)}
-                      disabled={busy || index === rows.length - 1}
-                      aria-label={`Move mapping ${index + 1} down`}
-                    >
-                      ↓
-                    </button>
+                    <div className="mapping-reorder-group" role="group" aria-label={`Reorder mapping ${index + 1}`}>
+                      <button
+                        type="button"
+                        className="mini"
+                        onClick={() => moveRow(index, -1)}
+                        disabled={busy || index === 0}
+                        aria-label={`Move mapping ${index + 1} up`}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="mini"
+                        onClick={() => moveRow(index, 1)}
+                        disabled={busy || index === rows.length - 1}
+                        aria-label={`Move mapping ${index + 1} down`}
+                      >
+                        ↓
+                      </button>
+                    </div>
                     <button
                       type="button"
                       className="mini danger"
@@ -2823,7 +2830,7 @@ export default function AgentsPage({
         </p>
         <button
           type="button"
-          className="mini"
+          className="mini sidebar-refresh-btn"
           onClick={refresh}
           disabled={status === "loading"}
         >
