@@ -188,6 +188,7 @@ function lanePriority(category) {
 }
 
 const TASK_DETAIL_COLLAPSED_KEY = "zenith:task-detail-collapsed";
+const TASK_GRAPH_SELECTION_KEY = "zenith:task-graph-selection";
 const TASK_DETAIL_SECTIONS = ["overview", "prompt", "result", "metrics"];
 
 /** Globally remembered collapse state for the task detail sections (shared across tasks). */
@@ -813,6 +814,70 @@ export default function TaskGraph({ apiBase, health }) {
     },
     [fetchSessionTasks],
   );
+
+  // Remember the project/session scope across page switches: on first load, re-open the saved scope
+  // (validating it against fresh data), then persist every change.
+  const [selectionRestored, setSelectionRestored] = useState(false);
+  useEffect(() => {
+    if (selectionRestored || !snapshot) return undefined;
+    let cancelled = false;
+    (async () => {
+      const done = () => {
+        if (!cancelled) setSelectionRestored(true);
+      };
+      let saved = null;
+      try {
+        saved = JSON.parse(window.localStorage.getItem(TASK_GRAPH_SELECTION_KEY));
+      } catch {
+        saved = null;
+      }
+      if (!saved || typeof saved.projectId !== "string") {
+        done();
+        return;
+      }
+      const project = asArray(snapshot.projects).find((item) => item.id === saved.projectId);
+      if (!project) {
+        try {
+          window.localStorage.removeItem(TASK_GRAPH_SELECTION_KEY);
+        } catch {
+          // Private mode: nothing persisted anyway.
+        }
+        done();
+        return;
+      }
+      try {
+        const data = await listGraphProjectSessions(apiBase, project.id, 50);
+        if (cancelled) return;
+        const list = asArray(data?.sessions ?? data);
+        setSessionsByProject((prev) => ({ ...prev, [project.id]: list }));
+        const session = saved.sessionId ? list.find((item) => item.id === saved.sessionId) : null;
+        if (session) openSession(project, session);
+        else setSelectedProjectId(project.id);
+      } catch {
+        // Start unfiltered when the saved scope cannot be restored.
+      } finally {
+        done();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot, selectionRestored, apiBase, fetchSessionTasks, openSession]);
+
+  useEffect(() => {
+    if (!selectionRestored) return;
+    try {
+      window.localStorage.setItem(
+        TASK_GRAPH_SELECTION_KEY,
+        JSON.stringify({
+          projectId: drillSession?.projectId ?? selectedProjectId,
+          sessionId: drillSession?.id ?? null,
+        }),
+      );
+    } catch {
+      // Private mode: keep it for this mount only.
+    }
+  }, [selectionRestored, drillSession, selectedProjectId]);
 
   const projects = asArray(snapshot?.projects);
   const accounts = useMemo(() => {
