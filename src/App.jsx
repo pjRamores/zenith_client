@@ -387,6 +387,7 @@ function App() {
   const [projectPendingDelete, setProjectPendingDelete] = useState(null);
   const [deletingProject, setDeletingProject] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState(null);
+  const [selectedLiveKey, setSelectedLiveKey] = useState(null);
   const [showFullMessage, setShowFullMessage] = useState(false);
   const [fullMessageText, setFullMessageText] = useState("");
   const [fullScreenMessage, setFullScreenMessage] = useState(false);
@@ -499,12 +500,14 @@ function App() {
       }
       if (document.querySelector(".loop-modal-backdrop")) return;
       setSelectedMessage(null);
+      setSelectedLiveKey(null);
     };
     // A click outside any bubble also clears the selection; clicks inside
     // a bubble are handled by that bubble's own toggle.
     const onClick = (event) => {
       if (event.target instanceof Element && event.target.closest(".msg")) return;
       setSelectedMessage(null);
+      setSelectedLiveKey(null);
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("click", onClick);
@@ -635,6 +638,7 @@ function App() {
     setEditing(null);
     setError("");
     setSelectedMessage(null);
+    setSelectedLiveKey(null);
     try {
       const items = await loadSessionsInto(projectId, base);
       if (selectionId !== selectionRef.current) return;
@@ -666,6 +670,7 @@ function App() {
     setEditing(null);
     setError("");
     setSelectedMessage(null);
+    setSelectedLiveKey(null);
     if (isStreamingSession(sessionId)) {
       showStreamingTranscript(sessionId);
       return;
@@ -876,6 +881,7 @@ function App() {
     setError("");
     setInput("");
     setSelectedMessage(null);
+    setSelectedLiveKey(null);
     const startedAt = Date.now();
     let streamSessionId = null;
     let previewText = "";
@@ -1030,6 +1036,7 @@ function App() {
       setProgress(null);
       setPreview(null);
       setLiveBubbles(null);
+      setSelectedLiveKey(null);
       setWaiting(null);
       setSending(false);
     }
@@ -1834,6 +1841,7 @@ function App() {
                       selectable
                         ? () => {
                             if (window.getSelection?.()?.toString()) return;
+                            setSelectedLiveKey(null);
                             setSelectedMessage(selected ? null : m);
                           }
                         : undefined
@@ -1846,6 +1854,7 @@ function App() {
                             if (event.target !== event.currentTarget) return;
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
+                              setSelectedLiveKey(null);
                               setSelectedMessage(selected ? null : m);
                             }
                           }
@@ -1961,37 +1970,103 @@ function App() {
                 liveBubbles?.snapshot?.groups?.length > 0 &&
                 (liveBubbles.sessionId == null ||
                   liveBubbles.sessionId === activeSessionId) &&
-                liveBubbles.snapshot.groups.map((group) => (
-                  <article
-                    key={`bubble-${group.index}`}
-                    className="msg msg-assistant"
-                  >
-                    {group.type === "Loader" && !group.complete ? (
-                      <div className="bubble progress is-current">
-                        <span className="pulse-dot" aria-hidden="true" />
-                        <span>{group.text.trim() || "Working…"}</span>
-                      </div>
-                    ) : group.type === "Preview" && !group.complete ? (
-                      <div className="bubble preview">
-                        <div className="preview-head">
+                liveBubbles.snapshot.groups.map((group) => {
+                  const liveKey = `bubble-${group.index}`;
+                  const liveSelected = selectedLiveKey === liveKey;
+                  const liveSelectable = group.complete === true;
+                  const liveCopyId = `live-${group.index}-copy`;
+                  const liveIsCopied = copiedKey === liveCopyId;
+                  return (
+                    <article
+                      key={liveKey}
+                      className={`msg msg-assistant${liveSelected ? " is-selected" : ""}${liveSelectable ? " msg-selectable" : ""}`}
+                      onClick={
+                        liveSelectable
+                          ? () => {
+                              if (window.getSelection?.()?.toString()) return;
+                              setSelectedMessage(null);
+                              setSelectedLiveKey(liveSelected ? null : liveKey);
+                            }
+                          : undefined
+                      }
+                      tabIndex={liveSelectable ? 0 : undefined}
+                      aria-expanded={liveSelectable ? liveSelected : undefined}
+                      onKeyDown={
+                        liveSelectable
+                          ? (event) => {
+                              if (event.target !== event.currentTarget) return;
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault();
+                                setSelectedMessage(null);
+                                setSelectedLiveKey(liveSelected ? null : liveKey);
+                              }
+                            }
+                          : undefined
+                      }
+                    >
+                      {group.type === "Loader" && !group.complete ? (
+                        <div className="bubble progress is-current">
                           <span className="pulse-dot" aria-hidden="true" />
-                          <span>{group.title || "Preview"}</span>
-                          <span className="preview-hint">live preview</span>
+                          <span>{group.text.trim() || "Working…"}</span>
                         </div>
-                        <pre className="preview-text">
-                          {trimPreview(group.text) || "…"}
-                        </pre>
-                      </div>
-                    ) : (
-                      <div className="bubble">
-                        {group.title && group.summary == null && (
-                          <h4 className="bubble-title">{group.title}</h4>
-                        )}
-                        <p className="body">{bubbleDisplay(group)}</p>
-                      </div>
-                    )}
-                  </article>
-                ))}
+                      ) : group.type === "Preview" && !group.complete ? (
+                        <div className="bubble preview">
+                          <div className="preview-head">
+                            <span className="pulse-dot" aria-hidden="true" />
+                            <span>{group.title || "Preview"}</span>
+                            <span className="preview-hint">live preview</span>
+                          </div>
+                          <pre className="preview-text">
+                            {trimPreview(group.text) || "…"}
+                          </pre>
+                        </div>
+                      ) : (
+                        <div className="bubble">
+                          {group.title && group.summary == null && (
+                            <h4 className="bubble-title">{group.title}</h4>
+                          )}
+                          <p className="body">{bubbleDisplay(group)}</p>
+                        </div>
+                      )}
+                      {liveSelected && liveSelectable && (
+                        <div
+                          className="bubble-detail"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            className={`mini bubble-detail-btn${liveIsCopied ? " is-copied" : ""}`}
+                            onClick={() => void copyText(bubbleDisplay(group), liveCopyId)}
+                          >
+                            {liveIsCopied ? "Copied!" : "Copy"}
+                          </button>
+                          {group.taskId ? (
+                            <button
+                              type="button"
+                              className="mini bubble-detail-btn"
+                              onClick={() => void openFullMessage(group.taskId)}
+                            >
+                              View full message
+                            </button>
+                          ) : (
+                            <span className="muted">Full text unavailable for this turn.</span>
+                          )}
+                          <button
+                            type="button"
+                            className="bubble-detail-close"
+                            aria-label="Clear selection"
+                            title="Deselect (Esc)"
+                            onClick={() => setSelectedLiveKey(null)}
+                          >
+                            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                              <path d="M4 4l8 8M12 4l-8 8" />
+                            </svg>
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
               {sending &&
                 liveBubbles?.snapshot?.groups?.length > 0 &&
                 (liveBubbles.sessionId == null ||
