@@ -1320,8 +1320,7 @@ function canonicalStep(step) {
     role: roleValue(step.role),
     stepOrder: Number(step.stepOrder ?? 0),
     instructionPrompt: step.instructionPrompt || "",
-    successPolicyPrompt: step.successPolicyPrompt || "",
-    failurePolicyPrompt: step.failurePolicyPrompt || "",
+    outputPolicyPrompt: step.outputPolicyPrompt || "",
     onSuccessNext: step.onSuccessNext || "",
     onErrorNext: step.onErrorNext || "",
     finalStep: Boolean(step.finalStep),
@@ -3417,8 +3416,7 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, apiBase, o
   const [role, setRole] = useState(roleValue(step.role));
   const [stepOrder, setStepOrder] = useState(String(step.stepOrder ?? 0));
   const [instructionPrompt, setInstructionPrompt] = useState(step.instructionPrompt || "");
-  const [successPolicyPrompt, setSuccessPolicyPrompt] = useState(step.successPolicyPrompt || "");
-  const [failurePolicyPrompt, setFailurePolicyPrompt] = useState(step.failurePolicyPrompt || "");
+  const [outputPolicyPrompt, setOutputPolicyPrompt] = useState(step.outputPolicyPrompt || "");
   const [onSuccessNext, setOnSuccessNext] = useState(
     step.onSuccessNext || "",
   );
@@ -3527,8 +3525,7 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, apiBase, o
       role,
       step_order: order,
       instruction_prompt: instructionPrompt.trim(),
-      success_policy_prompt: successPolicyPrompt.trim() || null,
-      failure_policy_prompt: failurePolicyPrompt.trim() || null,
+      output_policy_prompt: outputPolicyPrompt.trim() || null,
       on_success_next: onSuccessNext,
       on_error_next: onErrorNext,
       final_step: finalStep,
@@ -3611,22 +3608,13 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, apiBase, o
           onFullscreen={() => setFullSection("instruction")}
         />
         <StepPromptField
-          label="Success policy prompt"
-          placeholder="Required output shape when the step succeeds…"
-          value={successPolicyPrompt}
-          onChange={setSuccessPolicyPrompt}
-          onCopy={() => copySection(successPolicyPrompt, "success")}
-          copied={copiedSection === "success"}
-          onFullscreen={() => setFullSection("success")}
-        />
-        <StepPromptField
-          label="Failure policy prompt"
-          placeholder="Required output shape when the step fails…"
-          value={failurePolicyPrompt}
-          onChange={setFailurePolicyPrompt}
-          onCopy={() => copySection(failurePolicyPrompt, "failure")}
-          copied={copiedSection === "failure"}
-          onFullscreen={() => setFullSection("failure")}
+          label="Output policy prompt"
+          placeholder="Required output shape per outcome (success and failure)…"
+          value={outputPolicyPrompt}
+          onChange={setOutputPolicyPrompt}
+          onCopy={() => copySection(outputPolicyPrompt, "policy")}
+          copied={copiedSection === "policy"}
+          onFullscreen={() => setFullSection("policy")}
         />
         <label>
           On success
@@ -3710,26 +3698,12 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, apiBase, o
       {fullSection && (
         <FullscreenViewer
           title={`${step.stepKey} — ${
-            fullSection === "instruction"
-              ? "Instruction prompt"
-              : fullSection === "success"
-                ? "Success policy prompt"
-                : "Failure policy prompt"
+            fullSection === "instruction" ? "Instruction prompt" : "Output policy prompt"
           }`}
-          text={
-            fullSection === "instruction"
-              ? instructionPrompt
-              : fullSection === "success"
-                ? successPolicyPrompt
-                : failurePolicyPrompt
-          }
+          text={fullSection === "instruction" ? instructionPrompt : outputPolicyPrompt}
           onClose={() => setFullSection(null)}
           onSave={(next) =>
-            (fullSection === "instruction"
-              ? setInstructionPrompt
-              : fullSection === "success"
-                ? setSuccessPolicyPrompt
-                : setFailurePolicyPrompt)(next)
+            (fullSection === "instruction" ? setInstructionPrompt : setOutputPolicyPrompt)(next)
           }
         />
       )}
@@ -4553,8 +4527,7 @@ export default function LoopPage({
       role: payload.role,
       stepOrder: payload.step_order,
       instructionPrompt: payload.instruction_prompt,
-      successPolicyPrompt: payload.success_policy_prompt,
-      failurePolicyPrompt: payload.failure_policy_prompt,
+      outputPolicyPrompt: payload.output_policy_prompt,
       onSuccessNext: payload.on_success_next,
       onErrorNext: payload.on_error_next,
       finalStep: payload.final_step,
@@ -4604,8 +4577,7 @@ export default function LoopPage({
       role: "agent",
       stepOrder: order,
       instructionPrompt: "",
-      successPolicyPrompt: "",
-      failurePolicyPrompt: "",
+      outputPolicyPrompt: "",
       onSuccessNext: "",
       onErrorNext: "",
       finalStep: false,
@@ -4786,8 +4758,7 @@ export default function LoopPage({
           role: roleValue(draftStep.role),
           step_order: Math.max(0, Number(draftStep.stepOrder) || 0),
           instruction_prompt: (draftStep.instructionPrompt || "").trim(),
-          success_policy_prompt: (draftStep.successPolicyPrompt || "").trim() || null,
-          failure_policy_prompt: (draftStep.failurePolicyPrompt || "").trim() || null,
+          output_policy_prompt: (draftStep.outputPolicyPrompt || "").trim() || null,
           on_success_next: draftStep.onSuccessNext || null,
           on_error_next: draftStep.onErrorNext || null,
           final_step: Boolean(draftStep.finalStep),
