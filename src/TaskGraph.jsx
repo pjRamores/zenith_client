@@ -598,6 +598,12 @@ export default function TaskGraph({ apiBase, health }) {
   const [tasksError, setTasksError] = useState("");
   const [taskFilter, setTaskFilter] = useState("all");
   const [selectedTaskId, setSelectedTaskId] = useState(null);
+  const [lastOpenedTaskId, setLastOpenedTaskId] = useState(null);
+  const openTask = useCallback((taskId) => {
+    if (!taskId) return;
+    setSelectedTaskId(taskId);
+    setLastOpenedTaskId(taskId);
+  }, []);
   const [expandedPairs, setExpandedPairs] = useState(() => new Set());
   const togglePairExpanded = useCallback((pairKey) => {
     setExpandedPairs((prev) => {
@@ -615,6 +621,46 @@ export default function TaskGraph({ apiBase, health }) {
   const lastSeenRef = useRef(0);
   const sourceRef = useRef(null);
   const drillRef = useRef(null);
+  const hoverLeaveTimerRef = useRef(null);
+
+  const clearHoverTimer = useCallback(() => {
+    if (hoverLeaveTimerRef.current) {
+      window.clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => {
+    clearHoverTimer();
+  }, [clearHoverTimer]);
+
+  const enterConnector = useCallback((connector, event, isGrouped) => {
+    clearHoverTimer();
+    setHoveredConnectorKey(connector.key);
+    if (!connector.terminal || isGrouped) {
+      setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
+    } else {
+      setHoverTip(null);
+    }
+  }, [clearHoverTimer]);
+
+  const moveConnector = useCallback((connector, event, isGrouped) => {
+    clearHoverTimer();
+    setHoveredConnectorKey((prev) => (prev === connector.key ? prev : connector.key));
+    if (!connector.terminal || isGrouped) {
+      setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
+    }
+  }, [clearHoverTimer]);
+
+  const leaveConnector = useCallback((connectorKey) => {
+    clearHoverTimer();
+    // Short grace window prevents flicker when gliding across a connector path onto its plate.
+    hoverLeaveTimerRef.current = window.setTimeout(() => {
+      hoverLeaveTimerRef.current = null;
+      setHoveredConnectorKey((prev) => (prev === connectorKey ? null : prev));
+      setHoverTip((prev) => (prev && prev.key === connectorKey ? null : prev));
+    }, 75);
+  }, [clearHoverTimer]);
 
   useEffect(() => {
     drillRef.current = drillSession;
@@ -1281,13 +1327,21 @@ export default function TaskGraph({ apiBase, health }) {
     };
   }, [projects, accounts, rawTasks, expandedPairs]);
 
-  const hoveredConnector = hoverTip
-    ? layout.connectors.find((item) => item.key === hoverTip.key)
+  const hoveredConnectorIdx = hoveredConnectorKey
+    ? layout.connectors.findIndex((item) => item.key === hoveredConnectorKey)
+    : -1;
+  const activeHoveredConnector = hoveredConnectorIdx >= 0
+    ? layout.connectors[hoveredConnectorIdx]
+    : null;
+  const activeHoverKey = activeHoveredConnector ? activeHoveredConnector.key : null;
+
+  const hoveredTipConnector = hoverTip && hoverTip.key === activeHoverKey
+    ? activeHoveredConnector
     : null;
   const showHoverTip = Boolean(
-    hoveredConnector
-      && (hoveredConnector.category === "grouped"
-        || (!isTerminal(hoveredConnector.status) && hoveredConnector.createdAt)),
+    hoveredTipConnector
+      && (hoveredTipConnector.category === "grouped"
+        || (!isTerminal(hoveredTipConnector.status) && hoveredTipConnector.createdAt)),
   );
 
   const activeSelectionProject = useMemo(
@@ -1299,7 +1353,7 @@ export default function TaskGraph({ apiBase, health }) {
     [accounts, selectedAccountId],
   );
 
-  const hasFocusFilter = Boolean(selectedProjectId || selectedAccountId || hoveredConnectorKey);
+  const hasFocusFilter = Boolean(selectedProjectId || selectedAccountId || activeHoverKey);
 
   const focusedProjectIds = useMemo(() => {
     const set = new Set();
@@ -1309,12 +1363,11 @@ export default function TaskGraph({ apiBase, health }) {
         if (c.accountId === selectedAccountId) set.add(c.projectId);
       }
     }
-    if (hoveredConnectorKey) {
-      const hit = layout.connectors.find((c) => c.key === hoveredConnectorKey);
-      if (hit) set.add(hit.projectId);
+    if (activeHoveredConnector) {
+      set.add(activeHoveredConnector.projectId);
     }
     return set;
-  }, [selectedProjectId, selectedAccountId, hoveredConnectorKey, layout.connectors]);
+  }, [selectedProjectId, selectedAccountId, activeHoveredConnector, layout.connectors]);
 
   const focusedAccountIds = useMemo(() => {
     const set = new Set();
@@ -1324,22 +1377,22 @@ export default function TaskGraph({ apiBase, health }) {
         if (c.projectId === selectedProjectId) set.add(c.accountId);
       }
     }
-    if (hoveredConnectorKey) {
-      const hit = layout.connectors.find((c) => c.key === hoveredConnectorKey);
-      if (hit) set.add(hit.accountId);
+    if (activeHoveredConnector) {
+      set.add(activeHoveredConnector.accountId);
     }
     return set;
-  }, [selectedProjectId, selectedAccountId, hoveredConnectorKey, layout.connectors]);
+  }, [selectedProjectId, selectedAccountId, activeHoveredConnector, layout.connectors]);
 
-  const isConnectorFocused = useCallback(
+  // DOM layer grouping depends strictly on project/account selection — never on hover —
+  // so hovering a route never reparents elements beneath the cursor.
+  const isSelectionFocused = useCallback(
     (connector) => {
-      if (!hasFocusFilter) return true;
-      if (hoveredConnectorKey) return connector.key === hoveredConnectorKey;
+      if (!selectedProjectId && !selectedAccountId) return true;
       if (selectedProjectId && connector.projectId === selectedProjectId) return true;
       if (selectedAccountId && connector.accountId === selectedAccountId) return true;
       return false;
     },
-    [hasFocusFilter, hoveredConnectorKey, selectedProjectId, selectedAccountId],
+    [selectedProjectId, selectedAccountId],
   );
 
   const activeRunningCount = useMemo(
@@ -1507,7 +1560,7 @@ export default function TaskGraph({ apiBase, health }) {
           ) : (
             <div className="tg-svg-scroll">
               <svg
-                className="tg-svg"
+                className={`tg-svg${activeHoverKey ? " has-hover-focus" : ""}`}
                 viewBox={`0 0 ${layout.width} ${layout.height}`}
                 role="img"
                 aria-label="Project to provider account routing graph"
@@ -1564,16 +1617,21 @@ export default function TaskGraph({ apiBase, health }) {
                 </text>
 
                 {(() => {
+                  const connectorMatchesTask = (connector, targetId) => (
+                    Boolean(targetId)
+                    && (connector.taskId === targetId
+                      || (connector.memberIds != null && connector.memberIds.includes(targetId)))
+                  );
+
                   const connectorMeta = (connector) => {
-                    const focused = isConnectorFocused(connector);
+                    const focused = isSelectionFocused(connector);
                     const isActive = connector.category === "active";
                     const isQueued = connector.category === "queued";
                     const isDone = connector.category === "done";
                     const isFailed = connector.category === "failed";
-                    const isHovered = hoveredConnectorKey === connector.key;
                     const isGrouped = connector.category === "grouped";
-                    const isSelected = selectedTaskId === connector.taskId
-                      || (connector.memberIds != null && connector.memberIds.includes(selectedTaskId));
+                    const isSelected = connectorMatchesTask(connector, selectedTaskId);
+                    const isLastOpened = !isSelected && connectorMatchesTask(connector, lastOpenedTaskId);
                     const stateCls = isActive
                       ? "is-active"
                       : isQueued
@@ -1582,54 +1640,45 @@ export default function TaskGraph({ apiBase, health }) {
                           ? "is-failed"
                           : "is-done";
                     const markerId = isGrouped ? "tg-arrow-done" : `tg-arrow-${connector.category}`;
-                    return { focused, isActive, isQueued, isDone, isFailed, isHovered, isGrouped, isSelected, stateCls, markerId };
+                    return { focused, isActive, isQueued, isDone, isFailed, isGrouped, isSelected, isLastOpened, stateCls, markerId };
                   };
 
                   const bindPointer = (connector, isGrouped) => ({
-                    onMouseEnter: (event) => {
-                      setHoveredConnectorKey(connector.key);
-                      if (!connector.terminal || isGrouped) {
-                        setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
-                      }
-                    },
-                    onMouseMove: (event) => {
-                      if (!connector.terminal || isGrouped) {
-                        setHoverTip({ key: connector.key, x: event.clientX, y: event.clientY });
-                      }
-                    },
-                    onMouseLeave: () => {
-                      setHoveredConnectorKey(null);
-                      setHoverTip(null);
-                    },
+                    onMouseEnter: (event) => enterConnector(connector, event, isGrouped),
+                    onMouseMove: (event) => moveConnector(connector, event, isGrouped),
+                    onMouseLeave: () => leaveConnector(connector.key),
                     onClick: () => {
                       if (isGrouped) togglePairExpanded(connector.pairKey);
-                      else setSelectedTaskId(connector.taskId);
+                      else openTask(connector.taskId);
                     },
                   });
 
+                  // Stable ranking independent of hover so plates never reorder underneath the cursor.
                   const plateRank = (c) => {
-                    const hovered = hoveredConnectorKey === c.key;
-                    const selected = selectedTaskId === c.taskId
-                      || (c.memberIds != null && c.memberIds.includes(selectedTaskId));
-                    if (hovered) return 5;
-                    if (selected) return 4;
-                    const focused = isConnectorFocused(c);
+                    const selected = connectorMatchesTask(c, selectedTaskId);
+                    if (selected) return 5;
+                    const lastOpened = connectorMatchesTask(c, lastOpenedTaskId);
+                    if (lastOpened) return 4;
+                    const focused = isSelectionFocused(c);
                     if (focused && c.category === "active") return 3;
                     if (focused && c.category === "queued") return 2;
                     if (focused) return 1;
                     return 0;
                   };
 
-                  const renderConnectorPath = (connector, idx) => {
-                    const { focused, isActive, isQueued, isHovered, isGrouped, isSelected, stateCls, markerId } = connectorMeta(connector);
+                  const renderConnectorPath = (connector, idx, isHoverOverlay = false) => {
+                    const { focused, isActive, isQueued, isGrouped, isSelected, isLastOpened, stateCls, markerId } = connectorMeta(connector);
+                    const showLiveEffects = isActive && (focused || isHoverOverlay);
                     return (
                       <g
-                        key={connector.key}
-                        className={`tg-connector-group ${stateCls}${focused ? "" : " is-dimmed"}${isHovered ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}`}
+                        key={isHoverOverlay ? `hover:${connector.key}` : connector.key}
+                        className={`tg-connector-group ${stateCls}${isHoverOverlay ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}${isLastOpened ? " is-last-opened" : ""}`}
                         aria-hidden="true"
-                        {...bindPointer(connector, isGrouped)}
+                        {...(isHoverOverlay ? {} : bindPointer(connector, isGrouped))}
                       >
-                        <path d={connector.path} className="tg-connector-hit" fill="none" />
+                        {!isHoverOverlay && (
+                          <path d={connector.path} className="tg-connector-hit" fill="none" />
+                        )}
                         <path d={connector.path} className={`tg-connector-halo ${stateCls}`} fill="none" />
                         {(isActive || isQueued) && (
                           <path d={connector.path} className={`tg-connector-track ${stateCls}`} fill="none" />
@@ -1640,7 +1689,7 @@ export default function TaskGraph({ apiBase, health }) {
                           markerEnd={`url(#${markerId})`}
                           fill="none"
                         />
-                        {isActive && focused && (
+                        {showLiveEffects && (
                           <g className="tg-connector-packet" aria-hidden="true">
                             <circle r="5.5" className="tg-packet-glow" />
                             <circle r="2.75" className="tg-packet-core" />
@@ -1652,7 +1701,7 @@ export default function TaskGraph({ apiBase, health }) {
                             />
                           </g>
                         )}
-                        {isActive && focused && (
+                        {showLiveEffects && (
                           <circle
                             cx={connector.sx}
                             cy={connector.sy}
@@ -1677,27 +1726,32 @@ export default function TaskGraph({ apiBase, health }) {
                     );
                   };
 
-                  const renderPlate = (connector) => {
-                    const { focused, isActive, isQueued, isDone, isFailed, isHovered, isGrouped, isSelected, stateCls } = connectorMeta(connector);
+                  const renderPlate = (connector, isHoverOverlay = false) => {
+                    const { focused, isActive, isQueued, isDone, isFailed, isGrouped, isSelected, isLastOpened, stateCls } = connectorMeta(connector);
                     const iconX = connector.labelX - connector.labelW / 2 + 12;
+                    const plateX = connector.labelX - connector.labelW / 2;
+                    const plateY = connector.labelY - 11;
                     return (
                       <g
-                        key={`plate:${connector.key}`}
-                        className={`tg-connector-group tg-plate-group ${stateCls}${focused ? "" : " is-dimmed"}${isHovered ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}`}
-                        tabIndex={0}
-                        role="button"
-                        aria-label={isGrouped ? `Inspect ${connector.fullLabel}` : `Inspect task ${connector.fullLabel}`}
-                        {...bindPointer(connector, isGrouped)}
-                        onKeyDown={(event) => {
+                        key={isHoverOverlay ? `hover-plate:${connector.key}` : `plate:${connector.key}`}
+                        className={`tg-connector-group tg-plate-group ${stateCls}${isHoverOverlay ? " is-hovered" : ""}${isSelected ? " is-selected" : ""}${isLastOpened ? " is-last-opened" : ""}`}
+                        tabIndex={isHoverOverlay ? undefined : 0}
+                        role={isHoverOverlay ? undefined : "button"}
+                        aria-hidden={isHoverOverlay ? "true" : undefined}
+                        aria-label={isHoverOverlay
+                          ? undefined
+                          : `${isGrouped ? `Inspect ${connector.fullLabel}` : `Inspect task ${connector.fullLabel}`}${isLastOpened ? " (last viewed)" : ""}`}
+                        {...(isHoverOverlay ? {} : bindPointer(connector, isGrouped))}
+                        onKeyDown={isHoverOverlay ? undefined : (event) => {
                           if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
                             if (isGrouped) togglePairExpanded(connector.pairKey);
-                            else setSelectedTaskId(connector.taskId);
+                            else openTask(connector.taskId);
                           }
                         }}
                       >
                         <rect
-                          x={connector.labelX - connector.labelW / 2}
+                          x={plateX}
                           y={connector.labelY - 9.5}
                           width={connector.labelW}
                           height={22}
@@ -1705,9 +1759,21 @@ export default function TaskGraph({ apiBase, health }) {
                           className="tg-connector-plate-shadow"
                           aria-hidden="true"
                         />
+                        {isLastOpened && (
+                          <rect
+                            x={plateX - 3}
+                            y={plateY - 3}
+                            width={connector.labelW + 6}
+                            height={28}
+                            rx="8"
+                            fill="none"
+                            className="tg-connector-plate-last"
+                            aria-hidden="true"
+                          />
+                        )}
                         <rect
-                          x={connector.labelX - connector.labelW / 2}
-                          y={connector.labelY - 11}
+                          x={plateX}
+                          y={plateY}
                           width={connector.labelW}
                           height={22}
                           rx="6"
@@ -1720,7 +1786,7 @@ export default function TaskGraph({ apiBase, health }) {
                         >
                           {isActive && (
                             <>
-                              {focused && <circle r="5" className="tg-plate-pulse" />}
+                              {(focused || isHoverOverlay) && <circle r="5" className="tg-plate-pulse" />}
                               <circle r="2.6" className="tg-plate-dot" />
                             </>
                           )}
@@ -1763,7 +1829,7 @@ export default function TaskGraph({ apiBase, health }) {
                   const focusedConnectors = [];
                   for (let idx = 0; idx < layout.connectors.length; idx += 1) {
                     const connector = layout.connectors[idx];
-                    if (isConnectorFocused(connector)) {
+                    if (isSelectionFocused(connector)) {
                       focusedConnectors.push({ connector, idx });
                     } else {
                       dimmedConnectors.push({ connector, idx });
@@ -1771,22 +1837,28 @@ export default function TaskGraph({ apiBase, health }) {
                   }
 
                   const orderedPlates = layout.connectors.slice().sort((a, b) => plateRank(a) - plateRank(b));
-                  const dimmedPlates = orderedPlates.filter((c) => !isConnectorFocused(c));
-                  const focusedPlates = orderedPlates.filter((c) => isConnectorFocused(c));
+                  const dimmedPlates = orderedPlates.filter((c) => !isSelectionFocused(c));
+                  const focusedPlates = orderedPlates.filter((c) => isSelectionFocused(c));
 
                   return (
                     <>
                       <g className="tg-layer-connectors-dimmed">
-                        {dimmedConnectors.map(({ connector, idx }) => renderConnectorPath(connector, idx))}
+                        {dimmedConnectors.map(({ connector, idx }) => renderConnectorPath(connector, idx, false))}
                       </g>
                       <g className="tg-layer-connectors-focused">
-                        {focusedConnectors.map(({ connector, idx }) => renderConnectorPath(connector, idx))}
+                        {focusedConnectors.map(({ connector, idx }) => renderConnectorPath(connector, idx, false))}
+                      </g>
+                      <g className="tg-layer-hover-connector" aria-hidden="true">
+                        {activeHoveredConnector && renderConnectorPath(activeHoveredConnector, hoveredConnectorIdx, true)}
                       </g>
                       <g className="tg-layer-plates-dimmed">
-                        {dimmedPlates.map(renderPlate)}
+                        {dimmedPlates.map((c) => renderPlate(c, false))}
                       </g>
                       <g className="tg-layer-plates-focused">
-                        {focusedPlates.map(renderPlate)}
+                        {focusedPlates.map((c) => renderPlate(c, false))}
+                      </g>
+                      <g className="tg-layer-hover-plate" aria-hidden="true">
+                        {activeHoveredConnector && renderPlate(activeHoveredConnector, true)}
                       </g>
                     </>
                   );
@@ -1887,16 +1959,16 @@ export default function TaskGraph({ apiBase, health }) {
                   style={{ left: hoverTip.x + 14, top: hoverTip.y + 12 }}
                   role="status"
                 >
-                  {hoveredConnector.category === "grouped" ? (
+                  {hoveredTipConnector.category === "grouped" ? (
                     <>
-                      <div className="tg-tooltip-title">{`${hoveredConnector.doneCount || 0} completed · ${hoveredConnector.failedCount || 0} failed`}</div>
+                      <div className="tg-tooltip-title">{`${hoveredTipConnector.doneCount || 0} completed · ${hoveredTipConnector.failedCount || 0} failed`}</div>
                       <div className="muted mono">Click to expand</div>
                     </>
                   ) : (
                     <>
-                      <div className="tg-tooltip-title">{hoveredConnector.agentName || "agent"}</div>
-                      <div className="muted mono">{hoveredConnector.model || "model unknown"}</div>
-                      <div className="tabular">{elapsedLabel(hoveredConnector.createdAt, nowMs)}</div>
+                      <div className="tg-tooltip-title">{hoveredTipConnector.agentName || "agent"}</div>
+                      <div className="muted mono">{hoveredTipConnector.model || "model unknown"}</div>
+                      <div className="tabular">{elapsedLabel(hoveredTipConnector.createdAt, nowMs)}</div>
                       <div className="muted">click for details</div>
                     </>
                   )}
@@ -1967,29 +2039,36 @@ export default function TaskGraph({ apiBase, health }) {
               )}
 
               <ul className="tg-task-list">
-                {filteredSessionTasks.slice(0, SESSION_TASK_LIMIT).map((task) => (
-                  <li key={task.taskId}>
-                    <button
-                      type="button"
-                      className="tg-task-row"
-                      onClick={() => setSelectedTaskId(task.taskId)}
-                    >
-                      <div className="tg-task-row-top">
-                        <span className="tg-task-agent">{task.agentName || "agent"}</span>
-                        <span className={statusBadge(task.status)}>{task.status || "QUEUED"}</span>
-                      </div>
-                      <div className="tg-task-row-meta tabular">
-                        {task.model && <span>{task.model}</span>}
-                        {task.topicTier != null && <span>tier {task.topicTier}</span>}
-                        {task.continuationDepth != null && <span>depth {task.continuationDepth}</span>}
-                        {task.parentTaskId && (
-                          <span className="mono">parent {truncateLabel(task.parentTaskId, 14)}</span>
-                        )}
-                        {task.createdAt && <span>{displayDateTime(task.createdAt)}</span>}
-                      </div>
-                    </button>
-                  </li>
-                ))}
+                {filteredSessionTasks.slice(0, SESSION_TASK_LIMIT).map((task) => {
+                  const isSelected = selectedTaskId === task.taskId;
+                  const isLastOpened = !isSelected && lastOpenedTaskId === task.taskId;
+                  return (
+                    <li key={task.taskId}>
+                      <button
+                        type="button"
+                        className={`tg-task-row${isSelected ? " is-selected" : ""}${isLastOpened ? " is-last-opened" : ""}`}
+                        aria-current={isSelected || isLastOpened ? "true" : undefined}
+                        onClick={() => openTask(task.taskId)}
+                      >
+                        <div className="tg-task-row-top">
+                          <span className="tg-task-agent">{task.agentName || "agent"}</span>
+                          <span className={statusBadge(task.status)}>{task.status || "QUEUED"}</span>
+                        </div>
+                        <div className="tg-task-row-meta tabular">
+                          {isSelected && <span className="tg-task-state-note">Viewing</span>}
+                          {isLastOpened && <span className="tg-task-state-note">Last viewed</span>}
+                          {task.model && <span>{task.model}</span>}
+                          {task.topicTier != null && <span>tier {task.topicTier}</span>}
+                          {task.continuationDepth != null && <span>depth {task.continuationDepth}</span>}
+                          {task.parentTaskId && (
+                            <span className="mono">parent {truncateLabel(task.parentTaskId, 14)}</span>
+                          )}
+                          {task.createdAt && <span>{displayDateTime(task.createdAt)}</span>}
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           ) : activeSelectionProject ? (
@@ -2077,24 +2156,31 @@ export default function TaskGraph({ apiBase, health }) {
                 <p className="muted">No active or recent tasks on this account in the current snapshot.</p>
               ) : (
                 <ul className="tg-task-list">
-                  {accountTasks.map((task) => (
-                    <li key={task.key}>
-                      <button
-                        type="button"
-                        className="tg-task-row"
-                        onClick={() => setSelectedTaskId(task.taskId)}
-                      >
-                        <div className="tg-task-row-top">
-                          <span className="tg-task-agent">{task.agentName}</span>
-                          <span className={statusBadge(task.status)}>{task.status}</span>
-                        </div>
-                        <div className="tg-task-row-meta">
-                          <span>{task.projectName}</span>
-                          {task.model && <span>{task.model}</span>}
-                        </div>
-                      </button>
-                    </li>
-                  ))}
+                  {accountTasks.map((task) => {
+                    const isSelected = selectedTaskId === task.taskId;
+                    const isLastOpened = !isSelected && lastOpenedTaskId === task.taskId;
+                    return (
+                      <li key={task.key}>
+                        <button
+                          type="button"
+                          className={`tg-task-row${isSelected ? " is-selected" : ""}${isLastOpened ? " is-last-opened" : ""}`}
+                          aria-current={isSelected || isLastOpened ? "true" : undefined}
+                          onClick={() => openTask(task.taskId)}
+                        >
+                          <div className="tg-task-row-top">
+                            <span className="tg-task-agent">{task.agentName}</span>
+                            <span className={statusBadge(task.status)}>{task.status}</span>
+                          </div>
+                          <div className="tg-task-row-meta">
+                            {isSelected && <span className="tg-task-state-note">Viewing</span>}
+                            {isLastOpened && <span className="tg-task-state-note">Last viewed</span>}
+                            <span>{task.projectName}</span>
+                            {task.model && <span>{task.model}</span>}
+                          </div>
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
@@ -2115,25 +2201,32 @@ export default function TaskGraph({ apiBase, health }) {
                 </p>
               ) : (
                 <ul className="tg-task-list">
-                  {rawTasks.map((task) => (
-                    <li key={task.key}>
-                      <button
-                        type="button"
-                        className="tg-task-row"
-                        onClick={() => setSelectedTaskId(task.taskId)}
-                      >
-                        <div className="tg-task-row-top">
-                          <span className="tg-task-agent">{task.agentName}</span>
-                          <span className={statusBadge(task.status)}>{task.status}</span>
-                        </div>
-                        <div className="tg-task-row-meta">
-                          <span>{task.projectName}</span>
-                          {task.model && <span>{task.model}</span>}
-                          {task.account?.provider && <span>{task.account.provider}</span>}
-                        </div>
-                      </button>
-                    </li>
-                  ))}
+                  {rawTasks.map((task) => {
+                    const isSelected = selectedTaskId === task.taskId;
+                    const isLastOpened = !isSelected && lastOpenedTaskId === task.taskId;
+                    return (
+                      <li key={task.key}>
+                        <button
+                          type="button"
+                          className={`tg-task-row${isSelected ? " is-selected" : ""}${isLastOpened ? " is-last-opened" : ""}`}
+                          aria-current={isSelected || isLastOpened ? "true" : undefined}
+                          onClick={() => openTask(task.taskId)}
+                        >
+                          <div className="tg-task-row-top">
+                            <span className="tg-task-agent">{task.agentName}</span>
+                            <span className={statusBadge(task.status)}>{task.status}</span>
+                          </div>
+                          <div className="tg-task-row-meta">
+                            {isSelected && <span className="tg-task-state-note">Viewing</span>}
+                            {isLastOpened && <span className="tg-task-state-note">Last viewed</span>}
+                            <span>{task.projectName}</span>
+                            {task.model && <span>{task.model}</span>}
+                            {task.account?.provider && <span>{task.account.provider}</span>}
+                          </div>
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
