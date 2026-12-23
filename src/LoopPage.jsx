@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  cloneLoop as cloneLoopOnApi,
   createLoop,
   deleteLoop,
   listLlmInstances,
@@ -3301,11 +3302,13 @@ function LoopGraph({
   );
 }
 
-function LoopSettings({ loop, busy, onSave, onDelete }) {
+function LoopSettings({ loop, busy, onSave, onDelete, onClone }) {
   const [description, setDescription] = useState(loop.description || "");
   const [maxAttempts, setMaxAttempts] = useState(String(loop.maxAttempts ?? 3));
   const [active, setActive] = useState(loop.active !== false);
   const [formError, setFormError] = useState("");
+  const [cloneName, setCloneName] = useState(`${loop.name} copy`);
+  const [cloning, setCloning] = useState(false);
 
   async function submit(event) {
     event.preventDefault();
@@ -3315,6 +3318,21 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
       max_attempts: Math.max(1, Number(maxAttempts) || 1),
       active,
     });
+  }
+
+  async function submitClone(event) {
+    event.preventDefault();
+    if (!cloneName.trim()) {
+      setFormError("A name for the copy is required.");
+      return;
+    }
+    setFormError("");
+    setCloning(true);
+    try {
+      await onClone({ name: cloneName.trim() });
+    } finally {
+      setCloning(false);
+    }
   }
 
   return (
@@ -3369,6 +3387,27 @@ function LoopSettings({ loop, busy, onSave, onDelete }) {
           </button>
           <button type="submit" className="primary" disabled={busy}>
             Apply settings
+          </button>
+        </div>
+      </form>
+      <form className="admin-form loop-clone-form" onSubmit={submitClone}>
+        <label>
+          Clone as
+          <input
+            type="text"
+            value={cloneName}
+            onChange={(event) => setCloneName(event.target.value)}
+            placeholder={`${loop.name} copy`}
+            spellCheck={false}
+          />
+        </label>
+        <div className="form-actions">
+          <button
+            type="submit"
+            className="ghost"
+            disabled={busy || cloning}
+          >
+            {cloning ? "Cloning…" : "Clone loop"}
           </button>
         </div>
       </form>
@@ -4517,6 +4556,67 @@ export default function LoopPage({
     if (remaining[0]) saveSavedLoop(apiBase, remaining[0].name);
   }
 
+  async function cloneCurrentLoop(payload) {
+    if (!selectedLoop) return false;
+    const newName = payload?.name?.trim() || "";
+    if (!newName) {
+      setError("A name for the copy is required.");
+      return false;
+    }
+    if (
+      isDirty &&
+      !window.confirm(
+        `Clone the last saved version of "${selectedLoop.name}"? Unsaved changes stay on "${selectedLoop.name}".`,
+      )
+    ) {
+      return false;
+    }
+    if (sandboxMode) {
+      const created = {
+        ...cloneLoop(selectedLoop),
+        name: newName,
+        description: selectedLoop.description || "",
+        active: selectedLoop.active !== false,
+      };
+      setLoops((prev) =>
+        [...prev.filter((l) => l.name !== created.name), created].sort((a, b) =>
+          String(a.name).localeCompare(String(b.name)),
+        ),
+      );
+      setSandboxStepsByLoop((prev) => ({
+        ...prev,
+        [created.name]: cloneSteps(orderedSteps(savedSnapshot.steps || [])),
+      }));
+      setSteps([]);
+      setLayout({});
+      setSavedSnapshot({ loop: cloneLoop(created), steps: [], layout: {} });
+      setUndoStack([]);
+      setSelectedStepKey(null);
+      setSelectedName(created.name);
+      setShowLoopSettings(false);
+      setNotice("Loop cloned in preview.");
+      return true;
+    }
+
+    const result = await runMutation(
+      () => cloneLoopOnApi(apiBase, selectedLoop.name, { name: newName }),
+      "Loop cloned.",
+    );
+    if (!result.ok || !result.value) return false;
+    const created = result.value;
+    setLoops((previous) =>
+      [...previous.filter((loop) => loop.name !== created.name), created].sort(
+        (a, b) => String(a.name).localeCompare(String(b.name)),
+      ),
+    );
+    setUndoStack([]);
+    setSelectedStepKey(null);
+    setSelectedName(created.name);
+    setShowLoopSettings(false);
+    saveSavedLoop(apiBase, created.name);
+    return true;
+  }
+
   function applyStepDraft(step, payload) {
     if (!selectedLoop) return false;
     pushUndo();
@@ -5111,6 +5211,7 @@ export default function LoopPage({
                       return ok;
                     }}
                     onDelete={() => void removeLoop()}
+                    onClone={(payload) => cloneCurrentLoop(payload)}
                   />
                 </div>
               </div>

@@ -693,6 +693,14 @@ export async function deleteLoop(base, name) {
   });
 }
 
+/** Deep-copies a loop and all its steps under a new name; runs stay on the source. */
+export async function cloneLoop(base, name, payload) {
+  return request(base, `${LOOPS}/${encodeURIComponent(name)}/clone`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function listLoopSteps(base, name) {
   return request(base, `${LOOPS}/${encodeURIComponent(name)}/steps`);
 }
