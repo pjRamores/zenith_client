@@ -1919,6 +1919,8 @@ function LoopGraph({
   onClearConnection,
   onClearSingleConnection,
   onAddAgent,
+  swapKeys,
+  onToggleSwapStep,
 }) {
   const viewportRef = useRef(null);
   const canvasRef = useRef(null);
@@ -3131,6 +3133,7 @@ function LoopGraph({
                     "loop-node",
                     `role-${roleValue(step.role)}`,
                     selectedStepKey === key ? "is-selected" : "",
+                    swapKeys.includes(key) ? "is-swap-selected" : "",
                     isEdgeSource ? "is-edge-source" : "",
                     isEdgeTarget ? "is-edge-target" : "",
                     isEdgeDimmed ? "is-edge-dimmed" : "",
@@ -3169,6 +3172,11 @@ function LoopGraph({
                   onDrop={(event) => dropOnStep(event, step)}
                   onClick={(event) => {
                     event.stopPropagation();
+                    if (event.shiftKey) {
+                      onToggleSwapStep(key);
+                      lastClickRef.current = { key: null, time: 0 };
+                      return;
+                    }
                     const now = Date.now();
                     if (
                       lastClickRef.current.key === key &&
@@ -3191,7 +3199,7 @@ function LoopGraph({
                   title={
                     inactive
                       ? "Inactive step — click to inspect"
-                      : "Click to select · Double-click to edit"
+                      : "Click to select · Shift-click to add to swap · Double-click to edit"
                   }
                   aria-label={`Step ${stepTitle(step)}. Use the drag handle to move, or drag ok or err port to connect.`}
                 >
@@ -4113,6 +4121,7 @@ export default function LoopPage({
   const [stepsLoading, setStepsLoading] = useState(false);
   const [loopRuns, setLoopRuns] = useState([]);
   const [selectedStepKey, setSelectedStepKey] = useState(null);
+  const [swapKeys, setSwapKeys] = useState([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState(null);
   const [showLoopSettings, setShowLoopSettings] = useState(false);
   const [showStepModal, setShowStepModal] = useState(false);
@@ -4403,6 +4412,7 @@ export default function LoopPage({
     }
     setSelectedStepKey(null);
     setSelectedEdgeId(null);
+    setSwapKeys([]);
     setSelectedName(name);
     setUndoStack([]);
     setError("");
@@ -4464,6 +4474,7 @@ export default function LoopPage({
       setSavedSnapshot({ loop: cloneLoop(created), steps: [], layout: {} });
       setUndoStack([]);
       setSelectedStepKey(null);
+      setSwapKeys([]);
       setSelectedName(created.name);
       setNotice("Loop created in preview.");
       return true;
@@ -4482,6 +4493,7 @@ export default function LoopPage({
     );
     setUndoStack([]);
     setSelectedStepKey(null);
+    setSwapKeys([]);
     setSelectedName(created.name);
     saveSavedLoop(apiBase, created.name);
     return true;
@@ -4517,6 +4529,7 @@ export default function LoopPage({
       const remaining = loops.filter((l) => l.name !== selectedLoop.name);
       setLoops(remaining);
       setSelectedStepKey(null);
+      setSwapKeys([]);
       setUndoStack([]);
       const nextName = remaining[0]?.name || "";
       setSelectedName(nextName);
@@ -4552,6 +4565,7 @@ export default function LoopPage({
     setSavedSnapshot({ loop: null, steps: [], layout: {} });
     setUndoStack([]);
     setSelectedStepKey(null);
+    setSwapKeys([]);
     setSelectedName(remaining[0]?.name || "");
     if (remaining[0]) saveSavedLoop(apiBase, remaining[0].name);
   }
@@ -4592,6 +4606,7 @@ export default function LoopPage({
       setSavedSnapshot({ loop: cloneLoop(created), steps: [], layout: {} });
       setUndoStack([]);
       setSelectedStepKey(null);
+      setSwapKeys([]);
       setSelectedName(created.name);
       setShowLoopSettings(false);
       setNotice("Loop cloned in preview.");
@@ -4611,10 +4626,85 @@ export default function LoopPage({
     );
     setUndoStack([]);
     setSelectedStepKey(null);
+    setSwapKeys([]);
     setSelectedName(created.name);
     setShowLoopSettings(false);
     saveSavedLoop(apiBase, created.name);
     return true;
+  }
+
+  function toggleSwapStep(key) {
+    const validSelection =
+      selectedStepKey && steps.some((step) => step.stepKey === selectedStepKey)
+        ? selectedStepKey
+        : null;
+    setSwapKeys((prev) => {
+      if (prev.includes(key)) return prev.filter((k) => k !== key);
+      const next =
+        validSelection && validSelection !== key && prev.length === 0
+          ? [validSelection, key]
+          : [...prev, key];
+      return next.length > 2 ? next.slice(next.length - 2) : next;
+    });
+    if (!validSelection) {
+      setSelectedStepKey(key);
+    }
+    setSelectedEdgeId(null);
+  }
+
+  function swapSelectedSteps() {
+    if (!selectedLoop || busy || swapKeys.length !== 2) return;
+    const [firstKey, secondKey] = swapKeys;
+    const first = steps.find((step) => step.stepKey === firstKey);
+    const second = steps.find((step) => step.stepKey === secondKey);
+    if (!first || !second) {
+      setSwapKeys([]);
+      return;
+    }
+    const firstAfter = {
+      onSuccessNext: second.onSuccessNext,
+      onErrorNext: second.onErrorNext,
+    };
+    const secondAfter = {
+      onSuccessNext: first.onSuccessNext,
+      onErrorNext: first.onErrorNext,
+    };
+    const selfRouted = [firstKey, secondKey].some(
+      (key, index) =>
+        (index === 0 ? firstAfter : secondAfter).onSuccessNext === key ||
+        (index === 0 ? firstAfter : secondAfter).onErrorNext === key,
+    );
+    if (selfRouted) {
+      setError(
+        `Cannot swap "${firstKey}" and "${secondKey}": the swap would route a step to itself.`,
+      );
+      return;
+    }
+    pushUndo();
+    setSteps((prev) =>
+      orderedSteps(
+        prev.map((step) => {
+          if (step.stepKey === firstKey) {
+            return {
+              ...step,
+              stepOrder: second.stepOrder,
+              ...firstAfter,
+            };
+          }
+          if (step.stepKey === secondKey) {
+            return {
+              ...step,
+              stepOrder: first.stepOrder,
+              ...secondAfter,
+            };
+          }
+          return step;
+        }),
+      ),
+    );
+    setSwapKeys([]);
+    setError("");
+    setNotice("Steps swapped. Click Save to apply.");
   }
 
   function applyStepDraft(step, payload) {
@@ -4657,6 +4747,7 @@ export default function LoopPage({
     if (selectedStepKey === step.stepKey) {
       setSelectedStepKey(null);
     }
+    setSwapKeys((prev) => prev.filter((k) => k !== step.stepKey));
     setError("");
     setNotice(`Removed "${stepTitle(step)}" from draft. Click Save or Undo.`);
   }
@@ -4778,6 +4869,7 @@ export default function LoopPage({
     setSelectedStepKey((prev) =>
       restoredSteps.some((s) => s.stepKey === prev) ? prev : null,
     );
+    setSwapKeys([]);
     setError("");
     setNotice("Undid last change.");
   }
@@ -4796,6 +4888,7 @@ export default function LoopPage({
     setSelectedStepKey((prev) =>
       restoredSteps.some((s) => s.stepKey === prev) ? prev : null,
     );
+    setSwapKeys([]);
     setError("");
     setNotice("Reverted all unsaved changes to last saved state.");
   }
@@ -4815,6 +4908,7 @@ export default function LoopPage({
         layout: cloneLayout(layout),
       });
       setUndoStack([]);
+      setSwapKeys([]);
       setError("");
       setNotice("All changes saved.");
       return;
@@ -4880,6 +4974,7 @@ export default function LoopPage({
         layout: cloneLayout(layout),
       });
       setUndoStack([]);
+      setSwapKeys([]);
       setNotice("All changes saved.");
     } catch (err) {
       // Keep remaining unsaved draft intact while updating baseline with what succeeded.
@@ -5023,6 +5118,20 @@ export default function LoopPage({
               >
                 Undo
               </button>
+              {swapKeys.length === 2 &&
+                swapKeys.every((key) =>
+                  steps.some((step) => step.stepKey === key),
+                ) && (
+                  <button
+                    type="button"
+                    className="mini"
+                    disabled={busy}
+                    onClick={swapSelectedSteps}
+                    title={`Swap ${swapKeys[0]} and ${swapKeys[1]}: trade order, on-success, and on-error routes`}
+                  >
+                    Swap steps
+                  </button>
+                )}
               <button
                 type="button"
                 className="mini"
@@ -5140,6 +5249,7 @@ export default function LoopPage({
                 onSelectStep={(key) => {
                   setSelectedStepKey(key);
                   setSelectedEdgeId(null);
+                  setSwapKeys([]);
                 }}
                 onSelectEdge={(edgeId) => {
                   setSelectedEdgeId(edgeId);
@@ -5148,16 +5258,20 @@ export default function LoopPage({
                 onEditStep={(key) => {
                   setSelectedStepKey(key);
                   setSelectedEdgeId(null);
+                  setSwapKeys([]);
                   setShowStepModal(true);
                 }}
                 onSelectLoop={() => {
                   setSelectedStepKey(null);
                   setSelectedEdgeId(null);
+                  setSwapKeys([]);
                 }}
                 onConnect={connectStepsDraft}
                 onClearConnection={clearConnectionDraft}
                 onClearSingleConnection={clearSingleConnectionDraft}
                 onAddAgent={addStepFromAgentDraft}
+                swapKeys={swapKeys}
+                onToggleSwapStep={toggleSwapStep}
               />
               <QuickInspector
                 loop={selectedLoop}
@@ -5168,6 +5282,7 @@ export default function LoopPage({
                 onSelectStep={(key) => {
                   setSelectedStepKey(key);
                   setSelectedEdgeId(null);
+                  setSwapKeys([]);
                 }}
                 onClearEdge={() => setSelectedEdgeId(null)}
                 onConnect={connectStepsDraft}
