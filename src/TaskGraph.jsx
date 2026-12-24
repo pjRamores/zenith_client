@@ -3,6 +3,7 @@ import {
   getGraphSnapshot,
   getTaskDetail,
   listGraphProjectSessions,
+  listLoops,
   listSessionTasks,
   listTaskResult,
   openGraphEvents,
@@ -230,6 +231,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   const [fullLoading, setFullLoading] = useState(false);
   const [fullError, setFullError] = useState("");
   const [copiedKey, setCopiedKey] = useState(null);
+  const [loopName, setLoopName] = useState(null);
   const [collapsedSections, setCollapsedSections] = useState(loadCollapsedSections);
   const [fullScreen, setFullScreen] = useState(null);
   const copyTimerRef = useRef(null);
@@ -270,11 +272,23 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
     (async () => {
       await Promise.resolve();
       if (cancelled) return;
+      setLoopName(null);
       try {
         const data = await getTaskDetail(apiBase, taskId);
         if (!cancelled) {
           setDetail(data);
           setNowMs(Date.now());
+        }
+        const loopId = data?.loop?.id;
+        if (!cancelled && loopId !== null && loopId !== undefined) {
+          try {
+            const loops = await listLoops(apiBase);
+            if (cancelled) return;
+            const match = asArray(loops).find((entry) => String(entry?.id) === String(loopId));
+            if (match?.name) setLoopName(match.name);
+          } catch {
+            // Loops catalog unavailable; the binding falls back to the numeric id.
+          }
         }
       } catch (err) {
         if (!cancelled) setError(errorText(err));
@@ -547,7 +561,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                   <dt>Loop binding</dt>
                   <dd>
                     {loop
-                      ? `${loop.id ?? ""} · run ${loop.runId ?? ""} · step ${loop.stepKey ?? ""} · attempt ${loop.attempt ?? ""}`
+                      ? `${loopName ?? loop.id ?? ""} · run ${loop.runId ?? ""} · step ${loop.stepKey ?? ""} · attempt ${loop.attempt ?? ""}`
                       : "—"}
                   </dd>
                 </div>
