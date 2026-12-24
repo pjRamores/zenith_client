@@ -3124,6 +3124,15 @@ textarea:focus-visible,
   opacity: 0.25;
 }
 
+.loop-edge-chip.is-agent-drop-active {
+  z-index: 8;
+  border-color: var(--accent);
+  border-style: dashed;
+  background: var(--accent-soft);
+  transform: translate(-50%, -50%) scale(1.16);
+  box-shadow: 0 0 0 4px var(--accent-ring), var(--shadow-md);
+}
+
 /* Sequence number badge centered along each orchestrator order link */
 .loop-edge-seq {
   position: absolute;
@@ -3168,6 +3177,16 @@ textarea:focus-visible,
 
 .loop-edge-seq.is-dimmed {
   opacity: 0.25;
+}
+
+.loop-edge-seq.is-agent-drop-active {
+  z-index: 8;
+  border-color: var(--accent);
+  border-style: dashed;
+  background: var(--accent-soft);
+  color: var(--accent);
+  transform: translate(-50%, -50%) scale(1.25);
+  box-shadow: 0 0 0 4px var(--accent-ring), var(--shadow-md);
 }
 
 .loop-orchestrator {
@@ -3674,13 +3693,15 @@ textarea:focus-visible,
   color: var(--text-secondary);
 }
 
-.inspector-route-row {
+.inspector-route-row,
+.inspector-insert-row {
   display: flex;
   gap: 6px;
   align-items: center;
 }
 
-.inspector-route-row select {
+.inspector-route-row select,
+.inspector-insert-row select {
   flex: 1;
   min-width: 0;
   border: 1px solid var(--border-strong);
@@ -3716,6 +3737,24 @@ textarea:focus-visible,
   color: var(--text-primary);
   text-align: right;
   word-break: break-all;
+}
+
+.inspector-order-dd {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inspector-order-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.inspector-order-btn {
+  padding: 1px 6px;
+  line-height: 1.25;
+  min-width: 24px;
 }
 
 .inspector-step-list {

@@ -177,6 +177,39 @@ function orderedSteps(steps) {
   return asArray(steps).slice().sort(compareSteps);
 }
 
+/** Assigns sequential 1-based stepOrder values end-to-end without mutating unchanged items. */
+function normalizeStepOrders(list) {
+  return asArray(list).map((step, index) => {
+    const nextOrder = index + 1;
+    return Number(step.stepOrder) === nextOrder
+      ? step
+      : { ...step, stepOrder: nextOrder };
+  });
+}
+
+/** Moves an existing step to a 1-based target slot and renumbers every step end-to-end. */
+function moveStepToOrder(list, stepKey, targetOrder) {
+  const sorted = orderedSteps(list);
+  const target = sorted.find((step) => step.stepKey === stepKey);
+  if (!target) return normalizeStepOrders(sorted);
+  const others = sorted.filter((step) => step.stepKey !== stepKey);
+  const desired = Number.isFinite(Number(targetOrder))
+    ? Number(targetOrder)
+    : others.length + 1;
+  const insertIndex = clamp(Math.round(desired) - 1, 0, others.length);
+  others.splice(insertIndex, 0, target);
+  return normalizeStepOrders(others);
+}
+
+/** Inserts a new step at a 0-based index and renumbers every step end-to-end. */
+function insertStepAtIndex(list, newStep, index) {
+  const sorted = orderedSteps(list);
+  const insertIndex = clamp(index, 0, sorted.length);
+  const next = sorted.slice();
+  next.splice(insertIndex, 0, newStep);
+  return normalizeStepOrders(next);
+}
+
 function roleValue(role) {
   const value = String(role || "agent").toLowerCase();
   return ROLE_LABELS[value] ? value : "agent";
@@ -1919,6 +1952,7 @@ function LoopGraph({
   onClearConnection,
   onClearSingleConnection,
   onAddAgent,
+  onInsertAgentOnEdge,
   swapKeys,
   onToggleSwapStep,
   onSwapSteps,
@@ -1950,6 +1984,7 @@ function LoopGraph({
   const [dropTarget, setDropTarget] = useState(null);
   const [dropRoute, setDropRoute] = useState("success");
   const [agentDropActive, setAgentDropActive] = useState(false);
+  const [dropEdgeId, setDropEdgeId] = useState(null);
   const [connecting, setConnecting] = useState(null);
   const [moving, setMoving] = useState(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState(null);
@@ -1985,7 +2020,7 @@ function LoopGraph({
   // Place newly created steps either at the dropped coordinates or an open slot (within the same draft batch).
   useEffect(() => {
     if (!pendingPlacement) return;
-    const { stepKey, position } = pendingPlacement;
+    const { stepKey, position, between } = pendingPlacement;
     if (!steps.some((step) => step.stepKey === stepKey)) return;
 
     if (position || Object.keys(layoutRef.current).length > 0) {
@@ -2002,8 +2037,34 @@ function LoopGraph({
           };
         }
       }
+      let computedPos = position;
+      if (!computedPos && Array.isArray(between) && between.length === 2) {
+        const fromBox =
+          between[0] === ORCHESTRATOR
+            ? boxes.orchestrator
+            : boxes.steps[between[0]];
+        const toBox = boxes.steps[between[1]];
+        if (fromBox && toBox) {
+          computedPos = {
+            x: Math.max(
+              16,
+              Math.round(
+                (fromBox.x + fromBox.w / 2 + toBox.x + toBox.w / 2) / 2 -
+                  CARD_WIDTH / 2,
+              ),
+            ),
+            y: Math.max(
+              16,
+              Math.round(
+                (fromBox.y + fromBox.h / 2 + toBox.y + toBox.h / 2) / 2 -
+                  DEFAULT_CARD_HEIGHT / 2,
+              ),
+            ),
+          };
+        }
+      }
       const nextPos =
-        position ||
+        computedPos ||
         findOpenCanvasSlot(
           seeded,
           steps.filter((s) => s.stepKey !== stepKey),
@@ -2327,17 +2388,55 @@ function LoopGraph({
     setAgentDropActive(false);
   }
 
-  function dropOnCanvas(event) {
-    if (!isAgentDragEvent(event)) return;
+  function resolveDroppedAgent(event) {
     const raw = event.dataTransfer.getData(AGENT_MIME);
     const plain = event.dataTransfer.getData("text/plain");
-    const agent =
+    return (
       raw ||
       (plain.startsWith("agent:") ? plain.slice("agent:".length) : "") ||
-      draggingAgentName;
+      draggingAgentName
+    );
+  }
+
+  function overEdgeDrop(event, edge) {
+    if (!isAgentDragEvent(event) || edge.kind === "error") return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "copy";
+    setAgentDropActive(false);
+    if (dropEdgeId !== edge.id) setDropEdgeId(edge.id);
+  }
+
+  function leaveEdgeDrop(event, edge) {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    setDropEdgeId((prev) => (prev === edge.id ? null : prev));
+  }
+
+  function dropOnEdge(event, edge) {
+    if (!isAgentDragEvent(event) || edge.kind === "error") return;
+    const agent = resolveDroppedAgent(event);
     event.preventDefault();
     event.stopPropagation();
     setAgentDropActive(false);
+    setDropEdgeId(null);
+    if (!agent) return;
+    const position =
+      Object.keys(layoutRef.current).length > 0 && edge.geom
+        ? {
+            x: Math.max(16, Math.round(edge.geom.midX - CARD_WIDTH / 2)),
+            y: Math.max(16, Math.round(edge.geom.midY - DEFAULT_CARD_HEIGHT / 2)),
+          }
+        : null;
+    onInsertAgentOnEdge?.(agent, edge, position);
+  }
+
+  function dropOnCanvas(event) {
+    if (!isAgentDragEvent(event)) return;
+    const agent = resolveDroppedAgent(event);
+    event.preventDefault();
+    event.stopPropagation();
+    setAgentDropActive(false);
+    setDropEdgeId(null);
     if (!agent) return;
 
     const canvas = canvasRef.current;
@@ -3034,6 +3133,7 @@ function LoopGraph({
             const isSelected = effectiveSelectedEdge?.id === edge.id;
             const isHovered = effectiveHoveredEdge?.id === edge.id;
             const isDimmed = hasSelectedEdge && !isSelected && !isHovered;
+            const isEdgeDrop = dropEdgeId === edge.id;
             if (edge.kind === "order" && edge.sequence != null) {
               return (
                 <button
@@ -3041,7 +3141,9 @@ function LoopGraph({
                   type="button"
                   className={`loop-edge-seq tabular ${isSelected ? "is-selected" : ""} ${
                     isHovered ? "is-hovered" : ""
-                  } ${isDimmed ? "is-dimmed" : ""}`}
+                  } ${isDimmed ? "is-dimmed" : ""} ${
+                    isEdgeDrop ? "is-agent-drop-active" : ""
+                  }`}
                   style={{
                     left: `${Math.round(edge.geom.midX)}px`,
                     top: `${Math.round(edge.geom.midY)}px`,
@@ -3050,11 +3152,14 @@ function LoopGraph({
                     event.stopPropagation();
                     onSelectEdge(isSelected ? null : edge.id);
                   }}
+                  onDragOver={(event) => overEdgeDrop(event, edge)}
+                  onDragLeave={(event) => leaveEdgeDrop(event, edge)}
+                  onDrop={(event) => dropOnEdge(event, edge)}
                   onMouseEnter={() => setHoveredEdgeId(edge.id)}
                   onMouseLeave={() =>
                     setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))
                   }
-                  title={`Click to trace Orchestrator order #${edge.sequence}: ${formatEndpointLabel(edge.to)}`}
+                  title={`Click to trace or drop an agent to insert before ${formatEndpointLabel(edge.to)} (order #${edge.sequence})`}
                   aria-label={`Trace order ${edge.sequence} to ${formatEndpointLabel(edge.to)}`}
                   aria-pressed={isSelected}
                 >
@@ -3068,11 +3173,16 @@ function LoopGraph({
                 key={`chip-${edge.id}`}
                 className={`loop-edge-chip ${edge.kind} ${isSelected ? "is-selected" : ""} ${
                   isHovered ? "is-hovered" : ""
-                } ${isDimmed ? "is-dimmed" : ""}`}
+                } ${isDimmed ? "is-dimmed" : ""} ${
+                  isEdgeDrop ? "is-agent-drop-active" : ""
+                }`}
                 style={{
                   left: `${Math.round(edge.geom.midX)}px`,
                   top: `${Math.round(edge.geom.midY)}px`,
                 }}
+                onDragOver={(event) => overEdgeDrop(event, edge)}
+                onDragLeave={(event) => leaveEdgeDrop(event, edge)}
+                onDrop={(event) => dropOnEdge(event, edge)}
                 onMouseEnter={() => setHoveredEdgeId(edge.id)}
                 onMouseLeave={() =>
                   setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))
@@ -3086,7 +3196,11 @@ function LoopGraph({
                     onSelectEdge(isSelected ? null : edge.id);
                   }}
                   aria-pressed={isSelected}
-                  title={`Click to trace ${edge.kind} route: ${formatEndpointLabel(edge.from)} → ${formatEndpointLabel(edge.to)}`}
+                  title={
+                    edge.kind === "success"
+                      ? `Click to trace or drop an agent to insert between ${formatEndpointLabel(edge.from)} → ${formatEndpointLabel(edge.to)}`
+                      : `Click to trace ${edge.kind} route: ${formatEndpointLabel(edge.from)} → ${formatEndpointLabel(edge.to)}`
+                  }
                 >
                   {edge.kind === "error" ? "err" : "ok"}
                 </button>
@@ -3896,6 +4010,7 @@ function QuickInspector({
   loop,
   step,
   steps,
+  agents,
   selectedEdge,
   swapState,
   busy,
@@ -3903,12 +4018,21 @@ function QuickInspector({
   onClearEdge,
   onSwapSteps,
   onClearSwap,
+  onMoveStepOrder,
+  onInsertAgentOnEdge,
   onConnect,
   onClearSingleConnection,
   onOpenStepModal,
   onOpenLoopSettings,
   onRemoveStep,
 }) {
+  const [insertAgentName, setInsertAgentName] = useState("");
+  const agentList = asArray(agents);
+  const effectiveInsertAgent =
+    insertAgentName && agentList.some((a) => a.name === insertAgentName)
+      ? insertAgentName
+      : agentList[0]?.name || "";
+
   if (!selectedEdge && swapState?.keys.length === 2 && swapState.first && swapState.second) {
     const { first, second } = swapState;
     return (
@@ -4047,6 +4171,34 @@ function QuickInspector({
               </button>
             </div>
           </div>
+
+          {selectedEdge.kind !== "error" && agentList.length > 0 && (
+            <div className="inspector-section">
+              <h4>Insert step on this route</h4>
+              <div className="inspector-insert-row">
+                <select
+                  aria-label="Agent to insert"
+                  value={effectiveInsertAgent}
+                  disabled={busy}
+                  onChange={(event) => setInsertAgentName(event.target.value)}
+                >
+                  {agentList.map((agent) => (
+                    <option key={agent.id ?? agent.name} value={agent.name}>
+                      {agent.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="mini"
+                  disabled={busy || !effectiveInsertAgent}
+                  onClick={() => onInsertAgentOnEdge(effectiveInsertAgent, selectedEdge)}
+                >
+                  Insert
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="form-actions">
             {selectedEdge.explicit && (
@@ -4225,7 +4377,44 @@ function QuickInspector({
         <dl className="inspector-meta">
           <div>
             <dt>Order</dt>
-            <dd className="tabular">{step.stepOrder}</dd>
+            <dd className="inspector-order-dd tabular">
+              <span>{step.stepOrder}</span>
+              <span className="inspector-order-btns" role="group" aria-label="Reorder step">
+                <button
+                  type="button"
+                  className="mini inspector-order-btn"
+                  disabled={busy || steps.findIndex((s) => s.stepKey === step.stepKey) <= 0}
+                  onClick={() =>
+                    onMoveStepOrder(
+                      step.stepKey,
+                      steps.findIndex((s) => s.stepKey === step.stepKey),
+                    )
+                  }
+                  title="Move earlier in execution order"
+                  aria-label="Move step earlier"
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  className="mini inspector-order-btn"
+                  disabled={
+                    busy ||
+                    steps.findIndex((s) => s.stepKey === step.stepKey) >= steps.length - 1
+                  }
+                  onClick={() =>
+                    onMoveStepOrder(
+                      step.stepKey,
+                      steps.findIndex((s) => s.stepKey === step.stepKey) + 2,
+                    )
+                  }
+                  title="Move later in execution order"
+                  aria-label="Move step later"
+                >
+                  ↓
+                </button>
+              </span>
+            </dd>
           </div>
           <div>
             <dt>Target</dt>
@@ -4832,40 +5021,42 @@ export default function LoopPage({
 
     pushUndo();
     setSteps((prev) =>
-      orderedSteps(
-        prev.map((step) => {
-          if (step.stepKey === firstKey) {
+      normalizeStepOrders(
+        orderedSteps(
+          prev.map((step) => {
+            if (step.stepKey === firstKey) {
+              return {
+                ...step,
+                stepOrder: second.stepOrder,
+                finalStep: Boolean(second.finalStep),
+                onSuccessNext: remapKey(second.onSuccessNext),
+                onErrorNext: remapKey(second.onErrorNext),
+              };
+            }
+            if (step.stepKey === secondKey) {
+              return {
+                ...step,
+                stepOrder: first.stepOrder,
+                finalStep: Boolean(first.finalStep),
+                onSuccessNext: remapKey(first.onSuccessNext),
+                onErrorNext: remapKey(first.onErrorNext),
+              };
+            }
+            const nextSuccess = remapKey(step.onSuccessNext);
+            const nextError = remapKey(step.onErrorNext);
+            if (
+              nextSuccess === (step.onSuccessNext || "") &&
+              nextError === (step.onErrorNext || "")
+            ) {
+              return step;
+            }
             return {
               ...step,
-              stepOrder: second.stepOrder,
-              finalStep: Boolean(second.finalStep),
-              onSuccessNext: remapKey(second.onSuccessNext),
-              onErrorNext: remapKey(second.onErrorNext),
+              onSuccessNext: nextSuccess,
+              onErrorNext: nextError,
             };
-          }
-          if (step.stepKey === secondKey) {
-            return {
-              ...step,
-              stepOrder: first.stepOrder,
-              finalStep: Boolean(first.finalStep),
-              onSuccessNext: remapKey(first.onSuccessNext),
-              onErrorNext: remapKey(first.onErrorNext),
-            };
-          }
-          const nextSuccess = remapKey(step.onSuccessNext);
-          const nextError = remapKey(step.onErrorNext);
-          if (
-            nextSuccess === (step.onSuccessNext || "") &&
-            nextError === (step.onErrorNext || "")
-          ) {
-            return step;
-          }
-          return {
-            ...step,
-            onSuccessNext: nextSuccess,
-            onErrorNext: nextError,
-          };
-        }),
+          }),
+        ),
       ),
     );
     setLayout((prev) => {
@@ -4888,6 +5079,7 @@ export default function LoopPage({
   function applyStepDraft(step, payload) {
     if (!selectedLoop) return false;
     pushUndo();
+    const orderChanged = Number(payload.step_order) !== Number(step.stepOrder);
     const updated = {
       ...step,
       name: payload.name,
@@ -4901,50 +5093,91 @@ export default function LoopPage({
       finalStep: payload.final_step,
       active: payload.active,
     };
-    setSteps((prev) =>
-      orderedSteps(
-        prev.map((c) => (c.stepKey === step.stepKey ? updated : c)),
-      ),
-    );
+    setSteps((prev) => {
+      const mapped = prev.map((c) => (c.stepKey === step.stepKey ? updated : c));
+      return orderChanged
+        ? moveStepToOrder(mapped, step.stepKey, payload.step_order)
+        : orderedSteps(mapped);
+    });
     setError("");
-    setNotice("Staged step changes. Click Save to apply.");
+    setNotice(
+      orderChanged
+        ? `Moved "${stepTitle(updated)}" and renumbered workflow order. Click Save to apply.`
+        : "Staged step changes. Click Save to apply.",
+    );
     return true;
+  }
+
+  function moveStepOrderDraft(stepKey, targetOrder) {
+    if (!selectedLoop || busy) return;
+    const step = steps.find((s) => s.stepKey === stepKey);
+    if (!step) return;
+    pushUndo();
+    setSteps((prev) => moveStepToOrder(prev, stepKey, targetOrder));
+    setError("");
+    setNotice(
+      `Moved "${stepTitle(step)}" to position ${clamp(Math.round(targetOrder), 1, steps.length)} and renumbered order. Click Save to apply.`,
+    );
   }
 
   function removeStepDraft(step) {
     if (!selectedLoop || busy) return;
     pushUndo();
-    setSteps((prev) => prev.filter((c) => c.stepKey !== step.stepKey));
-    if (Object.prototype.hasOwnProperty.call(layout, step.stepKey)) {
+    const deletedKey = step.stepKey;
+    const successBridge = step.onSuccessNext || "";
+    const errorBridge = step.onErrorNext || "";
+    // Bridge incoming routes through the deleted step (avoiding self-loops) and renumber 1..N.
+    setSteps((prev) =>
+      normalizeStepOrders(
+        orderedSteps(
+          prev
+            .filter((c) => c.stepKey !== deletedKey)
+            .map((c) => {
+              let changed = false;
+              let nextSuccess = c.onSuccessNext || "";
+              let nextError = c.onErrorNext || "";
+              if (nextSuccess === deletedKey) {
+                nextSuccess = successBridge && successBridge !== c.stepKey ? successBridge : "";
+                changed = true;
+              }
+              if (nextError === deletedKey) {
+                nextError = errorBridge && errorBridge !== c.stepKey ? errorBridge : "";
+                changed = true;
+              }
+              return changed
+                ? { ...c, onSuccessNext: nextSuccess, onErrorNext: nextError }
+                : c;
+            }),
+        ),
+      ),
+    );
+    if (Object.prototype.hasOwnProperty.call(layout, deletedKey)) {
       setLayout((prev) => {
         const next = { ...prev };
-        delete next[step.stepKey];
+        delete next[deletedKey];
         return next;
       });
     }
-    if (selectedStepKey === step.stepKey) {
+    if (selectedStepKey === deletedKey) {
       setSelectedStepKey(null);
     }
-    setSwapKeys((prev) => prev.filter((k) => k !== step.stepKey));
+    setSwapKeys((prev) => prev.filter((k) => k !== deletedKey));
     setError("");
-    setNotice(`Removed "${stepTitle(step)}" from draft. Click Save or Undo.`);
+    setNotice(
+      `Removed "${stepTitle(step)}" and renumbered remaining steps. Click Save or Undo.`,
+    );
   }
 
   function addStepFromAgentDraft(agentName, position = null) {
     if (!selectedLoop || busy) return;
     pushUndo();
-    const order =
-      steps.reduce(
-        (highest, step) => Math.max(highest, Number(step.stepOrder) || 0),
-        0,
-      ) + 1;
     const key = uniqueStepKey(agentName, steps);
     const created = {
       stepKey: key,
       name: stepTitleFor(agentName),
       agentName,
       role: "agent",
-      stepOrder: order,
+      stepOrder: steps.length + 1,
       instructionPrompt: "",
       outputPolicyPrompt: "",
       onSuccessNext: "",
@@ -4953,10 +5186,64 @@ export default function LoopPage({
       active: true,
     };
     setPendingPlacement({ stepKey: created.stepKey, position });
-    setSteps((prev) => orderedSteps([...prev, created]));
+    setSteps((prev) => insertStepAtIndex(prev, created, prev.length));
     setSelectedStepKey(created.stepKey);
+    setSelectedEdgeId(null);
+    setSwapKeys([]);
     setError("");
     setNotice(`${agentName} added to draft. Click Save to apply.`);
+  }
+
+  function insertStepOnEdgeDraft(agentName, edge, position = null) {
+    if (!selectedLoop || busy || !edge || edge.kind === "error") return;
+    const sorted = orderedSteps(steps);
+    const fromIdx =
+      edge.from === ORCHESTRATOR
+        ? -1
+        : sorted.findIndex((s) => s.stepKey === edge.from);
+    const toIdx = sorted.findIndex((s) => s.stepKey === edge.to);
+    if (toIdx === -1) {
+      addStepFromAgentDraft(agentName, position);
+      return;
+    }
+    const insertIndex =
+      edge.kind === "success" && fromIdx !== -1 ? fromIdx + 1 : toIdx;
+    const key = uniqueStepKey(agentName, sorted);
+    const created = {
+      stepKey: key,
+      name: stepTitleFor(agentName),
+      agentName,
+      role: "agent",
+      stepOrder: insertIndex + 1,
+      instructionPrompt: "",
+      outputPolicyPrompt: "",
+      onSuccessNext: edge.kind === "success" ? edge.to : "",
+      onErrorNext: "",
+      finalStep: false,
+      active: true,
+    };
+    pushUndo();
+    setPendingPlacement({
+      stepKey: created.stepKey,
+      position,
+      between: position ? null : [edge.from, edge.to],
+    });
+    setSteps((prev) => {
+      const updated =
+        edge.kind === "success"
+          ? prev.map((c) =>
+              c.stepKey === edge.from ? { ...c, onSuccessNext: key } : c,
+            )
+          : prev;
+      return insertStepAtIndex(updated, created, insertIndex);
+    });
+    setSelectedStepKey(created.stepKey);
+    setSelectedEdgeId(null);
+    setSwapKeys([]);
+    setError("");
+    setNotice(
+      `Inserted ${agentName} at step ${insertIndex + 1} and renumbered workflow order. Click Save to apply.`,
+    );
   }
 
   function connectStepsDraft(sourceKey, targetKey, route) {
@@ -5434,6 +5721,7 @@ export default function LoopPage({
                 onClearConnection={clearConnectionDraft}
                 onClearSingleConnection={clearSingleConnectionDraft}
                 onAddAgent={addStepFromAgentDraft}
+                onInsertAgentOnEdge={insertStepOnEdgeDraft}
                 swapKeys={swapKeys}
                 onToggleSwapStep={toggleSwapStep}
                 onSwapSteps={swapSelectedSteps}
@@ -5443,6 +5731,7 @@ export default function LoopPage({
                 loop={selectedLoop}
                 step={selectedStep}
                 steps={steps}
+                agents={agents}
                 selectedEdge={selectedEdge}
                 swapState={getSwapState(steps, swapKeys)}
                 busy={busy}
@@ -5454,6 +5743,8 @@ export default function LoopPage({
                 onClearEdge={() => setSelectedEdgeId(null)}
                 onSwapSteps={swapSelectedSteps}
                 onClearSwap={() => setSwapKeys([])}
+                onMoveStepOrder={moveStepOrderDraft}
+                onInsertAgentOnEdge={insertStepOnEdgeDraft}
                 onConnect={connectStepsDraft}
                 onClearSingleConnection={clearSingleConnectionDraft}
                 onOpenStepModal={() => setShowStepModal(true)}
