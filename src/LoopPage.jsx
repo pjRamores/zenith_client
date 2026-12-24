@@ -4416,14 +4416,6 @@ function QuickInspector({
               </span>
             </dd>
           </div>
-          <div>
-            <dt>Target</dt>
-            <dd className="mono">{step.targetFile || "—"}</dd>
-          </div>
-          <div>
-            <dt>Spec</dt>
-            <dd className="mono">{step.specFile || "—"}</dd>
-          </div>
         </dl>
 
         <div className="form-actions">
