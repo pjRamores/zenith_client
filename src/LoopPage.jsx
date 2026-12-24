@@ -2681,14 +2681,9 @@ function LoopGraph({
               </button>
             </div>
           ) : swapState.keys.length > 0 ? (
-            <div
-              className={`loop-trace-banner loop-swap-banner${swapState.conflict ? " is-conflict" : ""}`}
-              role="status"
-            >
+            <div className="loop-trace-banner loop-swap-banner" role="status">
               <span className="loop-trace-badge">
-                {swapState.conflict
-                  ? "Conflict"
-                  : `Swap ${swapState.keys.length}/2`}
+                {`Swap ${swapState.keys.length}/2`}
               </span>
               <span className="loop-trace-path">
                 {swapState.keys.length === 1 ? (
@@ -2708,12 +2703,9 @@ function LoopGraph({
                 <button
                   type="button"
                   className="loop-swap-action"
-                  disabled={busy || Boolean(swapState.conflict)}
+                  disabled={busy}
                   onClick={onSwapSteps}
-                  title={
-                    swapState.conflict ||
-                    "Trade order, on-success, and on-error routes between these two steps"
-                  }
+                  title="Swap card positions and trade order, final flag, and routes to preserve the workflow"
                 >
                   Swap steps
                 </button>
@@ -3889,23 +3881,15 @@ function getSwapState(steps, swapKeys) {
         ? steps.find((step) => step.stepKey === validKeys[0]) || null
         : null,
       second: null,
-      conflict: null,
     };
   }
   const [firstKey, secondKey] = validKeys;
   const first = steps.find((step) => step.stepKey === firstKey) || null;
   const second = steps.find((step) => step.stepKey === secondKey) || null;
   if (!first || !second) {
-    return { keys: [], first: null, second: null, conflict: null };
+    return { keys: [], first: null, second: null };
   }
-  const conflict =
-    second.onSuccessNext === firstKey ||
-    second.onErrorNext === firstKey ||
-    first.onSuccessNext === secondKey ||
-    first.onErrorNext === secondKey
-      ? `Cannot swap "${firstKey}" and "${secondKey}": swapping would route a step to itself.`
-      : null;
-  return { keys: validKeys, first, second, conflict };
+  return { keys: validKeys, first, second };
 }
 
 function QuickInspector({
@@ -3926,18 +3910,18 @@ function QuickInspector({
   onRemoveStep,
 }) {
   if (!selectedEdge && swapState?.keys.length === 2 && swapState.first && swapState.second) {
-    const { first, second, conflict } = swapState;
+    const { first, second } = swapState;
     return (
       <aside className="loop-inspector" aria-label="Swap steps inspector">
         <div className="loop-inspector-card">
           <div className="card-head">
             <h3>Swap steps</h3>
-            <span className={`loop-trace-badge ${conflict ? "kind-error" : "kind-success"}`}>
-              {conflict ? "Conflict" : "2 selected"}
-            </span>
+            <span className="loop-trace-badge kind-success">2 selected</span>
           </div>
           <p className="inspector-desc">
-            Trades execution order, on-success, and on-error routes between these two steps.
+            Moves both cards into each other&apos;s position and swaps order,
+            final flag, and routes (including incoming links) to preserve the
+            workflow.
           </p>
 
           <div className="inspector-trace-flow">
@@ -3947,6 +3931,7 @@ function QuickInspector({
                 <strong>{stepTitle(first)}</strong>
                 <span className="muted mono tabular">
                   #{first.stepKey} · order {first.stepOrder}
+                  {first.finalStep ? " · final" : ""}
                 </span>
                 <span className="muted mono">
                   ok → {first.onSuccessNext || "order"} · err → {first.onErrorNext || "retry"}
@@ -3964,6 +3949,7 @@ function QuickInspector({
                 <strong>{stepTitle(second)}</strong>
                 <span className="muted mono tabular">
                   #{second.stepKey} · order {second.stepOrder}
+                  {second.finalStep ? " · final" : ""}
                 </span>
                 <span className="muted mono">
                   ok → {second.onSuccessNext || "order"} · err → {second.onErrorNext || "retry"}
@@ -3972,12 +3958,6 @@ function QuickInspector({
             </div>
           </div>
 
-          {conflict && (
-            <p className="error" role="alert">
-              {conflict}
-            </p>
-          )}
-
           <div className="form-actions">
             <button type="button" className="mini" onClick={onClearSwap}>
               Cancel
@@ -3985,7 +3965,7 @@ function QuickInspector({
             <button
               type="button"
               className="primary"
-              disabled={busy || Boolean(conflict)}
+              disabled={busy}
               onClick={onSwapSteps}
             >
               Swap steps
@@ -4836,24 +4816,20 @@ export default function LoopPage({
 
   function swapSelectedSteps() {
     if (!selectedLoop || busy) return;
-    const { keys, first, second, conflict } = getSwapState(steps, swapKeys);
+    const { keys, first, second } = getSwapState(steps, swapKeys);
     if (keys.length !== 2 || !first || !second) {
       setSwapKeys([]);
       return;
     }
-    if (conflict) {
-      setError(conflict);
-      return;
-    }
     const [firstKey, secondKey] = keys;
-    const firstAfter = {
-      onSuccessNext: second.onSuccessNext,
-      onErrorNext: second.onErrorNext,
+    // Bijection that keeps every arrow anchored to its workflow slot after the two cards swap places.
+    const remapKey = (targetKey) => {
+      if (!targetKey) return "";
+      if (targetKey === firstKey) return secondKey;
+      if (targetKey === secondKey) return firstKey;
+      return targetKey;
     };
-    const secondAfter = {
-      onSuccessNext: first.onSuccessNext,
-      onErrorNext: first.onErrorNext,
-    };
+
     pushUndo();
     setSteps((prev) =>
       orderedSteps(
@@ -4862,23 +4838,51 @@ export default function LoopPage({
             return {
               ...step,
               stepOrder: second.stepOrder,
-              ...firstAfter,
+              finalStep: Boolean(second.finalStep),
+              onSuccessNext: remapKey(second.onSuccessNext),
+              onErrorNext: remapKey(second.onErrorNext),
             };
           }
           if (step.stepKey === secondKey) {
             return {
               ...step,
               stepOrder: first.stepOrder,
-              ...secondAfter,
+              finalStep: Boolean(first.finalStep),
+              onSuccessNext: remapKey(first.onSuccessNext),
+              onErrorNext: remapKey(first.onErrorNext),
             };
           }
-          return step;
+          const nextSuccess = remapKey(step.onSuccessNext);
+          const nextError = remapKey(step.onErrorNext);
+          if (
+            nextSuccess === (step.onSuccessNext || "") &&
+            nextError === (step.onErrorNext || "")
+          ) {
+            return step;
+          }
+          return {
+            ...step,
+            onSuccessNext: nextSuccess,
+            onErrorNext: nextError,
+          };
         }),
       ),
     );
+    setLayout((prev) => {
+      if (Object.keys(prev).length === 0) return prev;
+      const firstPos = prev[firstKey] ? { ...prev[firstKey] } : { x: 24, y: 160 };
+      const secondPos = prev[secondKey] ? { ...prev[secondKey] } : { x: 24, y: 160 };
+      return {
+        ...prev,
+        [firstKey]: secondPos,
+        [secondKey]: firstPos,
+      };
+    });
     setSwapKeys([]);
     setError("");
-    setNotice("Steps swapped. Click Save to apply.");
+    setNotice(
+      `Swapped "${stepTitle(first)}" and "${stepTitle(second)}" while preserving the workflow. Click Save to apply.`,
+    );
   }
 
   function applyStepDraft(step, payload) {

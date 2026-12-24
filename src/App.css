@@ -2911,16 +2911,6 @@ textarea:focus-visible,
   border: 1px solid var(--accent-border);
 }
 
-.loop-swap-banner.is-conflict {
-  border-color: var(--danger-border);
-}
-
-.loop-swap-banner.is-conflict .loop-trace-badge {
-  background: var(--danger-soft);
-  color: var(--danger);
-  border: 1px solid var(--danger-border);
-}
-
 .loop-swap-action {
   border: 1px solid var(--accent);
   background: var(--accent);
