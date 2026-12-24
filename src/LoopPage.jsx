@@ -1921,6 +1921,8 @@ function LoopGraph({
   onAddAgent,
   swapKeys,
   onToggleSwapStep,
+  onSwapSteps,
+  onClearSwap,
 }) {
   const viewportRef = useRef(null);
   const canvasRef = useRef(null);
@@ -1962,10 +1964,12 @@ function LoopGraph({
   }
 
   useEffect(() => {
-    if (!isFullscreen && !selectedEdgeId) return undefined;
+    if (!isFullscreen && !selectedEdgeId && swapKeys.length === 0) return undefined;
     function onKeyDown(event) {
       if (event.key === "Escape") {
-        if (selectedEdgeId) {
+        if (swapKeys.length > 0) {
+          onClearSwap?.();
+        } else if (selectedEdgeId) {
           onSelectEdge(null);
         } else if (isFullscreen) {
           setIsFullscreen(false);
@@ -1974,7 +1978,7 @@ function LoopGraph({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isFullscreen, selectedEdgeId, onSelectEdge]);
+  }, [isFullscreen, selectedEdgeId, swapKeys.length, onSelectEdge, onClearSwap]);
 
   const hasLayout = Object.keys(layout).length > 0;
 
@@ -2635,6 +2639,8 @@ function LoopGraph({
     return score(a) - score(b);
   });
 
+  const swapState = getSwapState(steps, swapKeys);
+
   function handleCanvasBackgroundClick(event) {
     if (
       event.target.closest(
@@ -2644,6 +2650,7 @@ function LoopGraph({
       return;
     }
     if (selectedEdgeId) onSelectEdge(null);
+    if (swapState.keys.length > 0) onClearSwap?.();
   }
 
   return (
@@ -2673,14 +2680,65 @@ function LoopGraph({
                 Clear
               </button>
             </div>
+          ) : swapState.keys.length > 0 ? (
+            <div
+              className={`loop-trace-banner loop-swap-banner${swapState.conflict ? " is-conflict" : ""}`}
+              role="status"
+            >
+              <span className="loop-trace-badge">
+                {swapState.conflict
+                  ? "Conflict"
+                  : `Swap ${swapState.keys.length}/2`}
+              </span>
+              <span className="loop-trace-path">
+                {swapState.keys.length === 1 ? (
+                  <>
+                    <strong>{stepTitle(swapState.first)}</strong>
+                    <span className="muted"> · Shift-click another step</span>
+                  </>
+                ) : (
+                  <>
+                    <strong>{stepTitle(swapState.first)}</strong>
+                    <span aria-hidden="true"> ⇄ </span>
+                    <strong>{stepTitle(swapState.second)}</strong>
+                  </>
+                )}
+              </span>
+              {swapState.keys.length === 2 && (
+                <button
+                  type="button"
+                  className="loop-swap-action"
+                  disabled={busy || Boolean(swapState.conflict)}
+                  onClick={onSwapSteps}
+                  title={
+                    swapState.conflict ||
+                    "Trade order, on-success, and on-error routes between these two steps"
+                  }
+                >
+                  Swap steps
+                </button>
+              )}
+              <button
+                type="button"
+                className="loop-trace-clear"
+                onClick={onClearSwap}
+                title="Cancel swap selection (Esc)"
+              >
+                Cancel
+              </button>
+            </div>
           ) : (
             <>
               <span>
-                Click any connector to <strong>trace</strong>
+                Shift-click 2 to <strong>swap</strong>
               </span>
               <span className="loop-sep" aria-hidden="true">·</span>
               <span>
-                Drag <strong>ok →</strong> or <strong>err →</strong> to wire
+                Click connector to <strong>trace</strong>
+              </span>
+              <span className="loop-sep" aria-hidden="true">·</span>
+              <span>
+                Drag <strong>ok →</strong> / <strong>err →</strong>
               </span>
               <span className="loop-sep" aria-hidden="true">·</span>
               <span>Drag <strong>⠿</strong> to move</span>
@@ -3120,6 +3178,9 @@ function LoopGraph({
               const isEdgeTarget = highlightedEdge?.to === key;
               const isEdgeDimmed =
                 hasSelectedEdge && !isEdgeSource && !isEdgeTarget;
+              const swapIndex = swapState.keys.indexOf(key);
+              const isSwapSelected = swapIndex !== -1;
+              const isSwapDimmed = swapState.keys.length > 0 && !isSwapSelected;
               return (
                 <article
                   key={key}
@@ -3133,7 +3194,8 @@ function LoopGraph({
                     "loop-node",
                     `role-${roleValue(step.role)}`,
                     selectedStepKey === key ? "is-selected" : "",
-                    swapKeys.includes(key) ? "is-swap-selected" : "",
+                    isSwapSelected ? "is-swap-selected" : "",
+                    isSwapDimmed ? "is-swap-dimmed" : "",
                     isEdgeSource ? "is-edge-source" : "",
                     isEdgeTarget ? "is-edge-target" : "",
                     isEdgeDimmed ? "is-edge-dimmed" : "",
@@ -3170,9 +3232,14 @@ function LoopGraph({
                   onDragOver={(event) => overStep(event, step)}
                   onDragLeave={(event) => leaveStep(event, step)}
                   onDrop={(event) => dropOnStep(event, step)}
+                  onMouseDown={(event) => {
+                    // Prevent browser range text selection on Shift-click.
+                    if (event.shiftKey) event.preventDefault();
+                  }}
                   onClick={(event) => {
                     event.stopPropagation();
                     if (event.shiftKey) {
+                      window.getSelection?.()?.removeAllRanges();
                       onToggleSwapStep(key);
                       lastClickRef.current = { key: null, time: 0 };
                       return;
@@ -3192,24 +3259,30 @@ function LoopGraph({
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
-                      onSelectStep(key);
+                      if (event.shiftKey) onToggleSwapStep(key);
+                      else onSelectStep(key);
                     }
                   }}
                   tabIndex={0}
                   title={
                     inactive
-                      ? "Inactive step — click to inspect"
-                      : "Click to select · Shift-click to add to swap · Double-click to edit"
+                      ? "Inactive step — click to inspect · Shift-click to swap"
+                      : isSwapSelected
+                        ? `Swap slot ${swapIndex + 1} — Shift-click to remove`
+                        : "Click to select · Shift-click to swap · Double-click to edit"
                   }
-                  aria-label={`Step ${stepTitle(step)}. Use the drag handle to move, or drag ok or err port to connect.`}
+                  aria-pressed={isSwapSelected ? true : undefined}
+                  aria-label={`Step ${stepTitle(step)}${isSwapSelected ? `, selected for swap slot ${swapIndex + 1}` : ""}. Use the drag handle to move, Shift-click to swap, or drag ok or err port to connect.`}
                 >
                   <header className="loop-node-head">
                     <span className={`loop-role role-${roleValue(step.role)}`}>
                       {roleLabel(step.role)}
                     </span>
-                    {selectedStepKey === key && (
+                    {isSwapSelected ? (
+                      <span className="loop-swap-tag">Swap {swapIndex + 1}</span>
+                    ) : selectedStepKey === key ? (
                       <span className="loop-selected-tag">Selected</span>
-                    )}
+                    ) : null}
                     {isEdgeSource && (
                       <span className="loop-trace-endpoint-tag from">From</span>
                     )}
@@ -3805,20 +3878,124 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, apiBase, o
   );
 }
 
+function getSwapState(steps, swapKeys) {
+  const validKeys = asArray(swapKeys).filter((key) =>
+    steps.some((step) => step.stepKey === key),
+  );
+  if (validKeys.length !== 2) {
+    return {
+      keys: validKeys,
+      first: validKeys[0]
+        ? steps.find((step) => step.stepKey === validKeys[0]) || null
+        : null,
+      second: null,
+      conflict: null,
+    };
+  }
+  const [firstKey, secondKey] = validKeys;
+  const first = steps.find((step) => step.stepKey === firstKey) || null;
+  const second = steps.find((step) => step.stepKey === secondKey) || null;
+  if (!first || !second) {
+    return { keys: [], first: null, second: null, conflict: null };
+  }
+  const conflict =
+    second.onSuccessNext === firstKey ||
+    second.onErrorNext === firstKey ||
+    first.onSuccessNext === secondKey ||
+    first.onErrorNext === secondKey
+      ? `Cannot swap "${firstKey}" and "${secondKey}": swapping would route a step to itself.`
+      : null;
+  return { keys: validKeys, first, second, conflict };
+}
+
 function QuickInspector({
   loop,
   step,
   steps,
   selectedEdge,
+  swapState,
   busy,
   onSelectStep,
   onClearEdge,
+  onSwapSteps,
+  onClearSwap,
   onConnect,
   onClearSingleConnection,
   onOpenStepModal,
   onOpenLoopSettings,
   onRemoveStep,
 }) {
+  if (!selectedEdge && swapState?.keys.length === 2 && swapState.first && swapState.second) {
+    const { first, second, conflict } = swapState;
+    return (
+      <aside className="loop-inspector" aria-label="Swap steps inspector">
+        <div className="loop-inspector-card">
+          <div className="card-head">
+            <h3>Swap steps</h3>
+            <span className={`loop-trace-badge ${conflict ? "kind-error" : "kind-success"}`}>
+              {conflict ? "Conflict" : "2 selected"}
+            </span>
+          </div>
+          <p className="inspector-desc">
+            Trades execution order, on-success, and on-error routes between these two steps.
+          </p>
+
+          <div className="inspector-trace-flow">
+            <div className="inspector-trace-node">
+              <span className="inspector-trace-role">Slot 1</span>
+              <div className="inspector-trace-static">
+                <strong>{stepTitle(first)}</strong>
+                <span className="muted mono tabular">
+                  #{first.stepKey} · order {first.stepOrder}
+                </span>
+                <span className="muted mono">
+                  ok → {first.onSuccessNext || "order"} · err → {first.onErrorNext || "retry"}
+                </span>
+              </div>
+            </div>
+
+            <div className="inspector-trace-arrow" aria-hidden="true">
+              ⇄
+            </div>
+
+            <div className="inspector-trace-node">
+              <span className="inspector-trace-role">Slot 2</span>
+              <div className="inspector-trace-static">
+                <strong>{stepTitle(second)}</strong>
+                <span className="muted mono tabular">
+                  #{second.stepKey} · order {second.stepOrder}
+                </span>
+                <span className="muted mono">
+                  ok → {second.onSuccessNext || "order"} · err → {second.onErrorNext || "retry"}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {conflict && (
+            <p className="error" role="alert">
+              {conflict}
+            </p>
+          )}
+
+          <div className="form-actions">
+            <button type="button" className="mini" onClick={onClearSwap}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || Boolean(conflict)}
+              onClick={onSwapSteps}
+            >
+              Swap steps
+            </button>
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
   if (selectedEdge) {
     const sourceStep =
       selectedEdge.from === ORCHESTRATOR
@@ -4634,33 +4811,41 @@ export default function LoopPage({
   }
 
   function toggleSwapStep(key) {
+    const validSwap = swapKeys.filter((k) =>
+      steps.some((step) => step.stepKey === k),
+    );
     const validSelection =
       selectedStepKey && steps.some((step) => step.stepKey === selectedStepKey)
         ? selectedStepKey
         : null;
-    setSwapKeys((prev) => {
-      if (prev.includes(key)) return prev.filter((k) => k !== key);
-      const next =
-        validSelection && validSelection !== key && prev.length === 0
-          ? [validSelection, key]
-          : [...prev, key];
-      return next.length > 2 ? next.slice(next.length - 2) : next;
-    });
-    if (!validSelection) {
-      setSelectedStepKey(key);
+    let next;
+    if (validSwap.includes(key)) {
+      next = validSwap.filter((k) => k !== key);
+      if (next.length === 0 && selectedStepKey === key) {
+        setSelectedStepKey(null);
+      }
+    } else if (validSwap.length === 0 && validSelection && validSelection !== key) {
+      next = [validSelection, key];
+    } else {
+      const combined = [...validSwap, key];
+      next = combined.length > 2 ? combined.slice(combined.length - 2) : combined;
     }
+    setSwapKeys(next);
     setSelectedEdgeId(null);
   }
 
   function swapSelectedSteps() {
-    if (!selectedLoop || busy || swapKeys.length !== 2) return;
-    const [firstKey, secondKey] = swapKeys;
-    const first = steps.find((step) => step.stepKey === firstKey);
-    const second = steps.find((step) => step.stepKey === secondKey);
-    if (!first || !second) {
+    if (!selectedLoop || busy) return;
+    const { keys, first, second, conflict } = getSwapState(steps, swapKeys);
+    if (keys.length !== 2 || !first || !second) {
       setSwapKeys([]);
       return;
     }
+    if (conflict) {
+      setError(conflict);
+      return;
+    }
+    const [firstKey, secondKey] = keys;
     const firstAfter = {
       onSuccessNext: second.onSuccessNext,
       onErrorNext: second.onErrorNext,
@@ -4669,17 +4854,6 @@ export default function LoopPage({
       onSuccessNext: first.onSuccessNext,
       onErrorNext: first.onErrorNext,
     };
-    const selfRouted = [firstKey, secondKey].some(
-      (key, index) =>
-        (index === 0 ? firstAfter : secondAfter).onSuccessNext === key ||
-        (index === 0 ? firstAfter : secondAfter).onErrorNext === key,
-    );
-    if (selfRouted) {
-      setError(
-        `Cannot swap "${firstKey}" and "${secondKey}": the swap would route a step to itself.`,
-      );
-      return;
-    }
     pushUndo();
     setSteps((prev) =>
       orderedSteps(
@@ -5037,8 +5211,8 @@ export default function LoopPage({
             Orchestrator order
           </p>
           <p className="loop-legend-hint">
-            Drag ports (ok → / err →) or cards to wire routes · Shift-drag for
-            error · Drag ⠿ to reposition
+            Shift-click two steps to swap · Drag ports (ok → / err →) or cards
+            to wire · Shift-drag for error · Drag ⠿ to reposition
           </p>
         </div>
         <p className={`side-note admin-health health-${health.state}`}>
@@ -5118,20 +5292,6 @@ export default function LoopPage({
               >
                 Undo
               </button>
-              {swapKeys.length === 2 &&
-                swapKeys.every((key) =>
-                  steps.some((step) => step.stepKey === key),
-                ) && (
-                  <button
-                    type="button"
-                    className="mini"
-                    disabled={busy}
-                    onClick={swapSelectedSteps}
-                    title={`Swap ${swapKeys[0]} and ${swapKeys[1]}: trade order, on-success, and on-error routes`}
-                  >
-                    Swap steps
-                  </button>
-                )}
               <button
                 type="button"
                 className="mini"
@@ -5272,12 +5432,15 @@ export default function LoopPage({
                 onAddAgent={addStepFromAgentDraft}
                 swapKeys={swapKeys}
                 onToggleSwapStep={toggleSwapStep}
+                onSwapSteps={swapSelectedSteps}
+                onClearSwap={() => setSwapKeys([])}
               />
               <QuickInspector
                 loop={selectedLoop}
                 step={selectedStep}
                 steps={steps}
                 selectedEdge={selectedEdge}
+                swapState={getSwapState(steps, swapKeys)}
                 busy={busy}
                 onSelectStep={(key) => {
                   setSelectedStepKey(key);
@@ -5285,6 +5448,8 @@ export default function LoopPage({
                   setSwapKeys([]);
                 }}
                 onClearEdge={() => setSelectedEdgeId(null)}
+                onSwapSteps={swapSelectedSteps}
+                onClearSwap={() => setSwapKeys([])}
                 onConnect={connectStepsDraft}
                 onClearSingleConnection={clearSingleConnectionDraft}
                 onOpenStepModal={() => setShowStepModal(true)}
