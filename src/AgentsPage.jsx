@@ -93,7 +93,7 @@ const SECTIONS = [
     label: "Agents",
     title: "Agents",
     description:
-      "Spring @Agent beans discovered at startup. Edit prompts, activation, the priority LLM chain, and attached skills used at runtime.",
+      "Agents live in the registry, each mapping a name to an orchestrator bean. Edit prompts, activation, the priority LLM chain, and attached skills used at runtime.",
   },
 ];
 
@@ -1539,10 +1539,10 @@ export default function AgentsPage({
     if (agents.length === 0) {
       return (
         <div className="admin-empty-card">
-          <h3>No agents discovered</h3>
+          <h3>No agents registered</h3>
           <p className="muted">
-            Agents are registered automatically from Spring @Agent beans at
-            startup.
+            Agents live in the agents registry, each mapping a name to an
+            orchestrator bean validated at startup.
           </p>
         </div>
       );
