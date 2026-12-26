@@ -34,13 +34,37 @@ import {
 
 const AGENTS_SELECTION_KEY = "zenith:agents-selection";
 
+const STATUS_FILTERS = new Set(["all", "active", "inactive"]);
+
+function normalizeStatusFilter(value) {
+  return STATUS_FILTERS.has(value) ? value : "all";
+}
+
+function normalizeQuery(value) {
+  return typeof value === "string" ? value : "";
+}
+
 function loadSavedAgentsSelection(base) {
   try {
     const saved = JSON.parse(window.localStorage.getItem(AGENTS_SELECTION_KEY));
     if (!saved || saved.base !== (base || "").trim().replace(/\/$/, "")) return null;
+    const filters =
+      saved.filters && typeof saved.filters === "object" ? saved.filters : {};
     return {
       section: typeof saved.section === "string" ? saved.section : null,
       agentId: saved.agentId ?? null,
+      filters: {
+        agentQuery: normalizeQuery(filters.agentQuery),
+        agentStatusFilter: normalizeStatusFilter(filters.agentStatusFilter),
+        skillQuery: normalizeQuery(filters.skillQuery),
+        skillStatusFilter: normalizeStatusFilter(filters.skillStatusFilter),
+        providerQuery: normalizeQuery(filters.providerQuery),
+        modelQuery: normalizeQuery(filters.modelQuery),
+        instanceQuery: normalizeQuery(filters.instanceQuery),
+        instanceStatusFilter: normalizeStatusFilter(
+          filters.instanceStatusFilter,
+        ),
+      },
     };
   } catch {
     return null;
@@ -1304,12 +1328,13 @@ export default function AgentsPage({
   health,
   sidebarCollapsed = false,
 }) {
-  const [section, setSection] = useState(() => {
-    const saved = loadSavedAgentsSelection(apiBase);
-    return saved?.section && SECTIONS.some((item) => item.id === saved.section)
-      ? saved.section
-      : "agents";
-  });
+  const [initialSaved] = useState(() => loadSavedAgentsSelection(apiBase));
+  const [section, setSection] = useState(() =>
+    initialSaved?.section &&
+    SECTIONS.some((item) => item.id === initialSaved.section)
+      ? initialSaved.section
+      : "agents",
+  );
   const [providers, setProviders] = useState([]);
   const [models, setModels] = useState([]);
   const [instances, setInstances] = useState([]);
@@ -1323,8 +1348,41 @@ export default function AgentsPage({
   const [busy, setBusy] = useState(false);
 
   const [selectedAgentId, setSelectedAgentId] = useState(
-    () => loadSavedAgentsSelection(apiBase)?.agentId ?? null,
+    () => initialSaved?.agentId ?? null,
   );
+  const [historyAgentId, setHistoryAgentId] = useState(null);
+  const [agentQuery, setAgentQuery] = useState(
+    () => initialSaved?.filters.agentQuery ?? "",
+  );
+  const [agentStatusFilter, setAgentStatusFilter] = useState(
+    () => initialSaved?.filters.agentStatusFilter ?? "all",
+  );
+
+  const [skillQuery, setSkillQuery] = useState(
+    () => initialSaved?.filters.skillQuery ?? "",
+  );
+  const [skillStatusFilter, setSkillStatusFilter] = useState(
+    () => initialSaved?.filters.skillStatusFilter ?? "all",
+  );
+  const [creatingSkill, setCreatingSkill] = useState(false);
+
+  const [providerQuery, setProviderQuery] = useState(
+    () => initialSaved?.filters.providerQuery ?? "",
+  );
+  const [creatingProvider, setCreatingProvider] = useState(false);
+
+  const [modelQuery, setModelQuery] = useState(
+    () => initialSaved?.filters.modelQuery ?? "",
+  );
+  const [creatingModel, setCreatingModel] = useState(false);
+
+  const [instanceQuery, setInstanceQuery] = useState(
+    () => initialSaved?.filters.instanceQuery ?? "",
+  );
+  const [instanceStatusFilter, setInstanceStatusFilter] = useState(
+    () => initialSaved?.filters.instanceStatusFilter ?? "all",
+  );
+  const [creatingInstance, setCreatingInstance] = useState(false);
 
   useEffect(() => {
     try {
@@ -1334,29 +1392,34 @@ export default function AgentsPage({
           base: (apiBase || "").trim().replace(/\/$/, ""),
           section,
           agentId: selectedAgentId,
+          filters: {
+            agentQuery,
+            agentStatusFilter,
+            skillQuery,
+            skillStatusFilter,
+            providerQuery,
+            modelQuery,
+            instanceQuery,
+            instanceStatusFilter,
+          },
         }),
       );
     } catch {
       // Private mode: keep it for this mount only.
     }
-  }, [apiBase, section, selectedAgentId]);
-  const [historyAgentId, setHistoryAgentId] = useState(null);
-  const [agentQuery, setAgentQuery] = useState("");
-  const [agentStatusFilter, setAgentStatusFilter] = useState("all");
-
-  const [skillQuery, setSkillQuery] = useState("");
-  const [skillStatusFilter, setSkillStatusFilter] = useState("all");
-  const [creatingSkill, setCreatingSkill] = useState(false);
-
-  const [providerQuery, setProviderQuery] = useState("");
-  const [creatingProvider, setCreatingProvider] = useState(false);
-
-  const [modelQuery, setModelQuery] = useState("");
-  const [creatingModel, setCreatingModel] = useState(false);
-
-  const [instanceQuery, setInstanceQuery] = useState("");
-  const [instanceStatusFilter, setInstanceStatusFilter] = useState("all");
-  const [creatingInstance, setCreatingInstance] = useState(false);
+  }, [
+    apiBase,
+    section,
+    selectedAgentId,
+    agentQuery,
+    agentStatusFilter,
+    skillQuery,
+    skillStatusFilter,
+    providerQuery,
+    modelQuery,
+    instanceQuery,
+    instanceStatusFilter,
+  ]);
 
   const loadRef = useRef(0);
 
