@@ -98,32 +98,39 @@ function isTerminal(status) {
   );
 }
 /**
- * Merges one task.created/task.updated event into a snapshot without refetching: upserts the running task
- * (preserving fields the event doesn't carry, like createdAt) or drops it when terminal — terminal tasks live
- * on in the settled list instead. Unknown projects and null snapshots are left for the next fetch.
+ * Merges one task.created/task.updated event into a snapshot without refetching: upserts the task into
+ * runningTasks or queuedTasks by status (preserving fields the event doesn't carry, like createdAt) or drops
+ * it from both when terminal — terminal tasks live on in the settled list instead. Unknown projects and null
+ * snapshots are left for the next fetch.
  */
 function mergeTaskEvent(prev, data) {
   if (!prev || !data || !data.taskId || !data.projectId) return prev;
   const terminal = isTerminal(data.status);
+  const status = String(data.status || "PROCESSING").toUpperCase();
+  const queued = !terminal && status === "PENDING";
   let changed = false;
   const projects = asArray(prev.projects).map((project) => {
     if (project.id !== data.projectId) return project;
-    const existing = asArray(project.runningTasks).find((task) => task.taskId === data.taskId);
+    const existing = asArray(project.runningTasks).find((task) => task.taskId === data.taskId)
+      ?? asArray(project.queuedTasks).find((task) => task.taskId === data.taskId);
     const tasks = asArray(project.runningTasks).filter((task) => task.taskId !== data.taskId);
+    const queuedTasks = asArray(project.queuedTasks).filter((task) => task.taskId !== data.taskId);
     if (!terminal) {
-      tasks.unshift({
+      const entry = {
         taskId: data.taskId,
         agentName: data.agentName || existing?.agentName || "agent",
         status: data.status || "PROCESSING",
         account: data.account ?? existing?.account ?? null,
         model: data.model ?? existing?.model ?? null,
         createdAt: data.createdAt ?? existing?.createdAt ?? null,
-      });
+      };
+      if (queued) queuedTasks.unshift(entry);
+      else tasks.unshift(entry);
     } else if (!existing && !data.account) {
       return project;
     }
     changed = true;
-    return { ...project, runningTasks: tasks };
+    return { ...project, runningTasks: tasks, queuedTasks };
   });
   if (!changed) return prev;
   // Mirror the server ordering: running projects first, each group by last activity desc.
