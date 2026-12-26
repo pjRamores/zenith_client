@@ -814,3 +814,69 @@ export function openGraphEvents(base, { onEvent, onError, onOpen } = {}) {
   source.onmessage = handler;
   return source;
 }
+
+const CLIENT_ID_KEY = "zenith:client-id";
+
+/** Stable per-browser client id, minted once and reused for server settings. */
+export function getClientId() {
+  try {
+    let id = window.localStorage.getItem(CLIENT_ID_KEY);
+    if (!id) {
+      id =
+        window.crypto?.randomUUID?.() ??
+        `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      window.localStorage.setItem(CLIENT_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+function clientHeaders(clientId) {
+  return {
+    "Content-Type": "application/json",
+    ...(clientId ? { "X-Client-Id": clientId } : {}),
+  };
+}
+
+export async function saveClientSettings(base, clientId, report) {
+  return request(base, "/api/settings/client", {
+    method: "PUT",
+    headers: clientHeaders(clientId),
+    body: JSON.stringify(report ?? {}),
+  });
+}
+
+export async function getClientSettings(base, clientId) {
+  return request(base, "/api/settings/client", {
+    headers: clientHeaders(clientId),
+  });
+}
+
+/** Loop card layout for this client; null when never saved. */
+export async function getLoopLayout(base, clientId, loopName) {
+  try {
+    const row = await request(
+      base,
+      `/api/settings/loops/${encodeURIComponent(loopName)}/layout`,
+      { headers: clientHeaders(clientId) },
+    );
+    return row?.cardLayout ? JSON.parse(row.cardLayout) : null;
+  } catch (err) {
+    if (err?.status === 404) return null;
+    throw err;
+  }
+}
+
+export async function saveLoopLayout(base, clientId, loopName, layout) {
+  return request(
+    base,
+    `/api/settings/loops/${encodeURIComponent(loopName)}/layout`,
+    {
+      method: "PUT",
+      headers: clientHeaders(clientId),
+      body: JSON.stringify({ cardLayout: JSON.stringify(layout ?? {}) }),
+    },
+  );
+}

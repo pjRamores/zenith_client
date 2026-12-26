@@ -3,6 +3,8 @@ import {
   cloneLoop as cloneLoopOnApi,
   createLoop,
   deleteLoop,
+  getClientId,
+  getLoopLayout,
   listLlmInstances,
   listLoopRuns,
   listLoopSteps,
@@ -14,6 +16,7 @@ import {
   replaceAgentSkills,
   replaceAgentTools,
   replaceLoopSteps,
+  saveLoopLayout,
   updateLoop,
   updateManagedAgent,
 } from "./api.js";
@@ -1432,32 +1435,125 @@ function computeNearestCenterAlignments(
   return result;
 }
 
-/** Reads persisted free-canvas card positions for a loop from localStorage. */
-function readSavedLayout(loopName) {
+const layoutCache = new Map();
+
+function layoutKey(loopName) {
+  return `zenith:loop-layout:${loopName}`;
+}
+
+function pendingLayoutKey(loopName) {
+  return `zenith:loop-layout-pending:${loopName}`;
+}
+
+/** Synchronous local copy: offline fallback and pre-server adopt source. */
+function readLocalLayout(loopName) {
   if (!loopName) return {};
   try {
-    const raw = window.localStorage.getItem(`zenith:loop-layout:${loopName}`);
+    const raw = window.localStorage.getItem(layoutKey(loopName));
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
   }
 }
 
-/** Writes or removes persisted free-canvas card positions for a loop. */
-function writeSavedLayout(loopName, layout) {
+/**
+ * Server-backed layout fetch. The server wins on load, except pending
+ * offline saves (pushed up, then cleared) and the one-time adopt of a
+ * pre-server local copy when the server holds none. Failures fall back to
+ * the local copy so the page works fully offline.
+ */
+async function fetchLoopLayout(apiBase, loopName) {
+  if (!loopName) return {};
+  if (layoutCache.has(loopName)) return layoutCache.get(loopName);
+  const clientId = getClientId();
+  let layout = null;
+  if (clientId) {
+    try {
+      const server = await getLoopLayout(apiBase, clientId, loopName);
+      layout = server;
+      let pending = false;
+      try {
+        pending = window.localStorage.getItem(pendingLayoutKey(loopName)) === "1";
+      } catch {
+        pending = false;
+      }
+      const local = readLocalLayout(loopName);
+      const hasLocal = local && Object.keys(local).length > 0;
+      if (server == null && hasLocal) {
+        // One-time adopt: push the pre-server copy up.
+        try {
+          await saveLoopLayout(apiBase, clientId, loopName, local);
+        } catch {
+          // Offline: keep the local copy; a later save retries the push.
+        }
+        layout = local;
+      } else if (server != null && pending && hasLocal) {
+        // Pending offline saves win over the older server copy.
+        try {
+          await saveLoopLayout(apiBase, clientId, loopName, local);
+          try {
+            window.localStorage.removeItem(pendingLayoutKey(loopName));
+          } catch {
+            // ignore quota errors
+          }
+          layout = local;
+        } catch {
+          layout = server;
+        }
+      } else if (server != null) {
+        layout = server;
+      }
+    } catch {
+      layout = null;
+    }
+  }
+  if (layout == null) layout = readLocalLayout(loopName);
+  layoutCache.set(loopName, layout ?? {});
+  return layoutCache.get(loopName);
+}
+
+/** Reads persisted free-canvas card positions: server cache, else local. */
+function readSavedLayout(loopName) {
+  if (!loopName) return {};
+  return layoutCache.has(loopName) ? layoutCache.get(loopName) : readLocalLayout(loopName);
+}
+
+/**
+ * Writes persisted free-canvas card positions: cache and local copy always,
+ * server push when persist is set. A failed push marks the loop pending so
+ * the next load pushes the local copy up.
+ */
+function writeSavedLayout(loopName, layout, { apiBase, persist } = {}) {
   if (!loopName) return;
+  const next = layout ?? {};
+  layoutCache.set(loopName, next);
   try {
-    if (layout && Object.keys(layout).length > 0) {
-      window.localStorage.setItem(
-        `zenith:loop-layout:${loopName}`,
-        JSON.stringify(layout),
-      );
+    if (next && Object.keys(next).length > 0) {
+      window.localStorage.setItem(layoutKey(loopName), JSON.stringify(next));
     } else {
-      window.localStorage.removeItem(`zenith:loop-layout:${loopName}`);
+      window.localStorage.removeItem(layoutKey(loopName));
     }
   } catch {
     // ignore quota errors
   }
+  const clientId = persist ? getClientId() : null;
+  if (!persist || !clientId) return;
+  void (async () => {
+    try {
+      await saveLoopLayout(apiBase, clientId, loopName, next);
+      try {
+        window.localStorage.removeItem(pendingLayoutKey(loopName));
+      } catch {
+        // ignore quota errors
+      }
+    } catch {
+      try {
+        window.localStorage.setItem(pendingLayoutKey(loopName), "1");
+      } catch {
+        // ignore quota errors
+      }
+    }
+  })();
 }
 
 function cloneLoop(loop) {
@@ -5064,6 +5160,8 @@ export default function LoopPage({
         const rows = await listLoopSteps(apiBase, selectedName);
         if (cancelled || requestId !== stepsRef.current) return;
         const nextSteps = orderedSteps(rows);
+        await fetchLoopLayout(apiBase, selectedName);
+        if (cancelled || requestId !== stepsRef.current) return;
         const savedL = readSavedLayout(selectedName);
         const loopObj = loopByNameRef.current.get(selectedName) || null;
         setSteps(nextSteps);
@@ -5878,8 +5976,8 @@ export default function LoopPage({
         workingSavedSteps = cloneSteps(syncedSteps);
       }
 
-      // 5. Persist card layout to localStorage
-      writeSavedLayout(currentSavedLoop.name, layout);
+      // 5. Persist card layout to the server (local copy as fallback)
+      writeSavedLayout(currentSavedLoop.name, layout, { apiBase, persist: true });
 
       const finalSteps = orderedSteps(workingSavedSteps);
       setSteps(cloneSteps(finalSteps));

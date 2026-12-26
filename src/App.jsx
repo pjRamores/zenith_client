@@ -3,6 +3,7 @@ import {
   checkHealth,
   createProject,
   createSession,
+  getClientId,
   getDefaultApiBase,
   deleteProject,
   listProjects,
@@ -12,6 +13,7 @@ import {
   listSessions,
   renameProject,
   renameSession,
+  saveClientSettings,
   streamChat,
 } from "./api.js";
 import AgentsPage from "./AgentsPage.jsx";
@@ -484,6 +486,53 @@ function App() {
   useEffect(() => {
     refreshHealth(apiBase);
   }, [refreshHealth, apiBase]);
+
+  // Reports this source client to the server settings row: device, browser,
+  // OS, and theme. Best-effort; the app works fully offline without it.
+  const reportClient = useCallback(
+    async (base, theme, mode) => {
+      const clientId = getClientId();
+      if (!clientId) return;
+      try {
+        const ua = window.navigator?.userAgent ?? "";
+        const mobile = /Mobi|Android|iPhone|iPad/i.test(ua);
+        const browser = /Edg\//i.test(ua)
+          ? "Edge"
+          : /Chrome\//i.test(ua)
+            ? "Chrome"
+            : /Firefox\//i.test(ua)
+              ? "Firefox"
+              : /Safari\//i.test(ua)
+                ? "Safari"
+                : "Other";
+        const os = /Windows/i.test(ua)
+          ? "Windows"
+          : /Mac OS/i.test(ua)
+            ? "macOS"
+            : /Android/i.test(ua)
+              ? "Android"
+              : /iPhone|iPad|iOS/i.test(ua)
+                ? "iOS"
+                : /Linux/i.test(ua)
+                  ? "Linux"
+                  : "Other";
+        await saveClientSettings(base, clientId, {
+          device: mobile ? "Mobile" : "Desktop",
+          browser,
+          os,
+          theme: mode ? `${theme}/${mode}` : theme,
+          userAgent: ua,
+        });
+      } catch {
+        // Server unreachable; local state stays authoritative.
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    void reportClient(apiBase, colorTheme, colorMode);
+  }, [reportClient, apiBase, colorTheme, colorMode]);
 
   useEffect(() => {
     // Escape closes a bubble selection, unless the user is typing or a
