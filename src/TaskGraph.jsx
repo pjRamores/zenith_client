@@ -1015,14 +1015,14 @@ export default function TaskGraph({ apiBase, health }) {
   }, [projects, settled]);
 
   const layout = useMemo(() => {
-    const width = 940;
-    const projectX = 16;
-    const projectW = 232;
-    const accountX = 692;
-    const accountW = 232;
-    const baseNodeH = 62;
-    const rowGap = 16;
-    const headerTop = 38;
+    const width = 960;
+    const projectX = 20;
+    const projectW = 240;
+    const accountW = 244;
+    const accountX = width - accountW - 20;
+    const baseNodeH = 68;
+    const rowGap = 18;
+    const headerTop = 42;
     const labelH = 22;
 
     const projectIdSet = new Set(projects.map((p) => p.id));
@@ -1098,11 +1098,29 @@ export default function TaskGraph({ apiBase, health }) {
       projectCursorY += h + rowGap;
     }
 
+    const accountActiveCounts = new Map();
+    const accountTotalCounts = new Map();
+    for (const task of linkedTasks) {
+      const aid = task.account.id;
+      accountTotalCounts.set(aid, (accountTotalCounts.get(aid) || 0) + 1);
+      if (statusCategory(task.status) === "active") {
+        accountActiveCounts.set(aid, (accountActiveCounts.get(aid) || 0) + 1);
+      }
+    }
+
     const accountBoxes = [];
     let accountCursorY = headerTop;
     for (const account of accounts) {
       const h = nodeHeightForCount(inTotals.get(account.id) || 0);
-      accountBoxes.push({ account, x: accountX, y: accountCursorY, w: accountW, h });
+      accountBoxes.push({
+        account,
+        x: accountX,
+        y: accountCursorY,
+        w: accountW,
+        h,
+        activeCount: accountActiveCounts.get(account.id) || 0,
+        totalCount: accountTotalCounts.get(account.id) || 0,
+      });
       accountCursorY += h + rowGap;
     }
 
@@ -1608,23 +1626,44 @@ export default function TaskGraph({ apiBase, health }) {
                       <path d="M 0 1 L 10 5 L 0 9 L 2.4 5 z" className={`tg-arrow ${item.cls}`} />
                     </marker>
                   ))}
+                  {layout.projectBoxes.map((box, idx) => (
+                    <clipPath key={`clip-p-${box.project.id}`} id={`tg-clip-p-${idx}`}>
+                      <rect x={box.x + 12} y={box.y + 4} width={box.w - 24} height={box.h - 8} rx="4" />
+                    </clipPath>
+                  ))}
+                  {layout.accountBoxes.map((box, idx) => (
+                    <clipPath key={`clip-a-${box.account.id}`} id={`tg-clip-a-${idx}`}>
+                      <rect
+                        x={box.x + 12}
+                        y={box.y + 4}
+                        width={box.w - (box.totalCount > 0 ? 64 : 24)}
+                        height={box.h - 8}
+                        rx="4"
+                      />
+                    </clipPath>
+                  ))}
                 </defs>
 
                 <rect
                   x={layout.fieldX}
-                  y={28}
+                  y={32}
                   width={layout.fieldW}
-                  height={Math.max(120, layout.height - 38)}
-                  rx="10"
+                  height={Math.max(120, layout.height - 44)}
+                  rx="12"
                   fill="url(#tg-dot-grid)"
                   className="tg-canvas-field"
                 />
 
-                <text x={18} y={20} className="tg-col-label">
+                <text x={22} y={20} className="tg-col-label">
                   Projects
                 </text>
-                <text x={layout.width / 2} y={20} textAnchor="middle" className="tg-col-label">
-                  Active & recent routes
+                <text
+                  x={layout.fieldX + layout.fieldW / 2}
+                  y={20}
+                  textAnchor="middle"
+                  className="tg-col-label"
+                >
+                  Active &amp; recent routes
                 </text>
                 <text x={layout.accountX + 2} y={20} className="tg-col-label">
                   Provider accounts
@@ -1878,7 +1917,7 @@ export default function TaskGraph({ apiBase, health }) {
                   );
                 })()}
 
-                {layout.projectBoxes.map((box) => {
+                {layout.projectBoxes.map((box, idx) => {
                   const selected = selectedProjectId === box.project.id;
                   const linked = hasFocusFilter && !selected && focusedProjectIds.has(box.project.id);
                   const highlighted = !hasFocusFilter || focusedProjectIds.has(box.project.id);
@@ -1906,32 +1945,55 @@ export default function TaskGraph({ apiBase, health }) {
                       <title>{box.project.name}</title>
                       <rect
                         x={box.x}
+                        y={box.y + 2}
+                        width={box.w}
+                        height={box.h}
+                        rx="10"
+                        className="tg-node-shadow"
+                        aria-hidden="true"
+                      />
+                      <rect
+                        x={box.x}
                         y={box.y}
                         width={box.w}
                         height={box.h}
-                        rx="8"
+                        rx="10"
                         className="tg-node tg-node-project"
                       />
-                      <circle
-                        cx={box.x + 16}
-                        cy={box.y + box.h / 2 - 9}
-                        r="4"
-                        className={runningCount > 0 ? "tg-dot-running" : "tg-dot-idle"}
+                      <rect
+                        x={box.x + 1}
+                        y={box.y + 12}
+                        width={3}
+                        height={Math.max(18, box.h - 24)}
+                        rx="1.5"
+                        className={runningCount > 0 ? "tg-node-accent is-running" : "tg-node-accent"}
+                        aria-hidden="true"
                       />
-                      <text x={box.x + 27} y={box.y + box.h / 2 - 5} className="tg-node-title">
-                        {truncateLabel(box.project.name, 22)}
-                      </text>
-                      <text x={box.x + 16} y={box.y + box.h / 2 + 14} className="tg-node-sub tabular">
-                        {runningCount} running · {longest ?? "—"} · {lastActive}
-                      </text>
+                      <g clipPath={`url(#tg-clip-p-${idx})`} className="tg-node-text-layer">
+                        <circle
+                          cx={box.x + 18}
+                          cy={box.y + box.h / 2 - 9}
+                          r="3.8"
+                          className={runningCount > 0 ? "tg-dot-running" : "tg-dot-idle"}
+                        />
+                        <text x={box.x + 28} y={box.y + box.h / 2 - 5} className="tg-node-title">
+                          {truncateLabel(box.project.name, 22)}
+                        </text>
+                        <text x={box.x + 14} y={box.y + box.h / 2 + 14} className="tg-node-sub tabular">
+                          {runningCount} running · {longest ?? "—"} · {lastActive}
+                        </text>
+                      </g>
                     </g>
                   );
                 })}
 
-                {layout.accountBoxes.map((box) => {
+                {layout.accountBoxes.map((box, idx) => {
                   const selected = selectedAccountId === box.account.id;
                   const linked = hasFocusFilter && !selected && focusedAccountIds.has(box.account.id);
                   const highlighted = !hasFocusFilter || focusedAccountIds.has(box.account.id);
+                  const accountSub = [box.account.account, box.account.endpoint].filter(Boolean).join(" · ") || "default";
+                  const badgeText = box.activeCount > 0 ? `${box.activeCount} live` : `${box.totalCount}`;
+                  const badgeW = box.activeCount > 0 ? 44 : Math.max(24, String(box.totalCount).length * 7 + 12);
                   return (
                     <g
                       key={box.account.id}
@@ -1951,18 +2013,49 @@ export default function TaskGraph({ apiBase, health }) {
                       <title>{[box.account.provider, box.account.account, box.account.endpoint].filter(Boolean).join(" · ")}</title>
                       <rect
                         x={box.x}
+                        y={box.y + 2}
+                        width={box.w}
+                        height={box.h}
+                        rx="10"
+                        className="tg-node-shadow"
+                        aria-hidden="true"
+                      />
+                      <rect
+                        x={box.x}
                         y={box.y}
                         width={box.w}
                         height={box.h}
-                        rx="8"
+                        rx="10"
                         className="tg-node tg-node-instance"
                       />
-                      <text x={box.x + 14} y={box.y + box.h / 2 - 6} className="tg-node-title">
-                        {truncateLabel(box.account.provider || "provider", 24)}
-                      </text>
-                      <text x={box.x + 14} y={box.y + box.h / 2 + 13} className="tg-node-sub">
-                        {truncateLabel([box.account.account, box.account.endpoint].filter(Boolean).join(" · ") || "default", 29)}
-                      </text>
+                      <g clipPath={`url(#tg-clip-a-${idx})`} className="tg-node-text-layer">
+                        <text x={box.x + 14} y={box.y + box.h / 2 - 6} className="tg-node-title">
+                          {truncateLabel(box.account.provider || "provider", 22)}
+                        </text>
+                        <text x={box.x + 14} y={box.y + box.h / 2 + 13} className="tg-node-sub">
+                          {truncateLabel(accountSub, 26)}
+                        </text>
+                      </g>
+                      {box.totalCount > 0 && (
+                        <g className={`tg-account-pill${box.activeCount > 0 ? " is-live" : ""}`} aria-hidden="true">
+                          <rect
+                            x={box.x + box.w - badgeW - 12}
+                            y={box.y + box.h / 2 - 10}
+                            width={badgeW}
+                            height={20}
+                            rx="10"
+                          />
+                          <text
+                            x={box.x + box.w - badgeW / 2 - 12}
+                            y={box.y + box.h / 2 + 0.5}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            className="tabular"
+                          >
+                            {badgeText}
+                          </text>
+                        </g>
+                      )}
                     </g>
                   );
                 })}

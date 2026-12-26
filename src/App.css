@@ -4938,7 +4938,7 @@ textarea:focus-visible,
 /* --- Task graph ---------------------------------------------------------- */
 
 .tg-page {
-  max-width: 1280px;
+  max-width: 1480px;
   margin: 0 auto;
   padding: 20px 24px 36px;
   width: 100%;
@@ -5080,8 +5080,8 @@ textarea:focus-visible,
 
 .tg-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.9fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
+  gap: 18px;
   align-items: start;
 }
 
@@ -5090,11 +5090,13 @@ textarea:focus-visible,
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 16px;
+  box-shadow: var(--shadow-sm);
 }
 
 .tg-canvas-panel {
-  padding: 14px;
+  padding: 16px 14px 14px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .tg-canvas-empty {
@@ -5104,10 +5106,11 @@ textarea:focus-visible,
 
 .tg-svg-scroll {
   overflow-x: auto;
+  max-width: 100%;
 }
 
 .tg-svg {
-  min-width: 720px;
+  min-width: 0;
   width: 100%;
   height: auto;
   display: block;
@@ -5116,18 +5119,20 @@ textarea:focus-visible,
 .tg-canvas-field {
   stroke: var(--border);
   stroke-width: 1;
-  opacity: 0.72;
+  opacity: 0.65;
 }
 
 .tg-grid-dot {
   fill: var(--dot-grid);
-  opacity: 0.85;
+  opacity: 0.78;
 }
 
 .tg-col-label {
   fill: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
 }
 
 .tg-node-group {
@@ -5185,15 +5190,39 @@ textarea:focus-visible,
   opacity: 0.45;
 }
 
+.tg-node-shadow {
+  fill: rgba(15, 23, 42, 0.06);
+  pointer-events: none;
+}
+
+[data-theme="dark"] .tg-node-shadow {
+  fill: rgba(0, 0, 0, 0.28);
+}
+
 .tg-node {
-  fill: var(--bg-subtle);
+  fill: var(--bg-surface);
   stroke: var(--border-strong);
-  stroke-width: 1.25;
+  stroke-width: 1.2;
   transition: stroke 150ms var(--ease), fill 150ms var(--ease), stroke-width 150ms var(--ease);
 }
 
 .tg-node-instance {
-  fill: var(--bg-inset);
+  fill: var(--bg-subtle);
+}
+
+.tg-node-accent {
+  fill: var(--border-strong);
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.tg-node-accent.is-running {
+  fill: var(--ok);
+  opacity: 1;
+}
+
+.tg-node-text-layer {
+  pointer-events: none;
 }
 
 .tg-node-group:hover .tg-node,
@@ -5212,11 +5241,38 @@ textarea:focus-visible,
   fill: var(--text-primary);
   font-size: 13px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .tg-node-sub {
   fill: var(--text-muted);
   font-size: 11px;
+}
+
+.tg-account-pill {
+  pointer-events: none;
+}
+
+.tg-account-pill rect {
+  fill: var(--bg-surface);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.tg-account-pill text {
+  fill: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.tg-account-pill.is-live rect {
+  fill: var(--accent-soft);
+  stroke: var(--accent-border);
+}
+
+.tg-account-pill.is-live text {
+  fill: var(--accent);
 }
 
 .tg-dot-running {
@@ -5738,6 +5794,7 @@ textarea:focus-visible,
 
 .tg-inspector-titles p {
   margin: 3px 0 0;
+  overflow-wrap: anywhere;
 }
 
 .tg-inspector-actions {
@@ -6295,7 +6352,7 @@ textarea:focus-visible,
   margin: 1.2em 0;
 }
 
-@media (max-width: 1040px) {
+@media (max-width: 1120px) {
   .tg-workspace {
     grid-template-columns: 1fr;
   }
@@ -6309,6 +6366,10 @@ textarea:focus-visible,
 @media (max-width: 760px) {
   .tg-page {
     padding: 16px 14px 28px;
+  }
+
+  .tg-svg {
+    min-width: 640px;
   }
 
   .tg-fields > div {
