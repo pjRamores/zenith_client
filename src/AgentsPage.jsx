@@ -21,6 +21,7 @@ import {
   updateSkill,
 } from "./api.js";
 import AuditHistoryDrawer from "./AuditHistory.jsx";
+import FullscreenViewer from "./FullscreenViewer.jsx";
 import AgentEditor, { FormError, StatusIndicator } from "./AgentEditor.jsx";
 import {
   activeFlag,
@@ -1072,6 +1073,7 @@ function SkillEditForm({ skill, busy, onSave, onCancel }) {
 function SkillRow({ skill, busy, onSave }) {
   const [editing, setEditing] = useState(false);
   const [showContent, setShowContent] = useState(false);
+  const [fullContent, setFullContent] = useState(false);
   const isActive = activeFlag(skill);
   const catLabel =
     [skill.category, skill.subCategory].filter(Boolean).join(" / ") ||
@@ -1102,6 +1104,15 @@ function SkillRow({ skill, busy, onSave }) {
           >
             {editing ? "Close" : "Edit"}
           </button>
+          {skill.content && (
+            <button
+              type="button"
+              className="mini"
+              onClick={() => setFullContent(true)}
+            >
+              Fullscreen
+            </button>
+          )}
           <button
             type="button"
             className="mini"
@@ -1125,6 +1136,14 @@ function SkillRow({ skill, busy, onSave }) {
           busy={busy}
           onSave={onSave}
           onCancel={() => setEditing(false)}
+        />
+      )}
+      {fullContent && skill.content && (
+        <FullscreenViewer
+          title={`Skill — Content: ${skill.name}`}
+          text={skill.content}
+          onClose={() => setFullContent(false)}
+          onSave={(next) => onSave({ content: next })}
         />
       )}
     </li>
