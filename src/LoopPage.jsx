@@ -1289,6 +1289,148 @@ function rubberBandPath(from, cursor) {
 
 const CARD_WIDTH = 248;
 const DEFAULT_CARD_HEIGHT = 176;
+const LOOP_GUIDES_KEY = "zenith:loop-guides";
+const ALIGN_TOLERANCE = 6;
+const ALIGN_SNAP_TOLERANCE = 5;
+
+function readSavedGuides() {
+  try {
+    const raw = window.localStorage.getItem(LOOP_GUIDES_KEY);
+    if (!raw) return { vertical: true, horizontal: true };
+    const parsed = JSON.parse(raw);
+    return {
+      vertical: typeof parsed?.vertical === "boolean" ? parsed.vertical : true,
+      horizontal:
+        typeof parsed?.horizontal === "boolean" ? parsed.horizontal : true,
+    };
+  } catch {
+    return { vertical: true, horizontal: true };
+  }
+}
+
+function writeSavedGuides(guides) {
+  try {
+    window.localStorage.setItem(LOOP_GUIDES_KEY, JSON.stringify(guides));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function collectAlignmentCandidates(movingKey, boxes) {
+  const candidates = [];
+  if (boxes?.orchestrator && movingKey !== ORCHESTRATOR) {
+    candidates.push({ key: ORCHESTRATOR, ...boxes.orchestrator });
+  }
+  for (const [key, box] of Object.entries(boxes?.steps || {})) {
+    if (key === movingKey || !box) continue;
+    candidates.push({ key, ...box });
+  }
+  return candidates;
+}
+
+/**
+ * Finds at most one nearest center-aligned card in each cardinal direction
+ * (top, bottom, left, right) relative to the dragged card's center.
+ */
+function computeNearestCenterAlignments(
+  movingBox,
+  candidates,
+  tolerance = ALIGN_TOLERANCE,
+  options = { vertical: true, horizontal: true },
+) {
+  const result = { top: null, bottom: null, left: null, right: null };
+  if (!movingBox || (!options.vertical && !options.horizontal)) return result;
+
+  const cx = movingBox.x + movingBox.w / 2;
+  const cy = movingBox.y + movingBox.h / 2;
+
+  const isBetter = (current, nextDist, nextOffset) => {
+    if (!current) return true;
+    if (Math.abs(nextDist - current.dist) > 0.5) return nextDist < current.dist;
+    return nextOffset < current.offset;
+  };
+
+  for (const candidate of candidates) {
+    const otherCx = candidate.x + candidate.w / 2;
+    const otherCy = candidate.y + candidate.h / 2;
+
+    if (options.vertical) {
+      const dx = otherCx - cx;
+      const absDx = Math.abs(dx);
+      if (absDx <= tolerance) {
+        const dy = otherCy - cy;
+        if (dy < -1) {
+          const dist = Math.abs(dy);
+          if (isBetter(result.top, dist, absDx)) {
+            result.top = {
+              ...candidate,
+              cx: otherCx,
+              cy: otherCy,
+              dx,
+              dy,
+              dist,
+              offset: absDx,
+              gap: Math.max(0, Math.round(movingBox.y - (candidate.y + candidate.h))),
+            };
+          }
+        } else if (dy > 1) {
+          const dist = Math.abs(dy);
+          if (isBetter(result.bottom, dist, absDx)) {
+            result.bottom = {
+              ...candidate,
+              cx: otherCx,
+              cy: otherCy,
+              dx,
+              dy,
+              dist,
+              offset: absDx,
+              gap: Math.max(0, Math.round(candidate.y - (movingBox.y + movingBox.h))),
+            };
+          }
+        }
+      }
+    }
+
+    if (options.horizontal) {
+      const dy = otherCy - cy;
+      const absDy = Math.abs(dy);
+      if (absDy <= tolerance) {
+        const dx = otherCx - cx;
+        if (dx < -1) {
+          const dist = Math.abs(dx);
+          if (isBetter(result.left, dist, absDy)) {
+            result.left = {
+              ...candidate,
+              cx: otherCx,
+              cy: otherCy,
+              dx,
+              dy,
+              dist,
+              offset: absDy,
+              gap: Math.max(0, Math.round(movingBox.x - (candidate.x + candidate.w))),
+            };
+          }
+        } else if (dx > 1) {
+          const dist = Math.abs(dx);
+          if (isBetter(result.right, dist, absDy)) {
+            result.right = {
+              ...candidate,
+              cx: otherCx,
+              cy: otherCy,
+              dx,
+              dy,
+              dist,
+              offset: absDy,
+              gap: Math.max(0, Math.round(candidate.x - (movingBox.x + movingBox.w))),
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return result;
+}
 
 /** Reads persisted free-canvas card positions for a loop from localStorage. */
 function readSavedLayout(loopName) {
@@ -1988,10 +2130,25 @@ function LoopGraph({
   const [connecting, setConnecting] = useState(null);
   const [moving, setMoving] = useState(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState(null);
+  const [guidePrefs, setGuidePrefs] = useState(() => readSavedGuides());
+  const guidePrefsRef = useRef(guidePrefs);
+  const boxesRef = useRef(boxes);
+
+  const showVerticalGuides = guidePrefs.vertical;
+  const showHorizontalGuides = guidePrefs.horizontal;
 
   useEffect(() => {
     layoutRef.current = layout;
   }, [layout]);
+
+  useEffect(() => {
+    guidePrefsRef.current = guidePrefs;
+    writeSavedGuides(guidePrefs);
+  }, [guidePrefs]);
+
+  useEffect(() => {
+    boxesRef.current = boxes;
+  }, [boxes]);
 
   function updateZoom(next) {
     const clamped = Math.min(1.5, Math.max(0.5, next));
@@ -2169,14 +2326,51 @@ function LoopGraph({
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      const nextX = Math.max(
+      const rawX = Math.max(
         16,
         Math.round((event.clientX - rect.left) / zoom - moving.offsetX),
       );
-      const nextY = Math.max(
+      const rawY = Math.max(
         16,
         Math.round((event.clientY - rect.top) / zoom - moving.offsetY),
       );
+      let nextX = rawX;
+      let nextY = rawY;
+      const prefs = guidePrefsRef.current;
+      const movingSize = boxesRef.current?.steps?.[moving.key];
+      if (movingSize && (prefs.vertical || prefs.horizontal)) {
+        const rawBox = { x: rawX, y: rawY, w: movingSize.w, h: movingSize.h };
+        const candidates = collectAlignmentCandidates(
+          moving.key,
+          boxesRef.current,
+        );
+        const matches = computeNearestCenterAlignments(
+          rawBox,
+          candidates,
+          ALIGN_SNAP_TOLERANCE,
+          prefs,
+        );
+        if (prefs.vertical) {
+          const vCandidates = [matches.top, matches.bottom].filter(Boolean);
+          if (vCandidates.length > 0) {
+            vCandidates.sort((a, b) => a.offset - b.offset || a.dist - b.dist);
+            nextX = Math.max(
+              16,
+              Math.round(vCandidates[0].cx - movingSize.w / 2),
+            );
+          }
+        }
+        if (prefs.horizontal) {
+          const hCandidates = [matches.left, matches.right].filter(Boolean);
+          if (hCandidates.length > 0) {
+            hCandidates.sort((a, b) => a.offset - b.offset || a.dist - b.dist);
+            nextY = Math.max(
+              16,
+              Math.round(hCandidates[0].cy - movingSize.h / 2),
+            );
+          }
+        }
+      }
       const next = {
         ...layoutRef.current,
         [moving.key]: { x: nextX, y: nextY },
@@ -2740,6 +2934,100 @@ function LoopGraph({
 
   const swapState = getSwapState(steps, swapKeys);
 
+  let movingBox = null;
+  let alignMatches = { top: null, bottom: null, left: null, right: null };
+  if (moving && (showVerticalGuides || showHorizontalGuides)) {
+    const baseStepBox = boxes.steps[moving.key];
+    const livePos = layout[moving.key];
+    if (baseStepBox) {
+      movingBox = livePos
+        ? { x: livePos.x, y: livePos.y, w: baseStepBox.w, h: baseStepBox.h }
+        : baseStepBox;
+      alignMatches = computeNearestCenterAlignments(
+        movingBox,
+        collectAlignmentCandidates(moving.key, boxes),
+        ALIGN_TOLERANCE,
+        guidePrefs,
+      );
+    }
+  }
+  const hasVerticalAlign = Boolean(alignMatches.top || alignMatches.bottom);
+  const hasHorizontalAlign = Boolean(alignMatches.left || alignMatches.right);
+  const alignedNeighborKeys = new Set(
+    [
+      alignMatches.top?.key,
+      alignMatches.bottom?.key,
+      alignMatches.left?.key,
+      alignMatches.right?.key,
+    ].filter(Boolean),
+  );
+  const guideCenterX = movingBox ? movingBox.x + movingBox.w / 2 : 0;
+  const guideCenterY = movingBox ? movingBox.y + movingBox.h / 2 : 0;
+  const alignedAxisX = (() => {
+    const list = [alignMatches.top, alignMatches.bottom].filter(Boolean);
+    if (list.length === 0) return guideCenterX;
+    list.sort((a, b) => a.offset - b.offset || a.dist - b.dist);
+    return Math.abs(list[0].dx) <= 1 ? list[0].cx : guideCenterX;
+  })();
+  const alignedAxisY = (() => {
+    const list = [alignMatches.left, alignMatches.right].filter(Boolean);
+    if (list.length === 0) return guideCenterY;
+    list.sort((a, b) => a.offset - b.offset || a.dist - b.dist);
+    return Math.abs(list[0].dy) <= 1 ? list[0].cy : guideCenterY;
+  })();
+  const alignSegments = movingBox
+    ? [
+        alignMatches.top
+          ? {
+              dir: "top",
+              axis: "v",
+              x1: alignedAxisX,
+              y1: Math.min(alignMatches.top.y + alignMatches.top.h, movingBox.y),
+              x2: alignedAxisX,
+              y2: Math.max(alignMatches.top.y + alignMatches.top.h, movingBox.y),
+              gap: alignMatches.top.gap,
+              neighbor: alignMatches.top,
+            }
+          : null,
+        alignMatches.bottom
+          ? {
+              dir: "bottom",
+              axis: "v",
+              x1: alignedAxisX,
+              y1: Math.min(movingBox.y + movingBox.h, alignMatches.bottom.y),
+              x2: alignedAxisX,
+              y2: Math.max(movingBox.y + movingBox.h, alignMatches.bottom.y),
+              gap: alignMatches.bottom.gap,
+              neighbor: alignMatches.bottom,
+            }
+          : null,
+        alignMatches.left
+          ? {
+              dir: "left",
+              axis: "h",
+              x1: Math.min(alignMatches.left.x + alignMatches.left.w, movingBox.x),
+              y1: alignedAxisY,
+              x2: Math.max(alignMatches.left.x + alignMatches.left.w, movingBox.x),
+              y2: alignedAxisY,
+              gap: alignMatches.left.gap,
+              neighbor: alignMatches.left,
+            }
+          : null,
+        alignMatches.right
+          ? {
+              dir: "right",
+              axis: "h",
+              x1: Math.min(movingBox.x + movingBox.w, alignMatches.right.x),
+              y1: alignedAxisY,
+              x2: Math.max(movingBox.x + movingBox.w, alignMatches.right.x),
+              y2: alignedAxisY,
+              gap: alignMatches.right.gap,
+              neighbor: alignMatches.right,
+            }
+          : null,
+      ].filter(Boolean)
+    : [];
+
   function handleCanvasBackgroundClick(event) {
     if (
       event.target.closest(
@@ -2869,6 +3157,73 @@ function LoopGraph({
               +
             </button>
           </div>
+          <div
+            className="loop-align-controls"
+            role="group"
+            aria-label="Alignment guide lines"
+          >
+            <button
+              type="button"
+              className={`loop-align-btn ${showVerticalGuides ? "is-active" : ""}`}
+              onClick={() =>
+                setGuidePrefs((prev) => ({ ...prev, vertical: !prev.vertical }))
+              }
+              aria-pressed={showVerticalGuides}
+              aria-label="Toggle vertical alignment guide lines"
+              title={
+                showVerticalGuides
+                  ? "Hide vertical alignment lines"
+                  : "Show vertical alignment lines when moving cards"
+              }
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <line x1="8" y1="2" x2="8" y2="14" strokeDasharray="2.5 2.5" />
+                <rect x="4" y="4.5" width="8" height="7" rx="1.2" opacity="0.55" />
+              </svg>
+              <span>V</span>
+            </button>
+            <button
+              type="button"
+              className={`loop-align-btn ${showHorizontalGuides ? "is-active" : ""}`}
+              onClick={() =>
+                setGuidePrefs((prev) => ({
+                  ...prev,
+                  horizontal: !prev.horizontal,
+                }))
+              }
+              aria-pressed={showHorizontalGuides}
+              aria-label="Toggle horizontal alignment guide lines"
+              title={
+                showHorizontalGuides
+                  ? "Hide horizontal alignment lines"
+                  : "Show horizontal alignment lines when moving cards"
+              }
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <line x1="2" y1="8" x2="14" y2="8" strokeDasharray="2.5 2.5" />
+                <rect x="4.5" y="4" width="7" height="8" rx="1.2" opacity="0.55" />
+              </svg>
+              <span>H</span>
+            </button>
+          </div>
           {steps.length > 0 && (
             <button
               type="button"
@@ -2967,9 +3322,16 @@ function LoopGraph({
 
       <div
         ref={viewportRef}
-        className={`loop-canvas-viewport ${agentDropActive ? "is-agent-drop-active" : ""}`}
+        className={`loop-canvas-viewport ${agentDropActive ? "is-agent-drop-active" : ""} ${
+          showVerticalGuides ? "has-guides-v" : ""
+        } ${showHorizontalGuides ? "has-guides-h" : ""} ${
+          moving ? "is-align-dragging" : ""
+        }`}
         style={{
-          backgroundSize: `${Math.round(20 * zoom)}px ${Math.round(20 * zoom)}px`,
+          backgroundSize:
+            showVerticalGuides || showHorizontalGuides
+              ? `${Math.round(40 * zoom)}px ${Math.round(40 * zoom)}px`
+              : `${Math.round(20 * zoom)}px ${Math.round(20 * zoom)}px`,
         }}
         onClick={handleCanvasBackgroundClick}
         onDragOver={overCanvas}
@@ -3127,6 +3489,96 @@ function LoopGraph({
             )}
           </svg>
 
+          {movingBox && (showVerticalGuides || showHorizontalGuides) && (
+            <svg
+              className="loop-align-overlay"
+              width={svgWidth}
+              height={svgHeight}
+              aria-hidden="true"
+            >
+              {showVerticalGuides && (
+                <line
+                  className={`loop-align-axis ${hasVerticalAlign ? "is-matched" : ""}`}
+                  x1={alignedAxisX}
+                  y1={0}
+                  x2={alignedAxisX}
+                  y2={svgHeight}
+                />
+              )}
+              {showHorizontalGuides && (
+                <line
+                  className={`loop-align-axis ${hasHorizontalAlign ? "is-matched" : ""}`}
+                  x1={0}
+                  y1={alignedAxisY}
+                  x2={svgWidth}
+                  y2={alignedAxisY}
+                />
+              )}
+              {alignSegments.map((seg) => {
+                const labelX = (seg.x1 + seg.x2) / 2;
+                const labelY = (seg.y1 + seg.y2) / 2;
+                const showGap = seg.gap >= 24;
+                const badgeW = Math.max(30, String(seg.gap).length * 7 + 18);
+                return (
+                  <g key={`align-${seg.dir}`} className="loop-align-segment">
+                    <line
+                      className="loop-align-halo"
+                      x1={seg.x1}
+                      y1={seg.y1}
+                      x2={seg.x2}
+                      y2={seg.y2}
+                    />
+                    <line
+                      className="loop-align-line"
+                      x1={seg.x1}
+                      y1={seg.y1}
+                      x2={seg.x2}
+                      y2={seg.y2}
+                    />
+                    <circle className="loop-align-dot" cx={seg.x1} cy={seg.y1} r="3.5" />
+                    <circle className="loop-align-dot" cx={seg.x2} cy={seg.y2} r="3.5" />
+                    {seg.axis === "v" ? (
+                      <line
+                        className="loop-align-center-tick"
+                        x1={alignedAxisX}
+                        y1={seg.neighbor.y}
+                        x2={alignedAxisX}
+                        y2={seg.neighbor.y + seg.neighbor.h}
+                      />
+                    ) : (
+                      <line
+                        className="loop-align-center-tick"
+                        x1={seg.neighbor.x}
+                        y1={alignedAxisY}
+                        x2={seg.neighbor.x + seg.neighbor.w}
+                        y2={alignedAxisY}
+                      />
+                    )}
+                    {showGap && (
+                      <g transform={`translate(${Math.round(labelX)}, ${Math.round(labelY)})`}>
+                        <rect
+                          className="loop-align-badge-bg"
+                          x={-badgeW / 2}
+                          y={-9}
+                          width={badgeW}
+                          height={18}
+                          rx={9}
+                        />
+                        <text
+                          className="loop-align-badge-text"
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                        >
+                          {seg.gap}px
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          )}
+
           {/* Sequence badges on orchestrator order links & interactive midpoint tags on explicit ok/err routes */}
           {edgeGeometries.map((edge) => {
             if (!edge.geom) return null;
@@ -3231,6 +3683,8 @@ function LoopGraph({
             } ${
               highlightedEdge?.to === ORCHESTRATOR ? "is-edge-target" : ""
             } ${
+              alignedNeighborKeys.has(ORCHESTRATOR) ? "is-align-match" : ""
+            } ${
               hasSelectedEdge &&
               highlightedEdge?.from !== ORCHESTRATOR &&
               highlightedEdge?.to !== ORCHESTRATOR
@@ -3315,6 +3769,10 @@ function LoopGraph({
                       ? "is-dragging"
                       : "",
                     moving?.key === key ? "is-moving" : "",
+                    moving?.key === key && (hasVerticalAlign || hasHorizontalAlign)
+                      ? "is-align-active"
+                      : "",
+                    alignedNeighborKeys.has(key) ? "is-align-match" : "",
                   ]
                     .filter(Boolean)
                     .join(" ")}
