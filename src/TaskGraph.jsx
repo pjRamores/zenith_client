@@ -129,8 +129,11 @@ function mergeTaskEvent(prev, data) {
   // Mirror the server ordering: running projects first, each group by last activity desc.
   const byActivity = (a, b) => String(b.lastActiveAt || "") < String(a.lastActiveAt || "") ? -1
     : String(b.lastActiveAt || "") > String(a.lastActiveAt || "") ? 1 : 0;
-  const running = projects.filter((project) => asArray(project.runningTasks).length > 0).sort(byActivity);
-  const idle = projects.filter((project) => asArray(project.runningTasks).length === 0).sort(byActivity);
+  // Mirror the server ordering: active projects first (running or queued), each group by last activity desc.
+  const activeTasks = (project) =>
+    asArray(project.runningTasks).length + asArray(project.queuedTasks).length;
+  const running = projects.filter((project) => activeTasks(project) > 0).sort(byActivity);
+  const idle = projects.filter((project) => activeTasks(project) === 0).sort(byActivity);
   return { ...prev, projects: [...running, ...idle] };
 }
 function formatElapsed(totalSeconds) {
@@ -1922,10 +1925,19 @@ export default function TaskGraph({ apiBase, health }) {
                   const linked = hasFocusFilter && !selected && focusedProjectIds.has(box.project.id);
                   const highlighted = !hasFocusFilter || focusedProjectIds.has(box.project.id);
                   const runningCount = asArray(box.project.runningTasks).length;
+                  const queuedCount = asArray(box.project.queuedTasks).length;
+                  const dispatchedCount = asArray(box.project.runningTasks).filter(
+                    (task) => task.status === "DISPATCHED",
+                  ).length;
+                  const activeCount = runningCount + queuedCount;
                   const longest = runningCount > 0
                     ? longestElapsed(box.project.runningTasks, nowMs)
                     : null;
                   const lastActive = displayDateTime(box.project.lastActiveAt) || "idle";
+                  const subParts = [`${runningCount} running`];
+                  if (queuedCount > 0) subParts.push(`${queuedCount} queued`);
+                  if (dispatchedCount > 0) subParts.push(`${dispatchedCount} dispatched`);
+                  subParts.push(longest ?? "—", lastActive);
                   return (
                     <g
                       key={box.project.id}
@@ -1933,7 +1945,7 @@ export default function TaskGraph({ apiBase, health }) {
                       tabIndex={0}
                       role="button"
                       aria-pressed={selected}
-                      aria-label={`Project ${box.project.name}, ${runningCount} running`}
+                      aria-label={`Project ${box.project.name}, ${runningCount} running${queuedCount > 0 ? `, ${queuedCount} queued` : ""}${dispatchedCount > 0 ? `, ${dispatchedCount} dispatched` : ""}`}
                       onClick={() => selectProject(box.project.id)}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
@@ -1966,7 +1978,7 @@ export default function TaskGraph({ apiBase, health }) {
                         width={3}
                         height={Math.max(18, box.h - 24)}
                         rx="1.5"
-                        className={runningCount > 0 ? "tg-node-accent is-running" : "tg-node-accent"}
+                        className={activeCount > 0 ? "tg-node-accent is-running" : "tg-node-accent"}
                         aria-hidden="true"
                       />
                       <g clipPath={`url(#tg-clip-p-${idx})`} className="tg-node-text-layer">
@@ -1974,13 +1986,13 @@ export default function TaskGraph({ apiBase, health }) {
                           cx={box.x + 18}
                           cy={box.y + box.h / 2 - 9}
                           r="3.8"
-                          className={runningCount > 0 ? "tg-dot-running" : "tg-dot-idle"}
+                          className={activeCount > 0 ? "tg-dot-running" : "tg-dot-idle"}
                         />
                         <text x={box.x + 28} y={box.y + box.h / 2 - 5} className="tg-node-title">
                           {truncateLabel(box.project.name, 22)}
                         </text>
                         <text x={box.x + 14} y={box.y + box.h / 2 + 14} className="tg-node-sub tabular">
-                          {runningCount} running · {longest ?? "—"} · {lastActive}
+                          {subParts.join(" · ")}
                         </text>
                       </g>
                     </g>
