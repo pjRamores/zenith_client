@@ -371,7 +371,7 @@ function App() {
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [editing, setEditing] = useState(null);
   const [historyProject, setHistoryProject] = useState(null);
-  const [progress, setProgress] = useState(null);
+  const [, setProgress] = useState(null);
   const [preview, setPreview] = useState(null);
   const [liveBubbles, setLiveBubbles] = useState(null);
   const [waiting, setWaiting] = useState(null);
@@ -408,8 +408,12 @@ function App() {
   const apiBaseRef = useRef(apiBase);
   const activeProjectIdRef = useRef(activeProjectId);
   const activeSessionIdRef = useRef(activeSessionId);
-  const abortRef = useRef(null);
   const historyRequestRef = useRef(0);
+  // One in-flight SSE stream per session: sessionId -> { controller, startedAt }.
+  // The controller map serves event handlers; streamKeys mirrors its keys for
+  // render, since refs must not be read during render.
+  const streamsRef = useRef(new Map());
+  const [streamKeys, setStreamKeys] = useState([]);
   const selectionRef = useRef(0);
   const loadedBaseRef = useRef(null);
 
@@ -605,9 +609,26 @@ function App() {
     }
   }
 
-  /** True when this conversation owns the stream that is still running. */
+  /** True when this conversation owns a stream that is still running. */
   function isStreamingSession(sessionId) {
-    return Boolean(sessionId && sending && progress?.sessionId === sessionId);
+    return Boolean(sessionId) && streamKeys.includes(sessionId);
+  }
+
+  /** Registers a session stream in both the handler map and the render mirror. */
+  function trackStream(key, entry) {
+    streamsRef.current.set(key, entry);
+    setStreamKeys(Array.from(streamsRef.current.keys()));
+  }
+
+  /** Drops a session stream from both the handler map and the render mirror. */
+  function untrackStream(key) {
+    streamsRef.current.delete(key);
+    setStreamKeys(Array.from(streamsRef.current.keys()));
+  }
+
+  /** Session the composer acts for: the active one, or the fallback scope without the library. */
+  function composerSessionId() {
+    return activeSessionId ?? fallbackSessionId;
   }
 
   /**
@@ -889,7 +910,8 @@ function App() {
   }
 
   function cancelSend() {
-    abortRef.current?.abort();
+    const stream = streamsRef.current.get(composerSessionId());
+    stream?.controller.abort();
   }
 
   useEffect(() => () => {
@@ -920,7 +942,7 @@ function App() {
   async function send(e) {
     e.preventDefault();
     const text = input.trim();
-    if (!text || sending || historyLoading) return;
+    if (!text || historyLoading) return;
     const known = historyRef.current;
     if (known[known.length - 1] !== text) {
       historyRef.current = [...known.slice(-(HISTORY_LIMIT - 1)), text];
@@ -945,9 +967,9 @@ function App() {
       startedAt,
       sessionId: activeSessionIdRef.current ?? null,
     });
-    setSending(true);
     const controller = new AbortController();
-    abortRef.current = controller;
+    let registeredKey = null;
+    let registeredTag = null;
     try {
       const base = apiBaseRef.current;
       const payload = { message: text };
@@ -968,6 +990,19 @@ function App() {
       setProgress({ startedAt, sessionId: streamSessionId });
       setWaiting({ sessionId: streamSessionId, startedAt: Date.now() });
       setNowMs(Date.now());
+
+      // One stream per session: a second send in the same session is a no-op
+      // (its composer shows Stop), while other sessions send freely.
+      const streamKey = streamSessionId ?? fallbackSessionId;
+      if (streamsRef.current.has(streamKey)) {
+        setProgress((prev) => (prev?.sessionId === streamSessionId ? null : prev));
+        setWaiting((prev) => (prev?.sessionId === streamSessionId ? null : prev));
+        return;
+      }
+      trackStream(streamKey, { controller, startedAt });
+      registeredKey = streamKey;
+      registeredTag = streamSessionId;
+      setSending(true);
 
       // If the user moved elsewhere while the target was being created, keep
       // the user bubble with its own session instead of the visible one.
@@ -1081,13 +1116,18 @@ function App() {
         setError(err.message || "Chat failed.");
       }
     } finally {
-      abortRef.current = null;
-      setProgress(null);
-      setPreview(null);
-      setLiveBubbles(null);
-      setSelectedLiveKey(null);
-      setWaiting(null);
-      setSending(false);
+      // Clear only this stream's visible slots; another session may be live.
+      // The registry key and the slot tag differ in fallback scope, where the
+      // tag stays null while the key is the adopted fallback session id.
+      if (registeredKey != null) {
+        untrackStream(registeredKey);
+        setSending(streamsRef.current.size > 0);
+        setProgress((prev) => (prev?.sessionId === registeredTag ? null : prev));
+        setPreview((prev) => (prev?.sessionId === registeredTag ? null : prev));
+        setLiveBubbles((prev) => (prev?.sessionId === registeredTag ? null : prev));
+        setSelectedLiveKey(null);
+        setWaiting((prev) => (prev?.sessionId === registeredTag ? null : prev));
+      }
     }
   }
 
@@ -2275,7 +2315,7 @@ function App() {
                       !e.altKey
                     ) {
                       e.preventDefault();
-                      if (!sending && input.trim() && !historyLoading) {
+                      if (!isStreamingSession(composerSessionId()) && input.trim() && !historyLoading) {
                         void send(e);
                       }
                     }
@@ -2291,7 +2331,7 @@ function App() {
                   <span className="composer-hints">
                     Enter to send · Shift+Enter new line · ↑↓ history
                   </span>
-                  {sending ? (
+                  {isStreamingSession(composerSessionId()) ? (
                     <button
                       type="button"
                       className="composer-submit stop"
