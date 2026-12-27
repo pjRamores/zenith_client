@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 /**
- * Shared fullscreen viewer for JSON or Markdown text fields (task graph
- * payload/result, chat full message). Detects the content kind: JSON gets a
- * collapsible attribute tree, Markdown gets a lightweight rendered view, and
- * anything else falls back to preformatted text. No new dependencies. When
- * onSave is provided, an Edit toggle swaps the rendered view for a textarea;
- * saving calls onSave with the draft and returns to the rendered view.
+ * Shared fullscreen viewer & editor for JSON, Markdown, and plain text fields
+ * (task graph payload/result, agent prompts, loop instructions, chat replies).
+ * No external dependencies and no raw HTML injection.
+ *
+ * When onSave is provided, an Edit toggle switches to a line-numbered editor
+ * with optional live Split preview (JSON tree / rendered Markdown), Format /
+ * Minify actions for JSON, Tab indentation, and Ctrl/Cmd+S saving.
  */
 
 function detectContentKind(text) {
@@ -17,7 +18,7 @@ function detectContentKind(text) {
       JSON.parse(trimmed);
       return "json";
     } catch {
-      // Not JSON; fall through to Markdown/plain-text detection.
+      // Not valid JSON; fall through to Markdown / plain-text detection.
     }
   }
   if (/^(#{1,6}\s+|```|>\s|(\s*[-*+]\s)|(\s*\d+\.\s)|(\|.+\|)\s*$)/m.test(trimmed)) {
@@ -30,73 +31,133 @@ function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/* Compact collapsible JSON tree. Paths are positional (parent/index), so
- * duplicate or dotted keys can never collide. Everything starts expanded. */
-function JsonNode({ name, value, path, depth, collapsed, onToggle }) {
-  const compound = Array.isArray(value) || isPlainObject(value);
-  if (!compound) {
-    return (
-      <div className="jv-row">
-        {name != null && (
-          <>
-            <span className="jv-key">{name}</span>
-            <span className="jv-sep">: </span>
-          </>
-        )}
-        <JsonScalar value={value} />
-      </div>
-    );
+function formatBytes(chars) {
+  if (chars < 1024) return `${chars} B`;
+  if (chars < 1024 * 1024) return `${(chars / 1024).toFixed(1)} KB`;
+  return `${(chars / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function writeClipboard(value) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(value);
+    return true;
   }
-  const entries = Array.isArray(value)
-    ? value.map((item, index) => [String(index), item])
-    : Object.entries(value);
-  const isCollapsed = collapsed.has(path);
-  const label = Array.isArray(value) ? `Array[${entries.length}]` : `Object{${entries.length}}`;
+  const ta = document.createElement("textarea");
+  ta.value = value;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand("copy");
+  ta.remove();
+  return ok;
+}
+
+function countStats(text, kind, parsedJson) {
+  const raw = String(text ?? "");
+  const chars = raw.length;
+  const lines = raw === "" ? 0 : raw.split("\n").length;
+  if (kind === "json" && parsedJson !== null) {
+    if (Array.isArray(parsedJson)) {
+      return { lines, chars, extra: `${parsedJson.length} item${parsedJson.length === 1 ? "" : "s"}` };
+    }
+    if (isPlainObject(parsedJson)) {
+      const keys = Object.keys(parsedJson).length;
+      return { lines, chars, extra: `${keys} key${keys === 1 ? "" : "s"}` };
+    }
+  }
+  const words = raw.trim() ? raw.trim().split(/\s+/).length : 0;
+  return { lines, chars, extra: `${words} word${words === 1 ? "" : "s"}` };
+}
+
+function parseJsonSafe(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return { ok: false, data: null, error: "Empty input" };
+  try {
+    return { ok: true, data: JSON.parse(trimmed), error: null };
+  } catch (err) {
+    return { ok: false, data: null, error: err?.message || "Invalid JSON" };
+  }
+}
+
+/* Safe token-based JSON syntax highlighter for Raw view (React elements only). */
+const JSON_TOKEN =
+  /("(?:\\.|[^"\\])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}[\],:])/g;
+
+function renderHighlightedJsonLine(line, lineIndex) {
+  const parts = line.split(JSON_TOKEN);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    const key = `${lineIndex}-${idx}`;
+    if (/^"(?:\\.|[^"\\])*"\s*:$/.test(part)) {
+      const colonIdx = part.lastIndexOf(":");
+      return (
+        <span key={key}>
+          <span className="jv-tok-key">{part.slice(0, colonIdx)}</span>
+          <span className="jv-tok-punct">{part.slice(colonIdx)}</span>
+        </span>
+      );
+    }
+    if (part.startsWith('"')) return <span key={key} className="jv-tok-string">{part}</span>;
+    if (part === "true" || part === "false") return <span key={key} className="jv-tok-bool">{part}</span>;
+    if (part === "null") return <span key={key} className="jv-tok-null">{part}</span>;
+    if (/^-?\d/.test(part)) return <span key={key} className="jv-tok-number">{part}</span>;
+    if (/^[{}[\],:]$/.test(part)) return <span key={key} className="jv-tok-punct">{part}</span>;
+    return <span key={key}>{part}</span>;
+  });
+}
+
+function LineNumberedCode({ text, highlightJson = false }) {
+  const lines = useMemo(() => String(text ?? "").split("\n"), [text]);
   return (
-    <div className="jv-node">
-      <div className="jv-row">
-        <button
-          type="button"
-          className="jv-toggle"
-          aria-expanded={!isCollapsed}
-          aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${name ?? "root"}`}
-          onClick={() => onToggle(path)}
-        >
-          <span aria-hidden="true">{isCollapsed ? "▸" : "▾"}</span>
-        </button>
-        {name != null && (
-          <>
-            <span className="jv-key">{name}</span>
-            <span className="jv-sep">: </span>
-          </>
-        )}
-        <span className="jv-preview">{label}</span>
+    <div className="fs-code-view">
+      <div className="fs-gutter" aria-hidden="true">
+        {lines.map((_, i) => (
+          <div key={i} className="fs-gutter-line">
+            {i + 1}
+          </div>
+        ))}
       </div>
-      {!isCollapsed && (
-        <div className="jv-children">
-          {entries.map(([key, item], index) => (
-            <JsonNode
-              key={`${path}/${index}`}
-              name={Array.isArray(value) ? null : key}
-              value={item}
-              path={`${path}/${index}`}
-              depth={depth + 1}
-              collapsed={collapsed}
-              onToggle={onToggle}
-            />
+      <pre className="fs-code-content">
+        <code>
+          {lines.map((line, i) => (
+            <div key={i} className="fs-code-line">
+              {highlightJson ? renderHighlightedJsonLine(line, i) : (line || " ")}
+            </div>
           ))}
-        </div>
-      )}
+        </code>
+      </pre>
     </div>
   );
 }
 
-function JsonScalar({ value }) {
-  if (value === null) return <span className="jv-null">null</span>;
-  if (typeof value === "string") return <span className="jv-string">"{value}"</span>;
-  if (typeof value === "number") return <span className="jv-number">{String(value)}</span>;
-  if (typeof value === "boolean") return <span className="jv-bool">{String(value)}</span>;
-  return <span>{String(value)}</span>;
+/* Search helper for JSON tree: returns matched node paths & ancestor paths to expand. */
+function collectJsonMatches(value, name, path, query, matched, expand) {
+  if (!query) return false;
+  const q = query.toLowerCase();
+  const keyMatch = name != null && String(name).toLowerCase().includes(q);
+  const compound = Array.isArray(value) || isPlainObject(value);
+  if (!compound) {
+    const valMatch = String(value).toLowerCase().includes(q);
+    if (keyMatch || valMatch) {
+      matched.add(path);
+      return true;
+    }
+    return false;
+  }
+  const entries = Array.isArray(value)
+    ? value.map((item, idx) => [String(idx), item])
+    : Object.entries(value);
+  let childHit = false;
+  entries.forEach(([k, item], idx) => {
+    if (collectJsonMatches(item, Array.isArray(value) ? null : k, `${path}/${idx}`, query, matched, expand)) {
+      childHit = true;
+    }
+  });
+  if (keyMatch) matched.add(path);
+  if (childHit) expand.add(path);
+  return keyMatch || childHit;
 }
 
 function collectPaths(value, path, into) {
@@ -108,8 +169,209 @@ function collectPaths(value, path, into) {
   return into;
 }
 
-function JsonTree({ data }) {
+function JsonScalar({ value }) {
+  if (value === null) return <span className="jv-null">null</span>;
+  if (typeof value === "string") return <span className="jv-string">&quot;{value}&quot;</span>;
+  if (typeof value === "number") return <span className="jv-number">{String(value)}</span>;
+  if (typeof value === "boolean") return <span className="jv-bool">{String(value)}</span>;
+  return <span>{String(value)}</span>;
+}
+
+function JsonCopyButton({ value, label }) {
+  const [ok, setOk] = useState(false);
+  const timerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
+
+  async function onCopy(event) {
+    event.stopPropagation();
+    try {
+      const serialized = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+      await writeClipboard(serialized);
+      setOk(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setOk(false), 1200);
+    } catch {
+      // Clipboard unavailable.
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      className={`jv-copy-btn${ok ? " is-copied" : ""}`}
+      onClick={onCopy}
+      title={ok ? "Copied" : `Copy ${label}`}
+      aria-label={ok ? "Copied" : `Copy ${label}`}
+    >
+      {ok ? (
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polyline points="3.5 8.5 6.5 11.5 12.5 4.5" />
+        </svg>
+      ) : (
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+          <path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
+function JsonNode({
+  name,
+  arrayIndex,
+  value,
+  path,
+  depth,
+  isLast,
+  collapsed,
+  matchedPaths,
+  expandPaths,
+  filtering,
+  onToggle,
+}) {
+  const compound = Array.isArray(value) || isPlainObject(value);
+  const isMatch = filtering && matchedPaths.has(path);
+  const comma = !isLast ? <span className="jv-punct">,</span> : null;
+
+  if (!compound) {
+    return (
+      <div className={`jv-row${isMatch ? " is-match" : ""}`}>
+        <span className="jv-toggle-spacer" aria-hidden="true" />
+        {name != null && (
+          <>
+            <span className="jv-key">&quot;{name}&quot;</span>
+            <span className="jv-sep">: </span>
+          </>
+        )}
+        {arrayIndex != null && <span className="jv-index">{arrayIndex}</span>}
+        <JsonScalar value={value} />
+        {comma}
+        <JsonCopyButton value={value} label={name ?? "value"} />
+      </div>
+    );
+  }
+
+  const isArr = Array.isArray(value);
+  const entries = isArr
+    ? value.map((item, index) => [String(index), item])
+    : Object.entries(value);
+  const openBrace = isArr ? "[" : "{";
+  const closeBrace = isArr ? "]" : "}";
+  const countLabel = isArr
+    ? `${entries.length} item${entries.length === 1 ? "" : "s"}`
+    : `${entries.length} key${entries.length === 1 ? "" : "s"}`;
+
+  const isCollapsed = filtering
+    ? !expandPaths.has(path) && entries.length > 0 && collapsed.has(path)
+    : collapsed.has(path);
+
+  if (entries.length === 0) {
+    return (
+      <div className={`jv-row${isMatch ? " is-match" : ""}`}>
+        <span className="jv-toggle-spacer" aria-hidden="true" />
+        {name != null && (
+          <>
+            <span className="jv-key">&quot;{name}&quot;</span>
+            <span className="jv-sep">: </span>
+          </>
+        )}
+        {arrayIndex != null && <span className="jv-index">{arrayIndex}</span>}
+        <span className="jv-punct">{openBrace}{closeBrace}</span>
+        {comma}
+      </div>
+    );
+  }
+
+  return (
+    <div className="jv-node">
+      <div className={`jv-row is-branch${isMatch ? " is-match" : ""}`}>
+        <button
+          type="button"
+          className={`jv-toggle${isCollapsed ? " is-collapsed" : ""}`}
+          aria-expanded={!isCollapsed}
+          aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${name ?? "root"}`}
+          onClick={() => onToggle(path)}
+        >
+          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="3 4.5 6 7.5 9 4.5" />
+          </svg>
+        </button>
+        {name != null && (
+          <>
+            <span className="jv-key">&quot;{name}&quot;</span>
+            <span className="jv-sep">: </span>
+          </>
+        )}
+        {arrayIndex != null && <span className="jv-index">{arrayIndex}</span>}
+        <span className="jv-punct">{openBrace}</span>
+        {isCollapsed ? (
+          <button
+            type="button"
+            className="jv-preview-btn"
+            onClick={() => onToggle(path)}
+          >
+            {countLabel}
+          </button>
+        ) : (
+          <span className="jv-meta">{countLabel}</span>
+        )}
+        {isCollapsed && (
+          <>
+            <span className="jv-punct">{closeBrace}</span>
+            {comma}
+          </>
+        )}
+        <JsonCopyButton value={value} label={name ?? "object"} />
+      </div>
+      {!isCollapsed && (
+        <>
+          <div className="jv-children">
+            {entries.map(([key, item], index) => (
+              <JsonNode
+                key={`${path}/${index}`}
+                name={isArr ? null : key}
+                arrayIndex={isArr ? index : null}
+                value={item}
+                path={`${path}/${index}`}
+                depth={depth + 1}
+                isLast={index === entries.length - 1}
+                collapsed={collapsed}
+                matchedPaths={matchedPaths}
+                expandPaths={expandPaths}
+                filtering={filtering}
+                onToggle={onToggle}
+              />
+            ))}
+          </div>
+          <div className="jv-row jv-close-row">
+            <span className="jv-toggle-spacer" aria-hidden="true" />
+            <span className="jv-punct">{closeBrace}</span>
+            {comma}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function JsonTree({ data, compact = false }) {
   const [collapsed, setCollapsed] = useState(() => new Set());
+  const [query, setQuery] = useState("");
+  const trimmedQuery = query.trim();
+
+  const { matchedPaths, expandPaths } = useMemo(() => {
+    const matched = new Set();
+    const expand = new Set();
+    if (trimmedQuery) {
+      collectJsonMatches(data, null, "", trimmedQuery, matched, expand);
+    }
+    return { matchedPaths: matched, expandPaths: expand };
+  }, [data, trimmedQuery]);
+
   const toggle = (path) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -118,28 +380,99 @@ function JsonTree({ data }) {
       return next;
     });
   };
+
   return (
-    <div className="jv-tree">
+    <div className={`jv-tree${compact ? " is-compact" : ""}`}>
       <div className="jv-toolbar">
-        <button type="button" className="mini" onClick={() => setCollapsed(new Set())}>
-          Expand all
-        </button>
-        <button
-          type="button"
-          className="mini"
-          onClick={() => setCollapsed(new Set(collectPaths(data, "", [])))}
-        >
-          Collapse all
-        </button>
+        <div className="jv-search-wrap">
+          <svg className="jv-search-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" />
+            <line x1="10.5" y1="10.5" x2="14" y2="14" />
+          </svg>
+          <input
+            type="search"
+            className="jv-search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search keys or values…"
+            aria-label="Filter JSON keys or values"
+          />
+          {trimmedQuery && (
+            <span className="jv-match-count tabular">
+              {matchedPaths.size} {matchedPaths.size === 1 ? "match" : "matches"}
+            </span>
+          )}
+        </div>
+        <div className="jv-toolbar-btns">
+          <button type="button" className="mini" onClick={() => setCollapsed(new Set())}>
+            Expand
+          </button>
+          <button
+            type="button"
+            className="mini"
+            onClick={() => setCollapsed(new Set(collectPaths(data, "", [])))}
+          >
+            Collapse
+          </button>
+        </div>
       </div>
-      <JsonNode name={null} value={data} path="" depth={0} collapsed={collapsed} onToggle={toggle} />
+      <div className="jv-scroll">
+        <JsonNode
+          name={null}
+          arrayIndex={null}
+          value={data}
+          path=""
+          depth={0}
+          isLast
+          collapsed={collapsed}
+          matchedPaths={matchedPaths}
+          expandPaths={expandPaths}
+          filtering={Boolean(trimmedQuery)}
+          onToggle={toggle}
+        />
+      </div>
     </div>
   );
 }
 
-/* Minimal Markdown renderer for the doc shapes in this app (scope/PRD docs,
- * chat replies): headings, fences, tables, lists, quotes, rules, paragraphs,
- * plus inline code, bold, italic, and links. No raw HTML is ever injected. */
+/* Safe code fence block with language badge and Copy button. */
+function MdCodeBlock({ language, code }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
+
+  async function onCopy() {
+    try {
+      await writeClipboard(code);
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1400);
+    } catch {
+      // Clipboard unavailable.
+    }
+  }
+
+  return (
+    <div className="md-code-wrap">
+      <div className="md-code-head">
+        <span className="md-code-lang">{language || "code"}</span>
+        <button type="button" className="md-code-copy" onClick={onCopy}>
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre className="md-code">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+/* Minimal Markdown renderer (no raw HTML injection): headings, fences with
+ * copy header, tables, task lists, lists, quotes, rules, paragraphs, inline
+ * code, bold, italic, and safe links. */
 const INLINE_TOKEN = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\n]+\))/g;
 
 function renderInline(text, keyPrefix) {
@@ -172,7 +505,7 @@ function isTableSeparator(line) {
 }
 
 function renderMarkdown(text) {
-  const lines = String(text).split("\n");
+  const lines = String(text ?? "").split("\n");
   const blocks = [];
   let index = 0;
   while (index < lines.length) {
@@ -181,8 +514,9 @@ function renderMarkdown(text) {
       index += 1;
       continue;
     }
-    const fence = /^(\s*)```(\w*)\s*$/.exec(line);
+    const fence = /^(\s*)```([\w.+-]*)\s*$/.exec(line);
     if (fence) {
+      const lang = fence[2] || "";
       const code = [];
       index += 1;
       while (index < lines.length && !/^\s*```\s*$/.test(lines[index])) {
@@ -191,9 +525,7 @@ function renderMarkdown(text) {
       }
       index += 1;
       blocks.push(
-        <pre key={blocks.length} className="md-code">
-          <code>{code.join("\n")}</code>
-        </pre>,
+        <MdCodeBlock key={blocks.length} language={lang} code={code.join("\n")} />,
       );
       continue;
     }
@@ -222,24 +554,26 @@ function renderMarkdown(text) {
         index += 1;
       }
       blocks.push(
-        <table key={blocks.length} className="md-table">
-          <thead>
-            <tr>
-              {header.map((cell, cellIndex) => (
-                <th key={cellIndex}>{renderInline(cell, `th-${blocks.length}-${cellIndex}`)}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row, rowIndex) => (
-              <tr key={rowIndex}>
-                {row.map((cell, cellIndex) => (
-                  <td key={cellIndex}>{renderInline(cell, `td-${blocks.length}-${rowIndex}-${cellIndex}`)}</td>
+        <div key={blocks.length} className="md-table-wrap">
+          <table className="md-table">
+            <thead>
+              <tr>
+                {header.map((cell, cellIndex) => (
+                  <th key={cellIndex}>{renderInline(cell, `th-${blocks.length}-${cellIndex}`)}</th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>,
+            </thead>
+            <tbody>
+              {rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {row.map((cell, cellIndex) => (
+                    <td key={cellIndex}>{renderInline(cell, `td-${blocks.length}-${rowIndex}-${cellIndex}`)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
       );
       continue;
     }
@@ -278,11 +612,30 @@ function renderMarkdown(text) {
         index += 1;
       }
       const ListTag = ordered ? "ol" : "ul";
+      const hasTask = !ordered && items.some((item) => /^\[[ xX]\]\s/.test(item));
       blocks.push(
-        <ListTag key={blocks.length} className="md-list">
-          {items.map((item, itemIndex) => (
-            <li key={itemIndex}>{renderInline(item, `li-${blocks.length}-${itemIndex}`)}</li>
-          ))}
+        <ListTag key={blocks.length} className={`md-list${hasTask ? " is-task-list" : ""}`}>
+          {items.map((item, itemIndex) => {
+            const taskMatch = !ordered ? /^\[([ xX])\]\s+(.*)$/.exec(item) : null;
+            if (taskMatch) {
+              const checked = taskMatch[1].toLowerCase() === "x";
+              return (
+                <li key={itemIndex} className={`md-task-item${checked ? " is-checked" : ""}`}>
+                  <span className={`md-checkbox${checked ? " is-checked" : ""}`} aria-hidden="true">
+                    {checked && (
+                      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="2.5 6.2 5 8.7 9.5 3.3" />
+                      </svg>
+                    )}
+                  </span>
+                  <span>{renderInline(taskMatch[2], `li-${blocks.length}-${itemIndex}`)}</span>
+                </li>
+              );
+            }
+            return (
+              <li key={itemIndex}>{renderInline(item, `li-${blocks.length}-${itemIndex}`)}</li>
+            );
+          })}
         </ListTag>,
       );
       continue;
@@ -311,25 +664,125 @@ function renderMarkdown(text) {
   return blocks;
 }
 
+/* Line-numbered monospace editor with synchronized scroll gutter & Tab/Shift+Tab indent. */
+function CodeEditorPane({ value, onChange, onSaveShortcut, placeholder }) {
+  const gutterRef = useRef(null);
+  const taRef = useRef(null);
+  const lineCount = useMemo(() => Math.max(1, String(value ?? "").split("\n").length), [value]);
+
+  function handleScroll(event) {
+    if (gutterRef.current) gutterRef.current.scrollTop = event.target.scrollTop;
+  }
+
+  function handleKeyDown(event) {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      onSaveShortcut?.();
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      const el = event.target;
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const current = el.value;
+      if (event.shiftKey) {
+        const lineStart = current.lastIndexOf("\n", start - 1) + 1;
+        const before = current.slice(0, lineStart);
+        const target = current.slice(lineStart);
+        const strip = target.startsWith("  ") ? 2 : target.startsWith("\t") || target.startsWith(" ") ? 1 : 0;
+        if (strip > 0) {
+          const next = before + target.slice(strip);
+          onChange(next);
+          requestAnimationFrame(() => {
+            el.selectionStart = Math.max(lineStart, start - strip);
+            el.selectionEnd = Math.max(lineStart, end - strip);
+          });
+        }
+      } else {
+        const next = `${current.slice(0, start)}  ${current.slice(end)}`;
+        onChange(next);
+        requestAnimationFrame(() => {
+          el.selectionStart = start + 2;
+          el.selectionEnd = start + 2;
+        });
+      }
+    }
+  }
+
+  return (
+    <div className="fs-editor-shell">
+      <div ref={gutterRef} className="fs-editor-gutter" aria-hidden="true">
+        {Array.from({ length: lineCount }, (_, idx) => (
+          <div key={idx} className="fs-gutter-line">
+            {idx + 1}
+          </div>
+        ))}
+      </div>
+      <textarea
+        ref={taRef}
+        className="fs-edit"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onScroll={handleScroll}
+        onKeyDown={handleKeyDown}
+        placeholder={placeholder}
+        spellCheck={false}
+        aria-label="Edit content"
+      />
+    </div>
+  );
+}
+
 export default function FullscreenViewer({ title, text, onClose, onSave }) {
   const editable = typeof onSave === "function";
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [viewMode, setViewMode] = useState("rendered"); // "rendered" | "raw"
+  const [editMode, setEditMode] = useState("split"); // "write" | "split" | "preview"
   const copyTimerRef = useRef(null);
-  const kind = useMemo(() => detectContentKind(text), [text]);
-  const parsed = useMemo(() => {
+
+  const sourceText = String(text ?? "");
+  const activeText = editing ? draft : sourceText;
+  const kind = useMemo(() => detectContentKind(sourceText), [sourceText]);
+  const draftKind = useMemo(() => {
+    const trimmed = String(draft ?? "").trim();
+    if (kind === "json" || trimmed.startsWith("{") || trimmed.startsWith("[")) return "json";
+    return detectContentKind(draft);
+  }, [kind, draft]);
+  const effectiveKind = editing ? draftKind : kind;
+
+  const parsedSource = useMemo(() => {
     if (kind !== "json") return null;
-    try {
-      return JSON.parse(String(text).trim());
-    } catch {
-      return null;
-    }
-  }, [kind, text]);
+    return parseJsonSafe(sourceText).data;
+  }, [kind, sourceText]);
+
+  const draftJson = useMemo(() => {
+    if (!editing || draftKind !== "json") return null;
+    return parseJsonSafe(draft);
+  }, [editing, draftKind, draft]);
+
+  const rawPrettyJson = useMemo(() => {
+    if (kind !== "json" || parsedSource === null) return sourceText;
+    return JSON.stringify(parsedSource, null, 2);
+  }, [kind, parsedSource, sourceText]);
+
+  const stats = useMemo(
+    () => countStats(activeText, effectiveKind, editing ? draftJson?.data ?? null : parsedSource),
+    [activeText, effectiveKind, editing, draftJson, parsedSource],
+  );
+
+  const isDirty = editing && draft !== sourceText;
+  const canSplitPreview = effectiveKind === "json" || effectiveKind === "markdown";
 
   function startEdit() {
-    setDraft(String(text ?? ""));
+    const initial = kind === "json" && parsedSource !== null
+      ? JSON.stringify(parsedSource, null, 2)
+      : sourceText;
+    setDraft(initial);
+    setEditMode(kind === "json" || kind === "markdown" ? "split" : "write");
     setEditing(true);
   }
 
@@ -349,32 +802,25 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
     setEditing(false);
   }
 
+  function formatDraftJson(minified = false) {
+    if (!draftJson?.ok) return;
+    setDraft(minified ? JSON.stringify(draftJson.data) : JSON.stringify(draftJson.data, null, 2));
+  }
+
   async function copyContent() {
-    const value = String(editing ? draft : (text ?? ""));
+    const value = editing ? draft : (viewMode === "raw" && kind === "json" ? rawPrettyJson : sourceText);
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-      } else {
-        // Fallback for non-secure contexts without the async API.
-        const ta = document.createElement("textarea");
-        ta.value = value;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        ta.remove();
-      }
+      await writeClipboard(value);
       setCopied(true);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopied(false), 1500);
     } catch {
-      // Clipboard unavailable: leave the button unchanged.
+      // Clipboard unavailable.
     }
   }
 
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -383,11 +829,15 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
       if (editing) {
         setEditing(false);
         setSaving(false);
-      } else onClose();
+      } else {
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [editing, onClose]);
+
+  const kindLabel = effectiveKind === "markdown" ? "Markdown" : effectiveKind.toUpperCase();
 
   return (
     <div
@@ -402,24 +852,99 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
       <div className="fs-modal">
         <div className="fs-head">
           <div className="fs-title-wrap">
-            <h3>{title || "Full screen"}</h3>
-            {kind !== "empty" && <span className="fs-kind">{kind.toUpperCase()}</span>}
+            <h3 title={title || "Full screen"}>{title || "Full screen"}</h3>
+            {effectiveKind !== "empty" && (
+              <span className={`fs-kind kind-${effectiveKind}`}>{kindLabel}</span>
+            )}
+            {isDirty && <span className="fs-dirty-dot" title="Unsaved changes">Modified</span>}
           </div>
+
           <div className="fs-actions">
+            {!editing && (kind === "json" || kind === "markdown") && (
+              <div className="fs-segmented" role="group" aria-label="View mode">
+                <button
+                  type="button"
+                  className={viewMode === "rendered" ? "is-active" : ""}
+                  onClick={() => setViewMode("rendered")}
+                >
+                  {kind === "json" ? "Tree" : "Rendered"}
+                </button>
+                <button
+                  type="button"
+                  className={viewMode === "raw" ? "is-active" : ""}
+                  onClick={() => setViewMode("raw")}
+                >
+                  {kind === "json" ? "Raw" : "Source"}
+                </button>
+              </div>
+            )}
+
+            {editing && canSplitPreview && (
+              <div className="fs-segmented" role="group" aria-label="Editor layout">
+                <button
+                  type="button"
+                  className={editMode === "write" ? "is-active" : ""}
+                  onClick={() => setEditMode("write")}
+                >
+                  Write
+                </button>
+                <button
+                  type="button"
+                  className={editMode === "split" ? "is-active" : ""}
+                  onClick={() => setEditMode("split")}
+                >
+                  Split
+                </button>
+                <button
+                  type="button"
+                  className={editMode === "preview" ? "is-active" : ""}
+                  onClick={() => setEditMode("preview")}
+                >
+                  Preview
+                </button>
+              </div>
+            )}
+
+            {editing && draftKind === "json" && (
+              <div className="fs-format-group">
+                <button
+                  type="button"
+                  className="mini"
+                  disabled={!draftJson?.ok}
+                  onClick={() => formatDraftJson(false)}
+                  title={draftJson?.ok ? "Pretty-print JSON (2 spaces)" : "Fix JSON syntax to format"}
+                >
+                  Format
+                </button>
+                <button
+                  type="button"
+                  className="mini"
+                  disabled={!draftJson?.ok}
+                  onClick={() => formatDraftJson(true)}
+                  title={draftJson?.ok ? "Minify JSON to one line" : "Fix JSON syntax to minify"}
+                >
+                  Minify
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
-              className="mini"
+              className={`mini fs-copy-btn${copied ? " is-copied" : ""}`}
               onClick={copyContent}
-              disabled={editing ? !draft : text == null || String(text) === ""}
+              disabled={editing ? !draft : sourceText === ""}
             >
-              {copied ? "Copied" : "Copy"}
+              {copied ? "Copied!" : "Copy"}
             </button>
+
             {editable && !editing && (
               <button type="button" className="mini" onClick={startEdit}>
                 Edit
               </button>
             )}
+
             <span className="action-divider" aria-hidden="true" />
+
             {editing ? (
               <>
                 <button
@@ -446,23 +971,98 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
             )}
           </div>
         </div>
-        <div className={editing ? "fs-body fs-body-edit" : "fs-body"}>
+
+        <div
+          className={
+            editing
+              ? `fs-body fs-body-edit mode-${canSplitPreview ? editMode : "write"}`
+              : `fs-body kind-${kind}${viewMode === "raw" ? " is-raw" : ""}`
+          }
+        >
           {editing ? (
-            <textarea
-              className="fs-edit"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              aria-label="Edit content"
-            />
+            <>
+              {(editMode !== "preview" || !canSplitPreview) && (
+                <div className="fs-pane fs-pane-editor">
+                  <CodeEditorPane
+                    value={draft}
+                    onChange={setDraft}
+                    onSaveShortcut={saveEdit}
+                    placeholder={
+                      draftKind === "json"
+                        ? '{\n  "key": "value"\n}'
+                        : "Write Markdown or plain text…"
+                    }
+                  />
+                </div>
+              )}
+              {canSplitPreview && editMode !== "write" && (
+                <div className="fs-pane fs-pane-preview">
+                  {draftKind === "json" ? (
+                    draftJson?.ok ? (
+                      <JsonTree data={draftJson.data} compact={editMode === "split"} />
+                    ) : (
+                      <div className="fs-json-error" role="alert">
+                        <strong>JSON syntax error</strong>
+                        <p>{draftJson?.error}</p>
+                      </div>
+                    )
+                  ) : draft.trim() ? (
+                    <div className="md-doc">{renderMarkdown(draft)}</div>
+                  ) : (
+                    <p className="muted fs-preview-empty">Preview appears here as you type…</p>
+                  )}
+                </div>
+              )}
+            </>
           ) : (
             <>
-              {kind === "json" && parsed !== null && <JsonTree data={parsed} />}
-              {kind === "markdown" && <div className="md-doc">{renderMarkdown(text)}</div>}
-              {kind === "text" && <pre className="fs-pre">{String(text)}</pre>}
-              {kind === "empty" && <p className="muted">Nothing to show.</p>}
+              {kind === "json" && parsedSource !== null && (
+                viewMode === "raw"
+                  ? <LineNumberedCode text={rawPrettyJson} highlightJson />
+                  : <JsonTree data={parsedSource} />
+              )}
+              {kind === "markdown" && (
+                viewMode === "raw"
+                  ? <LineNumberedCode text={sourceText} />
+                  : <div className="md-doc">{renderMarkdown(sourceText)}</div>
+              )}
+              {kind === "text" && <LineNumberedCode text={sourceText} />}
+              {kind === "empty" && (
+                <div className="fs-empty-state">
+                  <p className="muted">Nothing to show.</p>
+                  {editable && (
+                    <button type="button" className="mini" onClick={startEdit}>
+                      Start writing
+                    </button>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>
+
+        <footer className="fs-foot">
+          <div className="fs-foot-left tabular">
+            <span>{stats.lines} {stats.lines === 1 ? "line" : "lines"}</span>
+            <span className="fs-foot-sep" aria-hidden="true">·</span>
+            <span>{stats.extra}</span>
+            <span className="fs-foot-sep" aria-hidden="true">·</span>
+            <span>{formatBytes(stats.chars)}</span>
+          </div>
+          <div className="fs-foot-right">
+            {editing && draftKind === "json" && (
+              <span className={`fs-validity ${draftJson?.ok ? "is-valid" : "is-invalid"}`}>
+                {draftJson?.ok ? "Valid JSON" : draftJson?.error}
+              </span>
+            )}
+            {editing && (
+              <span className="fs-shortcut-hint">Ctrl/⌘+S save · Tab indent · Esc cancel</span>
+            )}
+            {!editing && (
+              <span className="fs-shortcut-hint">Esc close</span>
+            )}
+          </div>
+        </footer>
       </div>
     </div>
   );
