@@ -97,6 +97,41 @@ function isTerminal(status) {
     String(status || "").toUpperCase(),
   );
 }
+function projectHasActiveConnector(project) {
+  return asArray(project?.runningTasks).some(
+    (task) => statusCategory(task.status || "PROCESSING") === "active",
+  );
+}
+
+function findActiveSession(sessions, project, preferredSessionId = null) {
+  const list = asArray(sessions);
+  if (list.length === 0) return null;
+  if (preferredSessionId) {
+    const exact = list.find((item) => item.id === preferredSessionId);
+    if (exact) return exact;
+  }
+  const byTimeDesc = (a, b) => {
+    const ta = String(a?.lastActiveAt || "");
+    const tb = String(b?.lastActiveAt || "");
+    return tb < ta ? -1 : tb > ta ? 1 : 0;
+  };
+  const activeSessionIds = new Set(
+    asArray(project?.runningTasks)
+      .filter(
+        (task) =>
+          statusCategory(task.status || "PROCESSING") === "active"
+          && task.sessionId,
+      )
+      .map((task) => task.sessionId),
+  );
+  if (activeSessionIds.size > 0) {
+    const matched = list.filter((s) => activeSessionIds.has(s.id)).sort(byTimeDesc);
+    if (matched.length > 0) return matched[0];
+  }
+  const running = list.filter((s) => Boolean(s.running)).sort(byTimeDesc);
+  return running[0] || null;
+}
+
 /**
  * Merges one task.created/task.updated event into a snapshot without refetching: upserts the task into
  * runningTasks or queuedTasks by status (preserving fields the event doesn't carry, like createdAt) or drops
@@ -108,6 +143,7 @@ function mergeTaskEvent(prev, data) {
   const terminal = isTerminal(data.status);
   const status = String(data.status || "PROCESSING").toUpperCase();
   const queued = !terminal && status === "PENDING";
+  const nowIso = new Date().toISOString();
   let changed = false;
   const projects = asArray(prev.projects).map((project) => {
     if (project.id !== data.projectId) return project;
@@ -118,6 +154,7 @@ function mergeTaskEvent(prev, data) {
     if (!terminal) {
       const entry = {
         taskId: data.taskId,
+        sessionId: data.sessionId ?? existing?.sessionId ?? null,
         agentName: data.agentName || existing?.agentName || "agent",
         status: data.status || "PROCESSING",
         account: data.account ?? existing?.account ?? null,
@@ -130,13 +167,18 @@ function mergeTaskEvent(prev, data) {
       return project;
     }
     changed = true;
-    return { ...project, runningTasks: tasks, queuedTasks };
+    const nextLastActive = !terminal && !queued ? nowIso : project.lastActiveAt;
+    return {
+      ...project,
+      runningTasks: tasks,
+      queuedTasks,
+      lastActiveAt: nextLastActive,
+    };
   });
   if (!changed) return prev;
-  // Mirror the server ordering: running projects first, each group by last activity desc.
+  // Mirror the server ordering: active projects first (running or queued), each group by last activity desc.
   const byActivity = (a, b) => String(b.lastActiveAt || "") < String(a.lastActiveAt || "") ? -1
     : String(b.lastActiveAt || "") > String(a.lastActiveAt || "") ? 1 : 0;
-  // Mirror the server ordering: active projects first (running or queued), each group by last activity desc.
   const activeTasks = (project) =>
     asArray(project.runningTasks).length + asArray(project.queuedTasks).length;
   const running = projects.filter((project) => activeTasks(project) > 0).sort(byActivity);
@@ -638,6 +680,7 @@ export default function TaskGraph({ apiBase, health }) {
     });
   }, []);
   const [settled, setSettled] = useState([]);
+  const [recentActivatedIds, setRecentActivatedIds] = useState([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [hoverTip, setHoverTip] = useState(null);
   const snapshotRef = useRef(null);
@@ -645,6 +688,9 @@ export default function TaskGraph({ apiBase, health }) {
   const lastSeenRef = useRef(0);
   const sourceRef = useRef(null);
   const drillRef = useRef(null);
+  const selectedProjectIdRef = useRef(null);
+  const seenActiveProjectsRef = useRef(null);
+  const autoSelectSeqRef = useRef(0);
   const hoverLeaveTimerRef = useRef(null);
 
   const clearHoverTimer = useCallback(() => {
@@ -691,9 +737,112 @@ export default function TaskGraph({ apiBase, health }) {
   }, [drillSession]);
 
   useEffect(() => {
+    selectedProjectIdRef.current = selectedProjectId;
+  }, [selectedProjectId]);
+
+  useEffect(() => {
     const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(tick);
   }, []);
+
+  const fetchSessionTasks = useCallback(
+    async (sessionId) => {
+      try {
+        const data = await listSessionTasks(apiBase, sessionId, SESSION_TASK_LIMIT);
+        setSessionTasks(asArray(data?.tasks ?? data));
+        setTasksError("");
+      } catch (err) {
+        setTasksError(errorText(err));
+      } finally {
+        setTasksLoading(false);
+      }
+    },
+    [apiBase],
+  );
+
+  const openSession = useCallback(
+    (project, session) => {
+      selectedProjectIdRef.current = project.id;
+      setSelectedProjectId(project.id);
+      setSelectedAccountId(null);
+      setTaskFilter("all");
+      setDrillSession({ ...session, projectName: project.name, projectId: project.id });
+      setTasksLoading(true);
+      void fetchSessionTasks(session.id);
+    },
+    [fetchSessionTasks],
+  );
+
+  const handleActivatedProjects = useCallback(
+    (nextSnapshot, preferredProjectId = null, preferredSessionId = null) => {
+      const nextProjects = asArray(nextSnapshot?.projects);
+      const currentActiveIds = new Set(
+        nextProjects.filter(projectHasActiveConnector).map((p) => p.id),
+      );
+      const prevActiveIds = seenActiveProjectsRef.current;
+      seenActiveProjectsRef.current = currentActiveIds;
+
+      // First snapshot establishes baseline without stealing focus on load.
+      if (prevActiveIds === null) return;
+
+      const newlyActiveIds = nextProjects
+        .filter((p) => currentActiveIds.has(p.id) && !prevActiveIds.has(p.id))
+        .map((p) => p.id);
+
+      if (newlyActiveIds.length === 0) return;
+
+      // Re-order newly activated project(s) to the top of the list.
+      setRecentActivatedIds((prev) => [
+        ...newlyActiveIds,
+        ...prev.filter((id) => !newlyActiveIds.includes(id) && currentActiveIds.has(id)),
+      ]);
+
+      const targetId =
+        preferredProjectId && newlyActiveIds.includes(preferredProjectId)
+          ? preferredProjectId
+          : newlyActiveIds[0];
+      const targetProject = nextProjects.find((p) => p.id === targetId);
+      if (!targetProject) return;
+
+      const seq = ++autoSelectSeqRef.current;
+      selectedProjectIdRef.current = targetProject.id;
+      setSelectedAccountId(null);
+      setSelectedProjectId(targetProject.id);
+      setDrillSession(null);
+      setTaskFilter("all");
+      setSessionsLoadingId(targetProject.id);
+      setSessionsError("");
+
+      void (async () => {
+        try {
+          const data = await listGraphProjectSessions(apiBase, targetProject.id, 50);
+          if (seq !== autoSelectSeqRef.current) return;
+          const list = asArray(data?.sessions ?? data);
+          setSessionsByProject((prev) => ({
+            ...prev,
+            [targetProject.id]: list,
+          }));
+          if (selectedProjectIdRef.current !== targetProject.id) return;
+          const latestProject =
+            asArray(snapshotRef.current?.projects).find((p) => p.id === targetProject.id)
+            || targetProject;
+          const activeSession = findActiveSession(
+            list,
+            latestProject,
+            targetProject.id === preferredProjectId ? preferredSessionId : null,
+          );
+          if (activeSession) {
+            openSession(latestProject, activeSession);
+          }
+        } catch (err) {
+          if (seq === autoSelectSeqRef.current) setSessionsError(errorText(err));
+        } finally {
+          setSessionsLoadingId((current) => (current === targetProject.id ? null : current));
+        }
+      })();
+    },
+    [apiBase, openSession],
+  );
 
   const fetchSnapshot = useCallback(async ({ manual = false } = {}) => {
     const requestId = ++loadRef.current;
@@ -720,6 +869,7 @@ export default function TaskGraph({ apiBase, health }) {
       setStatus("ready");
       setStale(false);
       setError("");
+      handleActivatedProjects(next);
     } catch (err) {
       if (requestId !== loadRef.current) return;
       if (isMissingApi(err)) {
@@ -735,22 +885,7 @@ export default function TaskGraph({ apiBase, health }) {
         setRefreshing(false);
       }
     }
-  }, [apiBase]);
-
-  const fetchSessionTasks = useCallback(
-    async (sessionId) => {
-      try {
-        const data = await listSessionTasks(apiBase, sessionId, SESSION_TASK_LIMIT);
-        setSessionTasks(asArray(data?.tasks ?? data));
-        setTasksError("");
-      } catch (err) {
-        setTasksError(errorText(err));
-      } finally {
-        setTasksLoading(false);
-      }
-    },
-    [apiBase],
-  );
+  }, [apiBase, handleActivatedProjects]);
 
   // Mount: refetch snapshot first, then connect SSE; close on unmount.
   // Polling fallback + heartbeat staleness run only while mounted.
@@ -794,7 +929,16 @@ export default function TaskGraph({ apiBase, health }) {
                   },
                 ]);
               }
-              setSnapshot((prev) => mergeTaskEvent(prev, data));
+              const merged = mergeTaskEvent(snapshotRef.current, data);
+              if (merged && merged !== snapshotRef.current) {
+                snapshotRef.current = merged;
+                setSnapshot(merged);
+                handleActivatedProjects(
+                  merged,
+                  data?.projectId || null,
+                  data?.sessionId || null,
+                );
+              }
               const drill = drillRef.current;
               if (drill && (!data?.sessionId || data.sessionId === drill.id)) {
                 void fetchSessionTasks(drill.id);
@@ -834,26 +978,54 @@ export default function TaskGraph({ apiBase, health }) {
       sourceRef.current = null;
       if (source) source.close();
     };
-  }, [apiBase, fetchSnapshot, fetchSessionTasks]);
+  }, [apiBase, fetchSnapshot, fetchSessionTasks, handleActivatedProjects]);
 
   const loadProjectSessions = useCallback(
-    async (projectId, { force = false } = {}) => {
-      if (!force && sessionsByProject[projectId]) return;
+    async (projectId, { force = false, autoSelectActive = false } = {}) => {
+      const seq = autoSelectActive ? ++autoSelectSeqRef.current : autoSelectSeqRef.current;
+      const project = asArray(snapshotRef.current?.projects).find((item) => item.id === projectId);
+      const cached = sessionsByProject[projectId];
+      if (!force && cached) {
+        if (
+          autoSelectActive
+          && project
+          && projectHasActiveConnector(project)
+          && selectedProjectIdRef.current === projectId
+        ) {
+          const activeSession = findActiveSession(cached, project);
+          if (activeSession) openSession(project, activeSession);
+        }
+        return;
+      }
       setSessionsLoadingId(projectId);
       setSessionsError("");
       try {
         const data = await listGraphProjectSessions(apiBase, projectId, 50);
+        const list = asArray(data?.sessions ?? data);
         setSessionsByProject((prev) => ({
           ...prev,
-          [projectId]: asArray(data?.sessions ?? data),
+          [projectId]: list,
         }));
+        if (
+          autoSelectActive
+          && seq === autoSelectSeqRef.current
+          && selectedProjectIdRef.current === projectId
+        ) {
+          const latestProject =
+            asArray(snapshotRef.current?.projects).find((item) => item.id === projectId)
+            || project;
+          if (latestProject && projectHasActiveConnector(latestProject)) {
+            const activeSession = findActiveSession(list, latestProject);
+            if (activeSession) openSession(latestProject, activeSession);
+          }
+        }
       } catch (err) {
-        setSessionsError(errorText(err));
+        if (seq === autoSelectSeqRef.current) setSessionsError(errorText(err));
       } finally {
         setSessionsLoadingId((current) => (current === projectId ? null : current));
       }
     },
-    [apiBase, sessionsByProject],
+    [apiBase, sessionsByProject, openSession],
   );
 
   const selectProject = useCallback(
@@ -862,32 +1034,30 @@ export default function TaskGraph({ apiBase, health }) {
       setDrillSession(null);
       setTaskFilter("all");
       if (selectedProjectId === projectId) {
+        autoSelectSeqRef.current += 1;
+        selectedProjectIdRef.current = null;
         setSelectedProjectId(null);
         return;
       }
+      selectedProjectIdRef.current = projectId;
       setSelectedProjectId(projectId);
-      void loadProjectSessions(projectId);
+      const project = asArray(snapshotRef.current?.projects).find((item) => item.id === projectId);
+      const shouldAutoSelect = projectHasActiveConnector(project);
+      void loadProjectSessions(projectId, {
+        force: shouldAutoSelect,
+        autoSelectActive: shouldAutoSelect,
+      });
     },
     [selectedProjectId, loadProjectSessions],
   );
 
   const selectAccount = useCallback((accountId) => {
+    autoSelectSeqRef.current += 1;
+    selectedProjectIdRef.current = null;
     setSelectedProjectId(null);
     setDrillSession(null);
     setSelectedAccountId((prev) => (prev === accountId ? null : accountId));
   }, []);
-
-  const openSession = useCallback(
-    (project, session) => {
-      setSelectedProjectId(project.id);
-      setSelectedAccountId(null);
-      setTaskFilter("all");
-      setDrillSession({ ...session, projectName: project.name, projectId: project.id });
-      setTasksLoading(true);
-      void fetchSessionTasks(session.id);
-    },
-    [fetchSessionTasks],
-  );
 
   // Remember the project/session scope across page switches: on first load, re-open the saved scope
   // (validating it against fresh data), then persist every change.
@@ -919,14 +1089,23 @@ export default function TaskGraph({ apiBase, health }) {
         done();
         return;
       }
+      const restoreSeq = autoSelectSeqRef.current;
       try {
         const data = await listGraphProjectSessions(apiBase, project.id, 50);
-        if (cancelled) return;
+        if (cancelled || restoreSeq !== autoSelectSeqRef.current) return;
         const list = asArray(data?.sessions ?? data);
         setSessionsByProject((prev) => ({ ...prev, [project.id]: list }));
-        const session = saved.sessionId ? list.find((item) => item.id === saved.sessionId) : null;
-        if (session) openSession(project, session);
-        else setSelectedProjectId(project.id);
+        const latestProject =
+          asArray(snapshotRef.current?.projects).find((item) => item.id === project.id)
+          || project;
+        const session = saved.sessionId
+          ? list.find((item) => item.id === saved.sessionId)
+          : (projectHasActiveConnector(latestProject) ? findActiveSession(list, latestProject) : null);
+        if (session) openSession(latestProject, session);
+        else {
+          selectedProjectIdRef.current = latestProject.id;
+          setSelectedProjectId(latestProject.id);
+        }
       } catch {
         // Start unfiltered when the saved scope cannot be restored.
       } finally {
@@ -953,7 +1132,29 @@ export default function TaskGraph({ apiBase, health }) {
     }
   }, [selectionRestored, drillSession, selectedProjectId]);
 
-  const projects = asArray(snapshot?.projects);
+  const projects = useMemo(() => {
+    const base = asArray(snapshot?.projects);
+    if (recentActivatedIds.length === 0 || base.length <= 1) return base;
+    const rank = new Map();
+    let idx = 0;
+    for (const id of recentActivatedIds) {
+      if (!rank.has(id)) {
+        rank.set(id, idx);
+        idx += 1;
+      }
+    }
+    return base.slice().sort((a, b) => {
+      const aActive = projectHasActiveConnector(a);
+      const bActive = projectHasActiveConnector(b);
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      if (aActive && bActive) {
+        const ra = rank.has(a.id) ? rank.get(a.id) : Infinity;
+        const rb = rank.has(b.id) ? rank.get(b.id) : Infinity;
+        if (ra !== rb) return ra - rb;
+      }
+      return 0;
+    });
+  }, [snapshot, recentActivatedIds]);
   const accounts = useMemo(() => {
     const list = asArray(snapshot?.accounts).slice();
     const known = new Set(list.map((item) => item.id));
@@ -2218,7 +2419,11 @@ export default function TaskGraph({ apiBase, health }) {
                   <button
                     type="button"
                     className="mini"
-                    onClick={() => setSelectedProjectId(null)}
+                    onClick={() => {
+                      autoSelectSeqRef.current += 1;
+                      selectedProjectIdRef.current = null;
+                      setSelectedProjectId(null);
+                    }}
                   >
                     Clear
                   </button>
