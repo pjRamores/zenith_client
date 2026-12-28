@@ -4453,6 +4453,32 @@ function StepInspector({ step, steps, routes, agents, busy, onSave, onDelete, on
   const stepRoutes = orderedRoutes(
     asArray(routes).filter((row) => row.fromStepKey === step.stepKey),
   );
+  // Candidate arrival sources for rows out of this step: every step with a row into it, or the delegator when
+  // nothing routes in (entry step). A single candidate auto-fills; several need an explicit pick.
+  const srcCandidates = (() => {
+    const incoming = orderedRoutes(
+      asArray(routes).filter((row) => row.toStepKey === step.stepKey),
+    ).map((row) => row.fromStepKey);
+    const unique = [...new Set(incoming.filter(Boolean))];
+    if (unique.length === 0) unique.push("delegator");
+    return unique;
+  })();
+  const [newRouteSrc, setNewRouteSrc] = useState("");
+  const parsedNewExact = (() => {
+    const text = (newRouteExact || "").trim();
+    if (!text) return null;
+    try {
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+      return parsed;
+    } catch {
+      return undefined;
+    }
+  })();
+  const needsSrcPick =
+    parsedNewExact && typeof parsedNewExact === "object" && !parsedNewExact.src;
+  const effectiveSrc =
+    needsSrcPick && srcCandidates.length === 1 ? srcCandidates[0] : newRouteSrc;
 
   async function submit(event) {
     event.preventDefault();
@@ -4485,6 +4511,20 @@ function StepInspector({ step, steps, routes, agents, busy, onSave, onDelete, on
       setRouteError("Pick a target step for the route.");
       return;
     }
+    let exactText = newRouteExact.trim();
+    if (parsedNewExact === undefined && exactText) {
+      setRouteError("Exact conditions must be a JSON object of string pairs.");
+      return;
+    }
+    if (needsSrcPick) {
+      if (srcCandidates.length !== 1 && !newRouteSrc) {
+        setRouteError(
+          `Pick the source step this route fires from (${srcCandidates.join(", ")}).`,
+        );
+        return;
+      }
+      exactText = JSON.stringify({ ...parsedNewExact, src: effectiveSrc });
+    }
     const problem = onAddRoute({
       fromStepKey: step.stepKey,
       toStepKey: newRouteTo,
@@ -4498,7 +4538,7 @@ function StepInspector({ step, steps, routes, agents, busy, onSave, onDelete, on
           : newRouteToolFailed === "false"
             ? false
             : null,
-      conditionExactJson: newRouteExact.trim(),
+      conditionExactJson: exactText,
     });
     if (problem) {
       setRouteError(problem);
@@ -4511,6 +4551,7 @@ function StepInspector({ step, steps, routes, agents, busy, onSave, onDelete, on
     setNewRouteText("");
     setNewRouteToolFailed("");
     setNewRouteExact("");
+    setNewRouteSrc("");
   }
 
   function routeLabel(row) {
@@ -4521,7 +4562,20 @@ function StepInspector({ step, steps, routes, agents, busy, onSave, onDelete, on
     if (row.conditionToolFailed === true || row.conditionToolFailed === false) {
       matchers.push(`toolFailed=${row.conditionToolFailed}`);
     }
-    if (row.conditionExactJson) matchers.push(`exact=${row.conditionExactJson}`);
+    if (row.conditionExactJson) {
+      let exactText = row.conditionExactJson;
+      try {
+        const parsed = JSON.parse(row.conditionExactJson);
+        if (parsed && typeof parsed === "object" && parsed.src) {
+          matchers.push(`src=${parsed.src}`);
+          const { src: _src, ...rest } = parsed;
+          exactText = JSON.stringify(rest);
+        }
+      } catch {
+        // Leave unparseable text whole; the backend rejects it on save.
+      }
+      if (exactText !== "{}") matchers.push(`exact=${exactText}`);
+    }
     return `#${row.priority ?? 0} ${outcome} → ${row.toStepKey}${matchers.length ? ` (${matchers.join(", ")})` : ""}`;
   }
 
@@ -4712,6 +4766,27 @@ function StepInspector({ step, steps, routes, agents, busy, onSave, onDelete, on
               spellCheck={false}
             />
           </label>
+          {needsSrcPick && srcCandidates.length === 1 && (
+            <p className="muted loop-hint">
+              Source auto-filled: {srcCandidates[0]} (only incoming route).
+            </p>
+          )}
+          {needsSrcPick && srcCandidates.length > 1 && (
+            <label>
+              Source step (required with exact conditions)
+              <select
+                value={newRouteSrc}
+                onChange={(event) => setNewRouteSrc(event.target.value)}
+              >
+                <option value="">Pick the source step</option>
+                {srcCandidates.map((candidate) => (
+                  <option key={candidate} value={candidate}>
+                    {candidate}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {routeError && (
             <p className="form-error" role="alert">
               {routeError}
@@ -5222,7 +5297,21 @@ function QuickInspector({
     const bits = [`#${row.priority ?? 0}`, String(row.conditionOutcome || "ANY").toUpperCase()];
     if (row.conditionKind) bits.push(row.conditionKind);
     if (row.conditionText) bits.push(`~${row.conditionText}`);
-    if (row.conditionExactJson) bits.push(row.conditionExactJson);
+    if (row.conditionExactJson) {
+      try {
+        const parsed = JSON.parse(row.conditionExactJson);
+        if (parsed && typeof parsed === "object") {
+          if (parsed.src) bits.push(`src=${parsed.src}`);
+          const { src: _src, ...rest } = parsed;
+          const restText = JSON.stringify(rest);
+          if (restText !== "{}") bits.push(restText);
+        } else {
+          bits.push(row.conditionExactJson);
+        }
+      } catch {
+        bits.push(row.conditionExactJson);
+      }
+    }
     return `${bits.join(" ")} → ${row.toStepKey}`;
   };
 
@@ -6390,6 +6479,28 @@ export default function LoopPage({
         Object.values(parsed).every((value) => typeof value === "string");
       if (!valid) {
         return "Route condition_exact must be a JSON object of string pairs.";
+      }
+      const srcValue = (parsed.src || "").trim();
+      if (!srcValue) {
+        return "Route condition_exact needs a src naming where the run came from.";
+      }
+      const incoming = new Set(
+        asArray(allRoutes)
+          .filter(
+            (other) =>
+              other.toStepKey === row.fromStepKey && other.fromStepKey,
+          )
+          .map((other) => other.fromStepKey),
+      );
+      if (
+        !incoming.has(srcValue) &&
+        !(srcValue === "delegator" && incoming.size === 0)
+      ) {
+        return `Route src '${srcValue}' is not an incoming source${
+          incoming.size === 0
+            ? " (or 'delegator' for the entry step)"
+            : ` (${[...incoming].join(", ")})`
+        }.`;
       }
     }
     const clash = asArray(allRoutes).some(
