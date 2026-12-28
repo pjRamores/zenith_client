@@ -3142,6 +3142,17 @@ textarea:focus-visible,
   stroke: var(--danger);
 }
 
+.loop-edge-halo.conditional {
+  stroke: var(--accent);
+  stroke-dasharray: 7 3;
+}
+
+.inspector-conditional {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
 .loop-edge {
   fill: none;
   stroke-width: 2;
@@ -3161,6 +3172,40 @@ textarea:focus-visible,
 .loop-edge.error {
   stroke: var(--danger);
   stroke-width: 2.25;
+}
+
+.loop-edge.conditional {
+  stroke: var(--accent);
+  stroke-width: 2.25;
+  stroke-dasharray: 7 3;
+}
+
+.loop-edge-chip.conditional {
+  border-color: var(--accent-border);
+  border-style: dashed;
+  color: var(--accent);
+}
+
+.loop-edge-chip.conditional .loop-edge-chip-label:hover,
+.loop-edge-chip.conditional.is-selected {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.loop-edge-chip.conditional .loop-edge-chip-remove:hover:not(:disabled) {
+  background: var(--accent-soft);
+  opacity: 1;
+}
+
+.loop-arrow-head.conditional {
+  fill: var(--accent);
+}
+
+.loop-trace-badge.kind-conditional,
+.loop-trace-banner.kind-conditional .loop-trace-badge {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px dashed var(--accent-border);
 }
 
 .loop-edge.is-hovered {
@@ -3737,6 +3782,12 @@ textarea:focus-visible,
 
 .loop-handoff.error {
   color: var(--danger);
+}
+
+.loop-handoff.kind-conditional {
+  color: var(--accent);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
 }
 
 .loop-handoff.is-missing {

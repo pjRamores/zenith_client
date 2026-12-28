@@ -6,6 +6,7 @@ import {
   getClientId,
   getLoopLayout,
   listLlmInstances,
+  listLoopRoutes,
   listLoopRuns,
   listLoopSteps,
   listLoops,
@@ -15,6 +16,7 @@ import {
   replaceAgentMappings,
   replaceAgentSkills,
   replaceAgentTools,
+  replaceLoopRoutes,
   replaceLoopSteps,
   saveLoopLayout,
   updateLoop,
@@ -63,8 +65,6 @@ const SAMPLE_STEPS = [
     role: "orchestrator",
     stepOrder: 1,
     instructionPrompt: "Break down the user specification into concrete implementation tasks.",
-    onSuccessNext: "implement",
-    onErrorNext: "",
     finalStep: false,
     active: true,
   },
@@ -75,8 +75,6 @@ const SAMPLE_STEPS = [
     role: "agent",
     stepOrder: 2,
     instructionPrompt: "Apply code edits cleanly and keep unit coverage passing.",
-    onSuccessNext: "review",
-    onErrorNext: "",
     finalStep: false,
     active: true,
   },
@@ -87,8 +85,6 @@ const SAMPLE_STEPS = [
     role: "sub_agent",
     stepOrder: 3,
     instructionPrompt: "Audit diff for correctness, security, and edge cases.",
-    onSuccessNext: "qa-verify",
-    onErrorNext: "implement",
     finalStep: false,
     active: true,
   },
@@ -99,10 +95,61 @@ const SAMPLE_STEPS = [
     role: "agent",
     stepOrder: 4,
     instructionPrompt: "Run end-to-end checks and verify acceptance criteria.",
-    onSuccessNext: "",
-    onErrorNext: "implement",
     finalStep: true,
     active: true,
+  },
+];
+
+const SAMPLE_ROUTES = [
+  {
+    fromStepKey: "plan",
+    priority: 1,
+    conditionOutcome: "SUCCESS",
+    conditionKind: "",
+    conditionText: "",
+    conditionToolFailed: null,
+    conditionExactJson: "",
+    toStepKey: "implement",
+  },
+  {
+    fromStepKey: "implement",
+    priority: 1,
+    conditionOutcome: "SUCCESS",
+    conditionKind: "",
+    conditionText: "",
+    conditionToolFailed: null,
+    conditionExactJson: "",
+    toStepKey: "review",
+  },
+  {
+    fromStepKey: "review",
+    priority: 0,
+    conditionOutcome: "FAILURE",
+    conditionKind: "",
+    conditionText: "",
+    conditionToolFailed: null,
+    conditionExactJson: "",
+    toStepKey: "implement",
+  },
+  {
+    fromStepKey: "review",
+    priority: 1,
+    conditionOutcome: "SUCCESS",
+    conditionKind: "",
+    conditionText: "",
+    conditionToolFailed: null,
+    conditionExactJson: "",
+    toStepKey: "qa-verify",
+  },
+  {
+    fromStepKey: "qa-verify",
+    priority: 0,
+    conditionOutcome: "FAILURE",
+    conditionKind: "",
+    conditionText: "",
+    conditionToolFailed: null,
+    conditionExactJson: "",
+    toStepKey: "implement",
   },
 ];
 
@@ -1564,6 +1611,37 @@ function cloneSteps(steps) {
   return asArray(steps).map((step) => ({ ...step }));
 }
 
+function cloneRoutes(routes) {
+  return asArray(routes).map((route) => ({ ...route }));
+}
+
+/** Draft route rows, ordered like the backend lists them (from key, then priority). */
+function orderedRoutes(routes) {
+  return cloneRoutes(routes).sort((a, b) => {
+    const from = String(a.fromStepKey || "").localeCompare(String(b.fromStepKey || ""));
+    if (from !== 0) return from;
+    return Number(a.priority ?? 0) - Number(b.priority ?? 0);
+  });
+}
+
+function routeHasMatchers(route) {
+  return Boolean(
+    route &&
+      (route.conditionKind ||
+        route.conditionText ||
+        route.conditionToolFailed === true ||
+        route.conditionToolFailed === false ||
+        (route.conditionExactJson != null && String(route.conditionExactJson).trim() !== "")),
+  );
+}
+
+/** Unconditional SUCCESS/FAILURE rows back the old ok/err arrows. */
+function isDefaultRoute(route) {
+  if (!route || routeHasMatchers(route)) return false;
+  const outcome = String(route.conditionOutcome || "ANY").toUpperCase();
+  return outcome === "SUCCESS" || outcome === "FAILURE";
+}
+
 function cloneLayout(layout) {
   const out = {};
   for (const [key, pos] of Object.entries(layout || {})) {
@@ -1593,10 +1671,26 @@ function canonicalStep(step) {
     stepOrder: Number(step.stepOrder ?? 0),
     instructionPrompt: step.instructionPrompt || "",
     outputPolicyPrompt: step.outputPolicyPrompt || "",
-    onSuccessNext: step.onSuccessNext || "",
-    onErrorNext: step.onErrorNext || "",
     finalStep: Boolean(step.finalStep),
     active: step.active !== false,
+  };
+}
+
+function canonicalRoute(route) {
+  return {
+    fromStepKey: route.fromStepKey || "",
+    priority: Number(route.priority ?? 0),
+    conditionOutcome: (route.conditionOutcome || "ANY").toUpperCase(),
+    conditionKind: route.conditionKind || "",
+    conditionText: route.conditionText || "",
+    conditionToolFailed:
+      route.conditionToolFailed === true
+        ? true
+        : route.conditionToolFailed === false
+          ? false
+          : null,
+    conditionExactJson: route.conditionExactJson || "",
+    toStepKey: route.toStepKey || "",
   };
 }
 
@@ -2098,9 +2192,19 @@ function AgentPalette({ agents, busy, onAdd, onDragAgentStart, onDragAgentEnd })
   );
 }
 
-function buildLoopEdges(steps) {
+function buildLoopEdges(steps, routes) {
   const activeSteps = steps.filter((step) => step.active !== false);
   const activeKeys = new Set(activeSteps.map((step) => step.stepKey));
+  const routeRows = orderedRoutes(routes);
+  // All rows by source step, including ones pointing at inactive or missing
+  // steps so cards can flag dangling targets; the edge loop below skips those.
+  const routeTargets = new Map();
+  for (const route of routeRows) {
+    if (!route) continue;
+    const list = routeTargets.get(route.fromStepKey) || [];
+    list.push(route);
+    routeTargets.set(route.fromStepKey, list);
+  }
   const rawEdges = [];
   let orderSequence = 0;
 
@@ -2108,10 +2212,11 @@ function buildLoopEdges(steps) {
   for (let index = 0; index < activeSteps.length; index += 1) {
     const step = activeSteps[index];
     const prev = index > 0 ? activeSteps[index - 1] : null;
+    const prevOutgoing = prev ? routeTargets.get(prev.stepKey) || [] : [];
     const prevOverridesNext =
       prev &&
       (prev.finalStep ||
-        (prev.onSuccessNext && activeKeys.has(prev.onSuccessNext)));
+        prevOutgoing.some((route) => activeKeys.has(route.toStepKey)));
 
     if (index === 0 || !prevOverridesNext) {
       orderSequence += 1;
@@ -2125,22 +2230,22 @@ function buildLoopEdges(steps) {
       });
     }
 
-    if (step.onSuccessNext && activeKeys.has(step.onSuccessNext)) {
+    for (const route of routeTargets.get(step.stepKey) || []) {
+      if (!activeKeys.has(route.toStepKey)) continue;
+      const outcome = String(route.conditionOutcome || "ANY").toUpperCase();
+      const kind =
+        outcome === "FAILURE"
+          ? "error"
+          : routeHasMatchers(route)
+            ? "conditional"
+            : "success";
       rawEdges.push({
-        id: `success:${step.stepKey}->${step.onSuccessNext}`,
+        id: `route:${step.stepKey}->${route.toStepKey}:${route.priority ?? 0}`,
         from: step.stepKey,
-        to: step.onSuccessNext,
-        kind: "success",
+        to: route.toStepKey,
+        kind,
         explicit: true,
-      });
-    }
-    if (step.onErrorNext && activeKeys.has(step.onErrorNext)) {
-      rawEdges.push({
-        id: `error:${step.stepKey}->${step.onErrorNext}`,
-        from: step.stepKey,
-        to: step.onErrorNext,
-        kind: "error",
-        explicit: true,
+        route,
       });
     }
   }
@@ -2162,12 +2267,13 @@ function buildLoopEdges(steps) {
     return { ...edge, laneOffset };
   });
 
-  return { activeSteps, activeKeys, rawEdges, edges };
+  return { activeSteps, activeKeys, rawEdges, edges, routeTargets };
 }
 
 function LoopGraph({
   loop,
   steps,
+  routes,
   layout,
   busy,
   isDirty,
@@ -2556,7 +2662,10 @@ function LoopGraph({
     };
   }, [connecting, zoom, onConnect, onClearSingleConnection]);
 
-  const { activeSteps, activeKeys, rawEdges, edges } = buildLoopEdges(steps);
+  const { activeSteps, activeKeys, rawEdges, routeTargets, edges } = buildLoopEdges(
+    steps,
+    routes,
+  );
 
   function startStepDrag(event, step) {
     if (
@@ -3147,7 +3256,9 @@ function LoopGraph({
                   ? `Order #${effectiveSelectedEdge.sequence}`
                   : effectiveSelectedEdge.kind === "error"
                     ? "Error route"
-                    : "Success route"}
+                    : effectiveSelectedEdge.kind === "conditional"
+                      ? "Conditional route"
+                      : "Success route"}
               </span>
               <span className="loop-trace-path">
                 <strong>{formatEndpointLabel(effectiveSelectedEdge.from)}</strong>
@@ -3539,6 +3650,34 @@ function LoopGraph({
                   className="loop-arrow-head error"
                 />
               </marker>
+              <marker
+                id="loop-arrow-conditional"
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="6.5"
+                markerHeight="6.5"
+                orient="auto-start-reverse"
+              >
+                <path
+                  d="M 0 1 L 10 5 L 0 9 z"
+                  className="loop-arrow-head conditional"
+                />
+              </marker>
+              <marker
+                id="loop-arrow-conditional-active"
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="7.5"
+                markerHeight="7.5"
+                orient="auto-start-reverse"
+              >
+                <path
+                  d="M 0 1 L 10 5 L 0 9 z"
+                  className="loop-arrow-head conditional"
+                />
+              </marker>
             </defs>
             {orderedEdgeGeometries.map((edge) => {
               if (!edge.geom) return null;
@@ -3750,7 +3889,11 @@ function LoopGraph({
                       : `Click to trace ${edge.kind} route: ${formatEndpointLabel(edge.from)} → ${formatEndpointLabel(edge.to)}`
                   }
                 >
-                  {edge.kind === "error" ? "err" : "ok"}
+                  {edge.kind === "error"
+                    ? "err"
+                    : edge.kind === "conditional"
+                      ? "if"
+                      : "ok"}
                 </button>
                 <button
                   type="button"
@@ -3758,7 +3901,11 @@ function LoopGraph({
                   disabled={busy}
                   onClick={(event) => {
                     event.stopPropagation();
-                    onClearSingleConnection(edge.from, edge.kind);
+                    onClearSingleConnection(
+                      edge.from,
+                      edge.kind,
+                      edge.route?.priority,
+                    );
                   }}
                   title={`Remove ${edge.kind} route from ${edge.from} to ${edge.to}`}
                   aria-label={`Remove ${edge.kind} route from ${edge.from} to ${edge.to}`}
@@ -3825,10 +3972,21 @@ function LoopGraph({
             {steps.map((step) => {
               const key = step.stepKey;
               const inactive = step.active === false;
+              const outgoing = routeTargets.get(key) || [];
+              const defaultRow = (outcome) =>
+                outgoing.find(
+                  (row) =>
+                    String(row.conditionOutcome || "ANY").toUpperCase() ===
+                      outcome && isDefaultRoute(row),
+                );
+              const successRow = defaultRow("SUCCESS") || defaultRow("ANY");
+              const errorRow = defaultRow("FAILURE");
+              const conditionalCount =
+                outgoing.filter(routeHasMatchers).length;
               const missingSuccess =
-                step.onSuccessNext && !activeKeys.has(step.onSuccessNext);
+                successRow && !activeKeys.has(successRow.toStepKey);
               const missingError =
-                step.onErrorNext && !activeKeys.has(step.onErrorNext);
+                errorRow && !activeKeys.has(errorRow.toStepKey);
               const isDrop = dropTarget === key;
               const isEdgeSource = highlightedEdge?.from === key;
               const isEdgeTarget = highlightedEdge?.to === key;
@@ -3974,22 +4132,30 @@ function LoopGraph({
                     <span className="loop-node-routes">
                       <span
                         className={`loop-handoff ${
-                          step.onSuccessNext ? "" : "muted"
+                          successRow ? "" : "muted"
                         } ${missingSuccess ? "is-missing" : ""}`}
                         title="Route after the step succeeds"
                       >
-                        {step.onSuccessNext
-                          ? `ok → ${step.onSuccessNext}`
+                        {successRow
+                          ? `ok → ${successRow.toStepKey}`
                           : "ok · order"}
                       </span>
+                      {conditionalCount > 0 && (
+                        <span
+                          className="loop-handoff kind-conditional"
+                          title={`${conditionalCount} conditional route${conditionalCount === 1 ? "" : "s"} out of this step`}
+                        >
+                          {`+${conditionalCount} cond`}
+                        </span>
+                      )}
                       <span
                         className={`loop-handoff ${
-                          step.onErrorNext ? "error" : "muted"
+                          errorRow ? "error" : "muted"
                         } ${missingError ? "is-missing" : ""}`}
                         title="Route after the step fails"
                       >
-                        {step.onErrorNext
-                          ? `err → ${step.onErrorNext}`
+                        {errorRow
+                          ? `err → ${errorRow.toStepKey}`
                           : "err · retry"}
                       </span>
                     </span>
@@ -4190,17 +4356,21 @@ function instanceLabel(instance) {
   return instance.name || `Instance #${instance.id}`;
 }
 
-function StepInspector({ step, steps, agents, busy, onSave, onDelete, apiBase, onAgentSaved }) {
+function StepInspector({ step, steps, routes, agents, busy, onSave, onDelete, onAddRoute, onDeleteRoute, apiBase, onAgentSaved }) {
   const [name, setName] = useState(step.name || "");
   const [agentName, setAgentName] = useState(step.agentName || "");
   const [role, setRole] = useState(roleValue(step.role));
   const [stepOrder, setStepOrder] = useState(String(step.stepOrder ?? 0));
   const [instructionPrompt, setInstructionPrompt] = useState(step.instructionPrompt || "");
   const [outputPolicyPrompt, setOutputPolicyPrompt] = useState(step.outputPolicyPrompt || "");
-  const [onSuccessNext, setOnSuccessNext] = useState(
-    step.onSuccessNext || "",
-  );
-  const [onErrorNext, setOnErrorNext] = useState(step.onErrorNext || "");
+  const [newRouteTo, setNewRouteTo] = useState("");
+  const [newRouteOutcome, setNewRouteOutcome] = useState("SUCCESS");
+  const [newRoutePriority, setNewRoutePriority] = useState("1");
+  const [newRouteKind, setNewRouteKind] = useState("");
+  const [newRouteText, setNewRouteText] = useState("");
+  const [newRouteToolFailed, setNewRouteToolFailed] = useState("");
+  const [newRouteExact, setNewRouteExact] = useState("");
+  const [routeError, setRouteError] = useState("");
   const [finalStep, setFinalStep] = useState(Boolean(step.finalStep));
   const [active, setActive] = useState(step.active !== false);
   const [formError, setFormError] = useState("");
@@ -4280,11 +4450,8 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, apiBase, o
     (candidate) =>
       candidate.stepKey !== step.stepKey && candidate.active !== false,
   );
-  const knownSuccess = linkOptions.some(
-    (candidate) => candidate.stepKey === onSuccessNext,
-  );
-  const knownError = linkOptions.some(
-    (candidate) => candidate.stepKey === onErrorNext,
+  const stepRoutes = orderedRoutes(
+    asArray(routes).filter((row) => row.fromStepKey === step.stepKey),
   );
 
   async function submit(event) {
@@ -4306,11 +4473,56 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, apiBase, o
       step_order: order,
       instruction_prompt: instructionPrompt.trim(),
       output_policy_prompt: outputPolicyPrompt.trim() || null,
-      on_success_next: onSuccessNext,
-      on_error_next: onErrorNext,
       final_step: finalStep,
       active,
     });
+  }
+
+  function submitRoute(event) {
+    event.preventDefault();
+    setRouteError("");
+    if (!newRouteTo) {
+      setRouteError("Pick a target step for the route.");
+      return;
+    }
+    const problem = onAddRoute({
+      fromStepKey: step.stepKey,
+      toStepKey: newRouteTo,
+      priority: Number(newRoutePriority),
+      conditionOutcome: newRouteOutcome,
+      conditionKind: newRouteKind,
+      conditionText: newRouteText.trim(),
+      conditionToolFailed:
+        newRouteToolFailed === "true"
+          ? true
+          : newRouteToolFailed === "false"
+            ? false
+            : null,
+      conditionExactJson: newRouteExact.trim(),
+    });
+    if (problem) {
+      setRouteError(problem);
+      return;
+    }
+    setNewRouteTo("");
+    setNewRouteOutcome("SUCCESS");
+    setNewRoutePriority("1");
+    setNewRouteKind("");
+    setNewRouteText("");
+    setNewRouteToolFailed("");
+    setNewRouteExact("");
+  }
+
+  function routeLabel(row) {
+    const outcome = String(row.conditionOutcome || "ANY").toUpperCase();
+    const matchers = [];
+    if (row.conditionKind) matchers.push(`kind=${row.conditionKind}`);
+    if (row.conditionText) matchers.push(`text~${row.conditionText}`);
+    if (row.conditionToolFailed === true || row.conditionToolFailed === false) {
+      matchers.push(`toolFailed=${row.conditionToolFailed}`);
+    }
+    if (row.conditionExactJson) matchers.push(`exact=${row.conditionExactJson}`);
+    return `#${row.priority ?? 0} ${outcome} → ${row.toStepKey}${matchers.length ? ` (${matchers.join(", ")})` : ""}`;
   }
 
   return (
@@ -4396,47 +4608,130 @@ function StepInspector({ step, steps, agents, busy, onSave, onDelete, apiBase, o
           copied={copiedSection === "policy"}
           onFullscreen={() => setFullSection("policy")}
         />
-        <label>
-          On success
-          <select
-            value={onSuccessNext}
-            onChange={(event) => setOnSuccessNext(event.target.value)}
-          >
-            <option value="">Next step in order (default)</option>
-            {linkOptions.map((candidate) => (
-              <option key={candidate.stepKey} value={candidate.stepKey}>
-                {candidate.stepKey} · {stepTitle(candidate)}
-              </option>
-            ))}
-            {onSuccessNext && !knownSuccess && (
-              <option value={onSuccessNext}>
-                {onSuccessNext} · inactive or missing step
-              </option>
-            )}
-          </select>
-        </label>
-        <label>
-          On failure
-          <select
-            value={onErrorNext}
-            onChange={(event) => setOnErrorNext(event.target.value)}
-          >
-            <option value="">Retry this step (default)</option>
-            {linkOptions.map((candidate) => (
-              <option key={candidate.stepKey} value={candidate.stepKey}>
-                {candidate.stepKey} · {stepTitle(candidate)}
-              </option>
-            ))}
-            {onErrorNext && !knownError && (
-              <option value={onErrorNext}>
-                {onErrorNext} · inactive or missing step
-              </option>
-            )}
-          </select>
-        </label>
+        <div className="inspector-section">
+          <h4>Routes (priority order, conditional rows first)</h4>
+          {stepRoutes.length === 0 && (
+            <p className="muted loop-hint">No routes out of this step yet.</p>
+          )}
+          {stepRoutes.map((row) => (
+            <div className="inspector-route-row" key={`${row.priority ?? 0}`}>
+              <span className="mono">{routeLabel(row)}</span>
+              <button
+                type="button"
+                className="mini"
+                disabled={busy}
+                onClick={() => onDeleteRoute(step.stepKey, row.priority ?? 0)}
+              >
+                Delete
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="inspector-section">
+          <h4>Add route</h4>
+          <div className="form-row">
+            <label>
+              To step
+              <select
+                value={newRouteTo}
+                onChange={(event) => setNewRouteTo(event.target.value)}
+              >
+                <option value="">Pick a target step</option>
+                {linkOptions.map((candidate) => (
+                  <option key={candidate.stepKey} value={candidate.stepKey}>
+                    {candidate.stepKey} · {stepTitle(candidate)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Outcome
+              <select
+                value={newRouteOutcome}
+                onChange={(event) => setNewRouteOutcome(event.target.value)}
+              >
+                <option value="SUCCESS">SUCCESS</option>
+                <option value="FAILURE">FAILURE</option>
+                <option value="ANY">ANY</option>
+              </select>
+            </label>
+            <label>
+              Priority
+              <input
+                type="number"
+                min="0"
+                value={newRoutePriority}
+                onChange={(event) => setNewRoutePriority(event.target.value)}
+              />
+            </label>
+          </div>
+          <div className="form-row">
+            <label>
+              Kind
+              <select
+                value={newRouteKind}
+                onChange={(event) => setNewRouteKind(event.target.value)}
+              >
+                <option value="">Any kind</option>
+                <option value="REPLY">REPLY</option>
+                <option value="QUESTION">QUESTION</option>
+                <option value="ERROR">ERROR</option>
+                <option value="CONTINUE">CONTINUE</option>
+                <option value="RETRY">RETRY</option>
+                <option value="HANDOFF">HANDOFF</option>
+              </select>
+            </label>
+            <label>
+              Tool failed
+              <select
+                value={newRouteToolFailed}
+                onChange={(event) => setNewRouteToolFailed(event.target.value)}
+              >
+                <option value="">Either</option>
+                <option value="true">true</option>
+                <option value="false">false</option>
+              </select>
+            </label>
+          </div>
+          <label>
+            Reply/summary contains
+            <input
+              type="text"
+              value={newRouteText}
+              onChange={(event) => setNewRouteText(event.target.value)}
+              placeholder="Case-insensitive substring, blank for any"
+            />
+          </label>
+          <label>
+            Exact conditions (JSON object of string pairs)
+            <input
+              type="text"
+              value={newRouteExact}
+              onChange={(event) => setNewRouteExact(event.target.value)}
+              placeholder='e.g. {"verdict":"REQUEST_CHANGES"}'
+              spellCheck={false}
+            />
+          </label>
+          {routeError && (
+            <p className="form-error" role="alert">
+              {routeError}
+            </p>
+          )}
+          <div className="form-actions">
+            <button
+              type="button"
+              className="ghost"
+              disabled={busy}
+              onClick={submitRoute}
+            >
+              Add route
+            </button>
+          </div>
+        </div>
         <p className="muted loop-hint">
-          A success route wins over “final”; a failure route skips the automatic
-          retry.
+          Failed turns take the first FAILURE route; live turns take the first
+          matching route in priority order. A blank row set fails the run
+          unless the step is final.
         </p>
         <div className="form-row">
           <label className="check-row">
@@ -4564,6 +4859,7 @@ function QuickInspector({
   loop,
   step,
   steps,
+  routes,
   agents,
   selectedEdge,
   swapState,
@@ -4589,6 +4885,26 @@ function QuickInspector({
 
   if (!selectedEdge && swapState?.keys.length === 2 && swapState.first && swapState.second) {
     const { first, second } = swapState;
+    const swapSummary = (stepKey) => {
+      const outgoing = orderedRoutes(
+        asArray(routes).filter((row) => row.fromStepKey === stepKey),
+      );
+      if (outgoing.length === 0) return "order";
+      return outgoing
+        .map((row) => {
+          const outcome = String(row.conditionOutcome || "ANY").toUpperCase();
+          const tag =
+            outcome === "FAILURE"
+              ? "err"
+              : routeHasMatchers(row)
+                ? "if"
+                : "ok";
+          return `${tag} → ${row.toStepKey}`;
+        })
+        .join(" · ");
+    };
+    const firstRoutes = swapSummary(first.stepKey);
+    const secondRoutes = swapSummary(second.stepKey);
     return (
       <aside className="loop-inspector" aria-label="Swap steps inspector">
         <div className="loop-inspector-card">
@@ -4597,9 +4913,9 @@ function QuickInspector({
             <span className="loop-trace-badge kind-success">2 selected</span>
           </div>
           <p className="inspector-desc">
-            Moves both cards into each other&apos;s position and swaps order,
-            final flag, and routes (including incoming links) to preserve the
-            workflow.
+            Moves both cards into each other&apos;s position and swaps order
+            and final flag; route rows remap through the same swap so every
+            arrow stays anchored to its workflow slot.
           </p>
 
           <div className="inspector-trace-flow">
@@ -4611,9 +4927,7 @@ function QuickInspector({
                   #{first.stepKey} · order {first.stepOrder}
                   {first.finalStep ? " · final" : ""}
                 </span>
-                <span className="muted mono">
-                  ok → {first.onSuccessNext || "order"} · err → {first.onErrorNext || "retry"}
-                </span>
+                <span className="muted mono">{firstRoutes}</span>
               </div>
             </div>
 
@@ -4629,9 +4943,7 @@ function QuickInspector({
                   #{second.stepKey} · order {second.stepOrder}
                   {second.finalStep ? " · final" : ""}
                 </span>
-                <span className="muted mono">
-                  ok → {second.onSuccessNext || "order"} · err → {second.onErrorNext || "retry"}
-                </span>
+                <span className="muted mono">{secondRoutes}</span>
               </div>
             </div>
           </div>
@@ -4666,13 +4978,18 @@ function QuickInspector({
         ? `Orchestrator order #${selectedEdge.sequence}`
         : selectedEdge.kind === "error"
           ? "Failure route (err)"
-          : "Success route (ok)";
+          : selectedEdge.kind === "conditional"
+            ? "Conditional route (if)"
+            : "Success route (ok)";
     const routeExplanation =
       selectedEdge.kind === "order"
         ? "Default execution step dispatched by the central orchestrator in step order."
         : selectedEdge.kind === "error"
           ? "Custom error redirect taken immediately when the source step fails, bypassing retry."
-          : "Custom success redirect taken when the source step finishes, overriding default order.";
+          : selectedEdge.kind === "conditional"
+            ? "Taken when every matcher on the row holds (outcome, kind, text, tool flag, exact map); failed turns always prefer FAILURE rows first."
+            : "Custom success redirect taken when the source step finishes, overriding default order.";
+    const selectedRoute = selectedEdge.route || null;
 
     return (
       <aside className="loop-inspector" aria-label="Connector trace inspector">
@@ -4684,6 +5001,50 @@ function QuickInspector({
             </span>
           </div>
           <p className="inspector-desc">{routeExplanation}</p>
+
+          {selectedRoute && (
+            <dl className="inspector-meta">
+              <div>
+                <dt>Priority</dt>
+                <dd className="mono tabular">{selectedRoute.priority ?? 0}</dd>
+              </div>
+              <div>
+                <dt>Outcome</dt>
+                <dd className="mono tabular">
+                  {String(selectedRoute.conditionOutcome || "ANY").toUpperCase()}
+                </dd>
+              </div>
+              {selectedRoute.conditionKind && (
+                <div>
+                  <dt>Kind</dt>
+                  <dd className="mono tabular">{selectedRoute.conditionKind}</dd>
+                </div>
+              )}
+              {selectedRoute.conditionText && (
+                <div>
+                  <dt>Text</dt>
+                  <dd className="mono tabular">{selectedRoute.conditionText}</dd>
+                </div>
+              )}
+              {(selectedRoute.conditionToolFailed === true ||
+                selectedRoute.conditionToolFailed === false) && (
+                <div>
+                  <dt>Tool failed</dt>
+                  <dd className="mono tabular">
+                    {String(selectedRoute.conditionToolFailed)}
+                  </dd>
+                </div>
+              )}
+              {selectedRoute.conditionExactJson && (
+                <div>
+                  <dt>Exact</dt>
+                  <dd className="mono tabular">
+                    {selectedRoute.conditionExactJson}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          )}
 
           <div className="inspector-trace-flow">
             <div className="inspector-trace-node">
@@ -4761,7 +5122,11 @@ function QuickInspector({
                 className="mini danger btn-split-start"
                 disabled={busy}
                 onClick={() => {
-                  onClearSingleConnection(selectedEdge.from, selectedEdge.kind);
+                  onClearSingleConnection(
+                    selectedEdge.from,
+                    selectedEdge.kind,
+                    selectedRoute?.priority,
+                  );
                   onClearEdge();
                 }}
               >
@@ -4841,6 +5206,25 @@ function QuickInspector({
     (candidate) =>
       candidate.stepKey !== step.stepKey && candidate.active !== false,
   );
+  const stepRoutes = orderedRoutes(
+    asArray(routes).filter((row) => row.fromStepKey === step.stepKey),
+  );
+  const defaultTarget = (outcome) =>
+    stepRoutes.find(
+      (row) =>
+        String(row.conditionOutcome || "ANY").toUpperCase() === outcome &&
+        isDefaultRoute(row),
+    )?.toStepKey || "";
+  const defaultSuccess = defaultTarget("SUCCESS") || defaultTarget("ANY");
+  const defaultFailure = defaultTarget("FAILURE");
+  const conditionalRoutes = stepRoutes.filter(routeHasMatchers);
+  const routeSummary = (row) => {
+    const bits = [`#${row.priority ?? 0}`, String(row.conditionOutcome || "ANY").toUpperCase()];
+    if (row.conditionKind) bits.push(row.conditionKind);
+    if (row.conditionText) bits.push(`~${row.conditionText}`);
+    if (row.conditionExactJson) bits.push(row.conditionExactJson);
+    return `${bits.join(" ")} → ${row.toStepKey}`;
+  };
 
   return (
     <aside className="loop-inspector" aria-label="Step inspector">
@@ -4865,7 +5249,7 @@ function QuickInspector({
             On success
             <div className="inspector-route-row">
               <select
-                value={step.onSuccessNext || ""}
+                value={defaultSuccess}
                 disabled={busy || step.active === false}
                 onChange={(event) => {
                   const val = event.target.value;
@@ -4880,7 +5264,7 @@ function QuickInspector({
                   </option>
                 ))}
               </select>
-              {step.onSuccessNext && (
+              {defaultSuccess && (
                 <button
                   type="button"
                   className="mini"
@@ -4899,7 +5283,7 @@ function QuickInspector({
             On failure
             <div className="inspector-route-row">
               <select
-                value={step.onErrorNext || ""}
+                value={defaultFailure}
                 disabled={busy || step.active === false}
                 onChange={(event) => {
                   const val = event.target.value;
@@ -4914,7 +5298,7 @@ function QuickInspector({
                   </option>
                 ))}
               </select>
-              {step.onErrorNext && (
+              {defaultFailure && (
                 <button
                   type="button"
                   className="mini"
@@ -4926,6 +5310,38 @@ function QuickInspector({
               )}
             </div>
           </label>
+
+          {conditionalRoutes.length > 0 && (
+            <div className="inspector-conditional">
+              <span className="muted mono">Conditional</span>
+              {conditionalRoutes.map((row) => (
+                <div
+                  className="inspector-route-row"
+                  key={`${row.priority ?? 0}`}
+                >
+                  <span className="mono">{routeSummary(row)}</span>
+                  <button
+                    type="button"
+                    className="mini"
+                    disabled={busy}
+                    onClick={() =>
+                      onClearSingleConnection(
+                        step.stepKey,
+                        "conditional",
+                        row.priority ?? 0,
+                      )
+                    }
+                  >
+                    Clear
+                  </button>
+                </div>
+              ))}
+              <p className="muted loop-hint">
+                Edit matchers in Step settings; failed turns always prefer
+                FAILURE rows first.
+              </p>
+            </div>
+          )}
         </div>
 
         <dl className="inspector-meta">
@@ -5003,10 +5419,12 @@ export default function LoopPage({
   const [busy, setBusy] = useState(false);
   const [selectedName, setSelectedName] = useState("");
   const [steps, setSteps] = useState([]);
+  const [routes, setRoutes] = useState([]);
   const [layout, setLayout] = useState({});
   const [savedSnapshot, setSavedSnapshot] = useState({
     loop: null,
     steps: [],
+    routes: [],
     layout: {},
   });
   const [undoStack, setUndoStack] = useState([]);
@@ -5021,6 +5439,7 @@ export default function LoopPage({
   const [pendingPlacement, setPendingPlacement] = useState(null);
   const [sandboxMode, setSandboxMode] = useState(false);
   const [sandboxStepsByLoop, setSandboxStepsByLoop] = useState({});
+  const [sandboxRoutesByLoop, setSandboxRoutesByLoop] = useState({});
 
   const loadRef = useRef(0);
   const stepsRef = useRef(0);
@@ -5030,7 +5449,7 @@ export default function LoopPage({
   const selectedLoop = loops.find((loop) => loop.name === selectedName) || null;
   const selectedStep =
     steps.find((step) => step.stepKey === selectedStepKey) || null;
-  const { edges: currentEdges } = buildLoopEdges(steps);
+  const { edges: currentEdges } = buildLoopEdges(steps, routes);
   const selectedEdge =
     currentEdges.find((edge) => edge.id === selectedEdgeId) || null;
 
@@ -5056,6 +5475,11 @@ export default function LoopPage({
     if (JSON.stringify(draftStepsCanon) !== JSON.stringify(savedStepsCanon)) {
       return true;
     }
+    const draftRoutesCanon = orderedRoutes(routes).map(canonicalRoute);
+    const savedRoutesCanon = orderedRoutes(savedSnapshot.routes || []).map(canonicalRoute);
+    if (JSON.stringify(draftRoutesCanon) !== JSON.stringify(savedRoutesCanon)) {
+      return true;
+    }
     if (
       JSON.stringify(canonicalLayout(layout)) !==
       JSON.stringify(canonicalLayout(savedSnapshot.layout))
@@ -5069,6 +5493,7 @@ export default function LoopPage({
     const snap = overrideSnapshot || {
       loop: cloneLoop(selectedLoop),
       steps: cloneSteps(steps),
+      routes: cloneRoutes(routes),
       layout: cloneLayout(layout),
     };
     setUndoStack((prev) => [...prev.slice(-39), snap]);
@@ -5148,8 +5573,9 @@ export default function LoopPage({
       if (cancelled || requestId !== stepsRef.current) return;
       if (!selectedName) {
         setSteps([]);
+        setRoutes([]);
         setLayout({});
-        setSavedSnapshot({ loop: null, steps: [], layout: {} });
+        setSavedSnapshot({ loop: null, steps: [], routes: [], layout: {} });
         setUndoStack([]);
         setSelectedStepKey(null);
         setStepsLoading(false);
@@ -5157,18 +5583,24 @@ export default function LoopPage({
       }
       setStepsLoading(true);
       try {
-        const rows = await listLoopSteps(apiBase, selectedName);
+        const [stepRows, routeRows] = await Promise.all([
+          listLoopSteps(apiBase, selectedName),
+          listLoopRoutes(apiBase, selectedName).catch(() => []),
+        ]);
         if (cancelled || requestId !== stepsRef.current) return;
-        const nextSteps = orderedSteps(rows);
+        const nextSteps = orderedSteps(stepRows);
+        const nextRoutes = orderedRoutes(routeRows);
         await fetchLoopLayout(apiBase, selectedName);
         if (cancelled || requestId !== stepsRef.current) return;
         const savedL = readSavedLayout(selectedName);
         const loopObj = loopByNameRef.current.get(selectedName) || null;
         setSteps(nextSteps);
+        setRoutes(nextRoutes);
         setLayout(cloneLayout(savedL));
         setSavedSnapshot({
           loop: cloneLoop(loopObj),
           steps: cloneSteps(nextSteps),
+          routes: cloneRoutes(nextRoutes),
           layout: cloneLayout(savedL),
         });
         setUndoStack([]);
@@ -5181,8 +5613,9 @@ export default function LoopPage({
       } catch (err) {
         if (cancelled || requestId !== stepsRef.current) return;
         setSteps([]);
+        setRoutes([]);
         setLayout({});
-        setSavedSnapshot({ loop: null, steps: [], layout: {} });
+        setSavedSnapshot({ loop: null, steps: [], routes: [], layout: {} });
         setUndoStack([]);
         if (!isMissingApi(err)) setError(errorText(err));
       } finally {
@@ -5269,10 +5702,18 @@ export default function LoopPage({
       [sampleLoop.name]: cloneSteps(sampleSteps),
     });
     setSteps(cloneSteps(sampleSteps));
+    setRoutes(cloneRoutes(SAMPLE_ROUTES));
     setLayout(cloneLayout(savedL));
+    setSandboxStepsByLoop({
+      [sampleLoop.name]: cloneSteps(sampleSteps),
+    });
+    setSandboxRoutesByLoop({
+      [sampleLoop.name]: cloneRoutes(SAMPLE_ROUTES),
+    });
     setSavedSnapshot({
       loop: cloneLoop(sampleLoop),
       steps: cloneSteps(sampleSteps),
+      routes: cloneRoutes(SAMPLE_ROUTES),
       layout: cloneLayout(savedL),
     });
     setUndoStack([]);
@@ -5314,12 +5755,15 @@ export default function LoopPage({
     if (sandboxMode) {
       const nextLoop = loops.find((l) => l.name === name) || null;
       const nextSteps = orderedSteps(sandboxStepsByLoop[name] || []);
+      const nextRoutes = orderedRoutes(sandboxRoutesByLoop[name] || []);
       const savedL = readSavedLayout(name);
       setSteps(cloneSteps(nextSteps));
+      setRoutes(cloneRoutes(nextRoutes));
       setLayout(cloneLayout(savedL));
       setSavedSnapshot({
         loop: cloneLoop(nextLoop),
         steps: cloneSteps(nextSteps),
+        routes: cloneRoutes(nextRoutes),
         layout: cloneLayout(savedL),
       });
     } else {
@@ -5363,9 +5807,11 @@ export default function LoopPage({
         ),
       );
       setSandboxStepsByLoop((prev) => ({ ...prev, [created.name]: [] }));
+      setSandboxRoutesByLoop((prev) => ({ ...prev, [created.name]: [] }));
       setSteps([]);
+      setRoutes([]);
       setLayout({});
-      setSavedSnapshot({ loop: cloneLoop(created), steps: [], layout: {} });
+      setSavedSnapshot({ loop: cloneLoop(created), steps: [], routes: [], layout: {} });
       setUndoStack([]);
       setSelectedStepKey(null);
       setSwapKeys([]);
@@ -5429,18 +5875,22 @@ export default function LoopPage({
       setSelectedName(nextName);
       if (nextName) {
         const nextSteps = orderedSteps(sandboxStepsByLoop[nextName] || []);
+        const nextRoutes = orderedRoutes(sandboxRoutesByLoop[nextName] || []);
         const savedL = readSavedLayout(nextName);
         setSteps(cloneSteps(nextSteps));
+        setRoutes(cloneRoutes(nextRoutes));
         setLayout(cloneLayout(savedL));
         setSavedSnapshot({
           loop: cloneLoop(remaining[0]),
           steps: cloneSteps(nextSteps),
+          routes: cloneRoutes(nextRoutes),
           layout: cloneLayout(savedL),
         });
       } else {
         setSteps([]);
+        setRoutes([]);
         setLayout({});
-        setSavedSnapshot({ loop: null, steps: [], layout: {} });
+        setSavedSnapshot({ loop: null, steps: [], routes: [], layout: {} });
       }
       setShowLoopSettings(false);
       setNotice("Loop deleted.");
@@ -5456,7 +5906,10 @@ export default function LoopPage({
     setLoops(remaining);
     setSteps([]);
     setLayout({});
-    setSavedSnapshot({ loop: null, steps: [], layout: {} });
+    setSteps([]);
+    setRoutes([]);
+    setLayout({});
+    setSavedSnapshot({ loop: null, steps: [], routes: [], layout: {} });
     setUndoStack([]);
     setSelectedStepKey(null);
     setSwapKeys([]);
@@ -5495,9 +5948,14 @@ export default function LoopPage({
         ...prev,
         [created.name]: cloneSteps(orderedSteps(savedSnapshot.steps || [])),
       }));
+      setSandboxRoutesByLoop((prev) => ({
+        ...prev,
+        [created.name]: cloneRoutes(savedSnapshot.routes || []),
+      }));
       setSteps([]);
+      setRoutes([]);
       setLayout({});
-      setSavedSnapshot({ loop: cloneLoop(created), steps: [], layout: {} });
+      setSavedSnapshot({ loop: cloneLoop(created), steps: [], routes: [], layout: {} });
       setUndoStack([]);
       setSelectedStepKey(null);
       setSwapKeys([]);
@@ -5577,8 +6035,6 @@ export default function LoopPage({
                 ...step,
                 stepOrder: second.stepOrder,
                 finalStep: Boolean(second.finalStep),
-                onSuccessNext: remapKey(second.onSuccessNext),
-                onErrorNext: remapKey(second.onErrorNext),
               };
             }
             if (step.stepKey === secondKey) {
@@ -5586,25 +6042,22 @@ export default function LoopPage({
                 ...step,
                 stepOrder: first.stepOrder,
                 finalStep: Boolean(first.finalStep),
-                onSuccessNext: remapKey(first.onSuccessNext),
-                onErrorNext: remapKey(first.onErrorNext),
               };
             }
-            const nextSuccess = remapKey(step.onSuccessNext);
-            const nextError = remapKey(step.onErrorNext);
-            if (
-              nextSuccess === (step.onSuccessNext || "") &&
-              nextError === (step.onErrorNext || "")
-            ) {
-              return step;
-            }
-            return {
-              ...step,
-              onSuccessNext: nextSuccess,
-              onErrorNext: nextError,
-            };
+            return step;
           }),
         ),
+      ),
+    );
+    // Route rows remap through the same bijection, so every arrow stays
+    // anchored to its workflow slot while the two cards trade places.
+    setRoutes((prev) =>
+      orderedRoutes(
+        prev.map((row) => ({
+          ...row,
+          fromStepKey: remapKey(row.fromStepKey) || row.fromStepKey,
+          toStepKey: remapKey(row.toStepKey) || row.toStepKey,
+        })),
       ),
     );
     setLayout((prev) => {
@@ -5636,11 +6089,11 @@ export default function LoopPage({
       stepOrder: payload.step_order,
       instructionPrompt: payload.instruction_prompt,
       outputPolicyPrompt: payload.output_policy_prompt,
-      onSuccessNext: payload.on_success_next,
-      onErrorNext: payload.on_error_next,
       finalStep: payload.final_step,
       active: payload.active,
     };
+    delete updated.onSuccessNext;
+    delete updated.onErrorNext;
     setSteps((prev) => {
       const mapped = prev.map((c) => (c.stepKey === step.stepKey ? updated : c));
       return orderChanged
@@ -5672,31 +6125,36 @@ export default function LoopPage({
     if (!selectedLoop || busy) return;
     pushUndo();
     const deletedKey = step.stepKey;
-    const successBridge = step.onSuccessNext || "";
-    const errorBridge = step.onErrorNext || "";
-    // Bridge incoming routes through the deleted step (avoiding self-loops) and renumber 1..N.
+    // Bridge incoming routes through the deleted step's default success target
+    // (avoiding self-loops); without a bridge the incoming rows are dropped.
+    const successBridge =
+      routes.find(
+        (row) =>
+          row.fromStepKey === deletedKey &&
+          String(row.conditionOutcome || "ANY").toUpperCase() === "SUCCESS" &&
+          isDefaultRoute(row),
+      )?.toStepKey || "";
     setSteps((prev) =>
       normalizeStepOrders(
-        orderedSteps(
-          prev
-            .filter((c) => c.stepKey !== deletedKey)
-            .map((c) => {
-              let changed = false;
-              let nextSuccess = c.onSuccessNext || "";
-              let nextError = c.onErrorNext || "";
-              if (nextSuccess === deletedKey) {
-                nextSuccess = successBridge && successBridge !== c.stepKey ? successBridge : "";
-                changed = true;
-              }
-              if (nextError === deletedKey) {
-                nextError = errorBridge && errorBridge !== c.stepKey ? errorBridge : "";
-                changed = true;
-              }
-              return changed
-                ? { ...c, onSuccessNext: nextSuccess, onErrorNext: nextError }
-                : c;
-            }),
-        ),
+        orderedSteps(prev.filter((c) => c.stepKey !== deletedKey)),
+      ),
+    );
+    setRoutes((prev) =>
+      orderedRoutes(
+        prev
+          .filter((row) => row.fromStepKey !== deletedKey)
+          .map((row) =>
+            row.toStepKey === deletedKey
+              ? {
+                  ...row,
+                  toStepKey:
+                    successBridge && successBridge !== row.fromStepKey
+                      ? successBridge
+                      : "",
+                }
+              : row,
+          )
+          .filter((row) => row.toStepKey),
       ),
     );
     if (Object.prototype.hasOwnProperty.call(layout, deletedKey)) {
@@ -5728,8 +6186,6 @@ export default function LoopPage({
       stepOrder: steps.length + 1,
       instructionPrompt: "",
       outputPolicyPrompt: "",
-      onSuccessNext: "",
-      onErrorNext: "",
       finalStep: false,
       active: true,
     };
@@ -5743,7 +6199,7 @@ export default function LoopPage({
   }
 
   function insertStepOnEdgeDraft(agentName, edge, position = null) {
-    if (!selectedLoop || busy || !edge || edge.kind === "error") return;
+    if (!selectedLoop || busy || !edge || edge.kind === "error" || edge.kind === "order") return;
     const sorted = orderedSteps(steps);
     const fromIdx =
       edge.from === ORCHESTRATOR
@@ -5765,26 +6221,48 @@ export default function LoopPage({
       stepOrder: insertIndex + 1,
       instructionPrompt: "",
       outputPolicyPrompt: "",
-      onSuccessNext: edge.kind === "success" ? edge.to : "",
-      onErrorNext: "",
       finalStep: false,
       active: true,
     };
+    const edgeRoute = edge.route || null;
     pushUndo();
     setPendingPlacement({
       stepKey: created.stepKey,
       position,
       between: position ? null : [edge.from, edge.to],
     });
-    setSteps((prev) => {
-      const updated =
-        edge.kind === "success"
-          ? prev.map((c) =>
-              c.stepKey === edge.from ? { ...c, onSuccessNext: key } : c,
-            )
-          : prev;
-      return insertStepAtIndex(updated, created, insertIndex);
+    setRoutes((prev) => {
+      if (!edgeRoute) return prev;
+      // The inserted step takes over the split edge's target; the edge's
+      // source now points at the new step, keeping matchers and priority.
+      return orderedRoutes(
+        prev.map((row) =>
+          row.fromStepKey === edgeRoute.fromStepKey &&
+          Number(row.priority ?? 0) === Number(edgeRoute.priority ?? 0) &&
+          row.toStepKey === edgeRoute.toStepKey
+            ? { ...row, toStepKey: key }
+            : row,
+        ),
+      );
     });
+    if (edgeRoute) {
+      setRoutes((prev) =>
+        orderedRoutes([
+          ...prev,
+          {
+            fromStepKey: key,
+            priority: edgeRoute.priority ?? 1,
+            conditionOutcome: edgeRoute.conditionOutcome || "SUCCESS",
+            conditionKind: "",
+            conditionText: "",
+            conditionToolFailed: null,
+            conditionExactJson: "",
+            toStepKey: edgeRoute.toStepKey,
+          },
+        ]),
+      );
+    }
+    setSteps((prev) => insertStepAtIndex(prev, created, insertIndex));
     setSelectedStepKey(created.stepKey);
     setSelectedEdgeId(null);
     setSwapKeys([]);
@@ -5794,17 +6272,51 @@ export default function LoopPage({
     );
   }
 
+  /** Default (unconditional) rows back the canvas drag and quick-connect actions. */
+  function defaultRouteFor(outcome) {
+    return outcome === "FAILURE"
+      ? { priority: 0, conditionOutcome: "FAILURE" }
+      : { priority: 1, conditionOutcome: "SUCCESS" };
+  }
+
   function connectStepsDraft(sourceKey, targetKey, route) {
     if (!selectedLoop || busy) return;
     const source = steps.find((step) => step.stepKey === sourceKey);
-    const field = route === "error" ? "onErrorNext" : "onSuccessNext";
-    if (!source || source[field] === targetKey) return;
-    pushUndo();
-    setSteps((prev) =>
-      prev.map((c) =>
-        c.stepKey === sourceKey ? { ...c, [field]: targetKey } : c,
-      ),
+    if (!source) return;
+    const outcome = route === "error" ? "FAILURE" : "SUCCESS";
+    const existing = routes.find(
+      (row) =>
+        row.fromStepKey === sourceKey &&
+        String(row.conditionOutcome || "ANY").toUpperCase() === outcome &&
+        isDefaultRoute(row),
     );
+    if (existing && existing.toStepKey === targetKey) return;
+    pushUndo();
+    setRoutes((prev) => {
+      const kept = prev.filter(
+        (row) =>
+          !(
+            row.fromStepKey === sourceKey &&
+            String(row.conditionOutcome || "ANY").toUpperCase() === outcome &&
+            isDefaultRoute(row)
+          ),
+      );
+      const defaults = defaultRouteFor(outcome);
+      return orderedRoutes([
+        ...kept,
+        {
+          fromStepKey: sourceKey,
+          priority: defaults.priority,
+          conditionOutcome: defaults.conditionOutcome,
+          conditionKind: "",
+          conditionText: "",
+          conditionToolFailed: null,
+          conditionExactJson: "",
+          toStepKey: targetKey,
+        },
+      ]);
+    });
+    setSelectedEdgeId(`route:${sourceKey}->${targetKey}:${outcome === "FAILURE" ? 0 : 1}`);
     setError("");
     setNotice(
       `${stepTitle(source)} → ${targetKey} (${
@@ -5813,33 +6325,153 @@ export default function LoopPage({
     );
   }
 
-  function clearSingleConnectionDraft(sourceKey, route) {
+  function clearSingleConnectionDraft(sourceKey, route, priority) {
     if (!selectedLoop || busy) return;
     const source = steps.find((step) => step.stepKey === sourceKey);
-    const field = route === "error" ? "onErrorNext" : "onSuccessNext";
-    if (!source || !source[field]) return;
+    if (!source) return;
+    const matches = (row) => {
+      if (row.fromStepKey !== sourceKey) return false;
+      if (Number.isInteger(priority)) {
+        return Number(row.priority ?? 0) === Number(priority);
+      }
+      const outcome = route === "error" ? "FAILURE" : "SUCCESS";
+      return (
+        String(row.conditionOutcome || "ANY").toUpperCase() === outcome &&
+        isDefaultRoute(row)
+      );
+    };
+    if (!routes.some(matches)) return;
     pushUndo();
-    setSteps((prev) =>
-      prev.map((c) => (c.stepKey === sourceKey ? { ...c, [field]: "" } : c)),
-    );
+    setRoutes((prev) => orderedRoutes(prev.filter((row) => !matches(row))));
+    setSelectedEdgeId(null);
     setError("");
     setNotice(
       `Cleared ${route} route on ${stepTitle(source)} in draft. Click Save to apply.`,
     );
   }
 
+  const ROUTE_OUTCOMES = ["SUCCESS", "FAILURE", "ANY"];
+  const ROUTE_KINDS = ["REPLY", "QUESTION", "ERROR", "CONTINUE", "RETRY", "HANDOFF"];
+
+  function routeDraftProblem(row, allSteps, allRoutes) {
+    if (!row || !row.fromStepKey || !row.toStepKey) {
+      return "Every route needs a source step and a target step.";
+    }
+    const keys = new Set(asArray(allSteps).map((step) => step.stepKey));
+    if (!keys.has(row.fromStepKey)) {
+      return `Route from unknown step '${row.fromStepKey}'.`;
+    }
+    if (!keys.has(row.toStepKey)) {
+      return `Route from step '${row.fromStepKey}' targets unknown step '${row.toStepKey}'.`;
+    }
+    const outcome = String(row.conditionOutcome || "ANY").toUpperCase();
+    if (!ROUTE_OUTCOMES.includes(outcome)) {
+      return `Route from step '${row.fromStepKey}' has unknown outcome '${row.conditionOutcome}'.`;
+    }
+    const priority = Number(row.priority ?? 0);
+    if (!Number.isInteger(priority) || priority < 0) {
+      return "Route priority must be a non-negative integer.";
+    }
+    if (row.conditionKind && !ROUTE_KINDS.includes(String(row.conditionKind).toUpperCase())) {
+      return `Route from step '${row.fromStepKey}' has unknown kind '${row.conditionKind}'.`;
+    }
+    const exactText = (row.conditionExactJson || "").trim();
+    if (exactText) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(exactText);
+      } catch {
+        parsed = null;
+      }
+      const valid =
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        Object.values(parsed).every((value) => typeof value === "string");
+      if (!valid) {
+        return "Route condition_exact must be a JSON object of string pairs.";
+      }
+    }
+    const clash = asArray(allRoutes).some(
+      (other) =>
+        other.fromStepKey === row.fromStepKey &&
+        Number(other.priority ?? 0) === priority,
+    );
+    if (clash) {
+      return `Step '${row.fromStepKey}' already has a route at priority ${priority}.`;
+    }
+    return null;
+  }
+
+  function addRouteDraft(row) {
+    if (!selectedLoop || busy) return "Loop is busy.";
+    const problem = routeDraftProblem(row, steps, routes);
+    if (problem) return problem;
+    pushUndo();
+    setRoutes((prev) =>
+      orderedRoutes([
+        ...prev,
+        {
+          fromStepKey: row.fromStepKey,
+          priority: Number(row.priority ?? 0),
+          conditionOutcome: String(row.conditionOutcome || "ANY").toUpperCase(),
+          conditionKind: (row.conditionKind || "").toUpperCase(),
+          conditionText: row.conditionText || "",
+          conditionToolFailed:
+            row.conditionToolFailed === true
+              ? true
+              : row.conditionToolFailed === false
+                ? false
+                : null,
+          conditionExactJson: (row.conditionExactJson || "").trim(),
+          toStepKey: row.toStepKey,
+        },
+      ]),
+    );
+    setError("");
+    setNotice(
+      `Route ${row.fromStepKey} → ${row.toStepKey} staged. Click Save to apply.`,
+    );
+    return null;
+  }
+
+  function deleteRouteDraft(fromKey, priority) {
+    if (!selectedLoop || busy) return;
+    if (
+      !routes.some(
+        (row) =>
+          row.fromStepKey === fromKey &&
+          Number(row.priority ?? 0) === Number(priority),
+      )
+    ) {
+      return;
+    }
+    pushUndo();
+    setRoutes((prev) =>
+      orderedRoutes(
+        prev.filter(
+          (row) =>
+            !(
+              row.fromStepKey === fromKey &&
+              Number(row.priority ?? 0) === Number(priority)
+            ),
+        ),
+      ),
+    );
+    setSelectedEdgeId(null);
+    setError("");
+    setNotice("Route deleted in draft. Click Save to apply.");
+  }
+
   function clearConnectionDraft(sourceKey) {
     if (!selectedLoop || busy) return;
     const source = steps.find((step) => step.stepKey === sourceKey);
-    if (!source || (!source.onSuccessNext && !source.onErrorNext)) return;
+    if (!source || !routes.some((row) => row.fromStepKey === sourceKey)) return;
     pushUndo();
-    setSteps((prev) =>
-      prev.map((c) =>
-        c.stepKey === sourceKey
-          ? { ...c, onSuccessNext: "", onErrorNext: "" }
-          : c,
-      ),
+    setRoutes((prev) =>
+      orderedRoutes(prev.filter((row) => row.fromStepKey !== sourceKey)),
     );
+    setSelectedEdgeId(null);
     setError("");
     setNotice(
       `${stepTitle(source)} reset to default routing in draft. Click Save to apply.`,
@@ -5853,6 +6485,7 @@ export default function LoopPage({
         {
           loop: cloneLoop(selectedLoop),
           steps: cloneSteps(steps),
+          routes: cloneRoutes(routes),
           layout: cloneLayout(prevLayout),
         },
       ]);
@@ -5862,7 +6495,7 @@ export default function LoopPage({
         customNotice || "Updated card arrangement in draft. Click Save to apply.",
       );
     },
-    [selectedLoop, steps],
+    [selectedLoop, steps, routes],
   );
 
   function handleUndo() {
@@ -5878,6 +6511,7 @@ export default function LoopPage({
     }
     const restoredSteps = cloneSteps(target.steps);
     setSteps(restoredSteps);
+    setRoutes(cloneRoutes(target.routes));
     setLayout(cloneLayout(target.layout));
     setSelectedStepKey((prev) =>
       restoredSteps.some((s) => s.stepKey === prev) ? prev : null,
@@ -5897,6 +6531,7 @@ export default function LoopPage({
     );
     const restoredSteps = cloneSteps(savedSnapshot.steps);
     setSteps(restoredSteps);
+    setRoutes(cloneRoutes(savedSnapshot.routes));
     setLayout(cloneLayout(savedSnapshot.layout));
     setSelectedStepKey((prev) =>
       restoredSteps.some((s) => s.stepKey === prev) ? prev : null,
@@ -5915,9 +6550,14 @@ export default function LoopPage({
         ...prev,
         [selectedLoop.name]: cloneSteps(steps),
       }));
+      setSandboxRoutesByLoop((prev) => ({
+        ...prev,
+        [selectedLoop.name]: cloneRoutes(routes),
+      }));
       setSavedSnapshot({
         loop: cloneLoop(selectedLoop),
         steps: cloneSteps(steps),
+        routes: cloneRoutes(routes),
         layout: cloneLayout(layout),
       });
       setUndoStack([]);
@@ -5933,6 +6573,7 @@ export default function LoopPage({
 
     let currentSavedLoop = cloneLoop(savedSnapshot.loop);
     let workingSavedSteps = cloneSteps(savedSnapshot.steps);
+    let workingSavedRoutes = cloneRoutes(savedSnapshot.routes);
 
     try {
       // 1. Update loop settings if modified
@@ -5954,7 +6595,8 @@ export default function LoopPage({
       }
 
       // 2. Atomically replace every step in one call, so a failure
-      // leaves the previously saved set intact.
+      // leaves the previously saved set intact. The steps replace wipes
+      // routes, so routes are written right after in step 3.
       const syncedSteps = await replaceLoopSteps(
         apiBase,
         currentSavedLoop.name,
@@ -5966,8 +6608,6 @@ export default function LoopPage({
           step_order: Math.max(0, Number(draftStep.stepOrder) || 0),
           instruction_prompt: (draftStep.instructionPrompt || "").trim(),
           output_policy_prompt: (draftStep.outputPolicyPrompt || "").trim() || null,
-          on_success_next: draftStep.onSuccessNext || null,
-          on_error_next: draftStep.onErrorNext || null,
           final_step: Boolean(draftStep.finalStep),
           active: draftStep.active !== false,
         })),
@@ -5976,14 +6616,55 @@ export default function LoopPage({
         workingSavedSteps = cloneSteps(syncedSteps);
       }
 
+      // 3. Atomically replace every route in one call, after the steps
+      // they reference. A blank condition_exact means no exact map.
+      const syncedRoutes = await replaceLoopRoutes(
+        apiBase,
+        currentSavedLoop.name,
+        orderedRoutes(routes).map((draftRoute) => {
+          const exactText = (draftRoute.conditionExactJson || "").trim();
+          let exact = null;
+          if (exactText) {
+            try {
+              exact = JSON.parse(exactText);
+            } catch {
+              throw new Error(
+                `Route ${draftRoute.fromStepKey || "?"} → ${draftRoute.toStepKey || "?"} has a condition_exact value that is not a JSON object of string pairs.`,
+              );
+            }
+          }
+          return {
+            from_step_key: draftRoute.fromStepKey,
+            priority: Math.max(0, Number(draftRoute.priority ?? 0) || 0),
+            condition_outcome: (draftRoute.conditionOutcome || "ANY").toUpperCase(),
+            condition_kind: draftRoute.conditionKind || null,
+            condition_text: draftRoute.conditionText || null,
+            condition_tool_failed:
+              draftRoute.conditionToolFailed === true
+                ? true
+                : draftRoute.conditionToolFailed === false
+                  ? false
+                  : null,
+            condition_exact: exact,
+            to_step_key: draftRoute.toStepKey,
+          };
+        }),
+      );
+      if (syncedRoutes) {
+        workingSavedRoutes = orderedRoutes(syncedRoutes);
+      }
+
       // 5. Persist card layout to the server (local copy as fallback)
       writeSavedLayout(currentSavedLoop.name, layout, { apiBase, persist: true });
 
       const finalSteps = orderedSteps(workingSavedSteps);
+      const finalRoutes = orderedRoutes(workingSavedRoutes);
       setSteps(cloneSteps(finalSteps));
+      setRoutes(cloneRoutes(finalRoutes));
       setSavedSnapshot({
         loop: cloneLoop(currentSavedLoop),
         steps: cloneSteps(finalSteps),
+        routes: cloneRoutes(finalRoutes),
         layout: cloneLayout(layout),
       });
       setUndoStack([]);
@@ -5994,6 +6675,7 @@ export default function LoopPage({
       setSavedSnapshot({
         loop: cloneLoop(currentSavedLoop),
         steps: cloneSteps(orderedSteps(workingSavedSteps)),
+        routes: cloneRoutes(orderedRoutes(workingSavedRoutes)),
         layout: cloneLayout(savedSnapshot.layout),
       });
       setError(errorText(err));
@@ -6231,6 +6913,7 @@ export default function LoopPage({
                 key={selectedLoop.name}
                 loop={selectedLoop}
                 steps={steps}
+                routes={routes}
                 layout={layout}
                 busy={busy}
                 isDirty={isDirty}
@@ -6279,6 +6962,7 @@ export default function LoopPage({
                 loop={selectedLoop}
                 step={selectedStep}
                 steps={steps}
+                routes={routes}
                 agents={agents}
                 selectedEdge={selectedEdge}
                 swapState={getSwapState(steps, swapKeys)}
@@ -6370,6 +7054,7 @@ export default function LoopPage({
                     key={`${selectedStep.stepKey}-${undoStack.length}`}
                     step={selectedStep}
                     steps={steps}
+                    routes={routes}
                     agents={agents}
                     busy={busy}
                     onSave={(step, payload) => {
@@ -6381,6 +7066,8 @@ export default function LoopPage({
                       removeStepDraft(selectedStep);
                       setShowStepModal(false);
                     }}
+                    onAddRoute={addRouteDraft}
+                    onDeleteRoute={deleteRouteDraft}
                     apiBase={apiBase}
                     onAgentSaved={refreshAgents}
                   />

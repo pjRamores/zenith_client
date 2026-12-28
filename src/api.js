@@ -744,6 +744,23 @@ export async function listLoopRuns(base, name) {
   return request(base, `${LOOPS}/${encodeURIComponent(name)}/runs`);
 }
 
+/** Ordered conditional edges out of a loop's steps (camelCase on the wire). */
+export async function listLoopRoutes(base, name) {
+  return request(base, `${LOOPS}/${encodeURIComponent(name)}/routes`);
+}
+
+/**
+ * Atomically replaces every route of a loop. Rows are snake_case on the wire
+ * (from_step_key, priority, condition_outcome, condition_kind, condition_text,
+ * condition_tool_failed, condition_exact as an object or null, to_step_key).
+ */
+export async function replaceLoopRoutes(base, name, rows) {
+  return request(base, `${LOOPS}/${encodeURIComponent(name)}/routes`, {
+    method: "PUT",
+    body: JSON.stringify(rows),
+  });
+}
+
 // --- Task graph (/api/graph, /api/sessions/{id}/tasks, /api/tasks/{id}) ---
 
 function graphQuery(limit) {
