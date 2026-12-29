@@ -386,14 +386,14 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
     }
   }, [apiBase, taskId]);
 
-  const payload = detail ? capText(bodyText(detail.payload)) : { text: "", truncated: false };
+  // The user prompt always renders in full; the detail endpoint no longer caps it. Only the result stays capped.
+  const payload = detail ? { text: bodyText(detail.payload), truncated: false } : { text: "", truncated: false };
   const payloadFull = detail ? bodyText(detail.payload) : "";
   const result = detail
     ? capText(fullResult ?? resultText(detail.result))
     : { text: "", truncated: false };
   const resultFull = detail ? fullResult ?? resultText(detail.result) : "";
-  const payloadTruncated = payload.truncated || detail?.payloadTruncated || detail?.truncated;
-  const resultTruncated = result.truncated || detail?.resultTruncated;
+  const resultTruncated = result.truncated || detail?.resultTruncated || detail?.truncated;
   const loop = detail?.loop ?? null;
   const tokens = detail?.tokenUsage ?? null;
 
@@ -529,7 +529,6 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
               ) : (
                 <p className="muted">No payload recorded.</p>
               )}
-              {payloadTruncated && <p className="muted">Payload truncated at 32k characters.</p>}
               </>)}
             </section>
             <section>
