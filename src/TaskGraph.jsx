@@ -2322,7 +2322,7 @@ export default function TaskGraph({ apiBase, health }) {
                     {drillSession.name || drillSession.id}
                   </h3>
                   <div className="tg-drawer-id-row">
-                    <span className="muted">
+                    <span className="muted tg-drawer-id-text">
                       {drillSession.projectName} · <span className="mono">{truncateLabel(drillSession.id, 20)}</span>
                     </span>
                     <button
@@ -2368,6 +2368,12 @@ export default function TaskGraph({ apiBase, health }) {
                 {filteredSessionTasks.slice(0, SESSION_TASK_LIMIT).map((task) => {
                   const isSelected = selectedTaskId === task.taskId;
                   const isLastOpened = !isSelected && lastOpenedTaskId === task.taskId;
+                  const hasElapsed = task.elapsedMs != null && !Number.isNaN(Number(task.elapsedMs));
+                  const hasTokens = Boolean(task.tokenUsage);
+                  const hasCreated = Boolean(task.createdAt);
+                  const hasHierarchy = task.topicTier != null || task.continuationDepth != null;
+                  const hasMeta = isSelected || isLastOpened || Boolean(task.model) || hasHierarchy;
+                  const hasStats = hasTokens || hasElapsed || hasCreated;
                   return (
                     <li key={task.taskId}>
                       <button
@@ -2377,23 +2383,61 @@ export default function TaskGraph({ apiBase, health }) {
                         onClick={() => openTask(task.taskId)}
                       >
                         <div className="tg-task-row-top">
-                          <span className="tg-task-agent">{task.agentName || "agent"}</span>
+                          <span className="tg-task-agent" title={task.agentName || "agent"}>
+                            {task.agentName || "agent"}
+                          </span>
                           <span className={statusBadge(task.status)}>{task.status || "QUEUED"}</span>
                         </div>
-                        <div className="tg-task-row-meta tabular">
-                          {isSelected && <span className="tg-task-state-note">Viewing</span>}
-                          {isLastOpened && <span className="tg-task-state-note">Last viewed</span>}
-                          {task.model && <span>{task.model}</span>}
-                          {task.topicTier != null && <span>tier {task.topicTier}</span>}
-                          {task.continuationDepth != null && <span>depth {task.continuationDepth}</span>}
-                          {task.elapsedMs != null && !Number.isNaN(Number(task.elapsedMs)) && (
-                            <span>{formatElapsed(Number(task.elapsedMs) / 1000)}</span>
-                          )}
-                          {task.tokenUsage && (
-                            <span className="mono">{`${Number(task.tokenUsage.input ?? 0).toLocaleString()} / ${Number(task.tokenUsage.output ?? 0).toLocaleString()} / ${Number(task.tokenUsage.cached ?? 0).toLocaleString()}`}</span>
-                          )}
-                          {task.createdAt && <span>{displayDateTime(task.createdAt)}</span>}
-                        </div>
+                        {hasMeta && (
+                          <div className="tg-task-row-meta tg-task-row-meta-split">
+                            <span className="tg-task-row-meta-main">
+                              {isSelected && <span className="tg-task-state-note">Viewing</span>}
+                              {isLastOpened && <span className="tg-task-state-note">Last viewed</span>}
+                              {task.model && (
+                                <span className="tg-task-model" title={task.model}>
+                                  {task.model}
+                                </span>
+                              )}
+                            </span>
+                            {hasHierarchy && (
+                              <span className="tg-task-row-meta-tags tabular">
+                                {task.topicTier != null && <span>tier {task.topicTier}</span>}
+                                {task.topicTier != null && task.continuationDepth != null && (
+                                  <span className="tg-task-sep" aria-hidden="true">·</span>
+                                )}
+                                {task.continuationDepth != null && (
+                                  <span>depth {task.continuationDepth}</span>
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {hasStats && (
+                          <div className="tg-task-row-stats">
+                            {hasTokens && (
+                              <div className="tg-task-stat-line" title="Input / output / cached tokens">
+                                <span className="tg-task-stat-label">Tokens</span>
+                                <span className="tg-task-stat-val mono tabular">
+                                  {`${Number(task.tokenUsage.input ?? 0).toLocaleString()} / ${Number(task.tokenUsage.output ?? 0).toLocaleString()} / ${Number(task.tokenUsage.cached ?? 0).toLocaleString()}`}
+                                </span>
+                              </div>
+                            )}
+                            {(hasElapsed || hasCreated) && (
+                              <div className="tg-task-row-foot tabular">
+                                {hasElapsed && (
+                                  <span className="tg-task-elapsed">
+                                    {formatElapsed(Number(task.elapsedMs) / 1000)}
+                                  </span>
+                                )}
+                                {hasCreated && (
+                                  <span className="tg-task-time">
+                                    {displayDateTime(task.createdAt)}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </button>
                     </li>
                   );
