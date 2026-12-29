@@ -2386,8 +2386,11 @@ export default function TaskGraph({ apiBase, health }) {
                           {task.model && <span>{task.model}</span>}
                           {task.topicTier != null && <span>tier {task.topicTier}</span>}
                           {task.continuationDepth != null && <span>depth {task.continuationDepth}</span>}
-                          {task.parentTaskId && (
-                            <span className="mono">parent {truncateLabel(task.parentTaskId, 14)}</span>
+                          {task.elapsedMs != null && !Number.isNaN(Number(task.elapsedMs)) && (
+                            <span>{formatElapsed(Number(task.elapsedMs) / 1000)}</span>
+                          )}
+                          {task.tokenUsage && (
+                            <span className="mono">{`${Number(task.tokenUsage.input ?? 0).toLocaleString()} / ${Number(task.tokenUsage.output ?? 0).toLocaleString()} / ${Number(task.tokenUsage.cached ?? 0).toLocaleString()}`}</span>
                           )}
                           {task.createdAt && <span>{displayDateTime(task.createdAt)}</span>}
                         </div>
