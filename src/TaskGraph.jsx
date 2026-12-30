@@ -501,15 +501,15 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
             <section>
               <div className="tg-section-head">
                 <div className="tg-section-title">
-                  <SectionToggle collapsed={collapsedSections.prompt} onToggle={() => toggleSection("prompt")} label="user prompt" />
-                  <h4>User prompt</h4>
+                  <SectionToggle collapsed={collapsedSections.prompt} onToggle={() => toggleSection("prompt")} label="request payload" />
+                  <h4>Request payload</h4>
                 </div>
                 {payload.text && (
                   <div className="tg-section-actions">
                     <button
                       type="button"
                       className="mini tg-copy-btn"
-                      onClick={() => setFullScreen({ title: "User prompt", text: payloadFull, taskId })}
+                      onClick={() => setFullScreen({ title: "Request payload", text: payloadFull, taskId })}
                     >
                       Full screen
                     </button>
