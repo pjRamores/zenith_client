@@ -2426,7 +2426,16 @@ export default function TaskGraph({ apiBase, health }) {
                               <div className="tg-task-row-foot tabular">
                                 {hasElapsed && (
                                   <span className="tg-task-elapsed">
-                                    {formatElapsed(Number(task.elapsedMs) / 1000)}
+                                    {(() => {
+                                      // PROCESSING rows keep ticking from the last ledger stamp; other rows
+                                      // show the stored total.
+                                      let extraMs = 0;
+                                      if (task.status === "PROCESSING" && task.updatedAt) {
+                                        const updatedMs = new Date(task.updatedAt).getTime();
+                                        if (!Number.isNaN(updatedMs)) extraMs = Math.max(0, nowMs - updatedMs);
+                                      }
+                                      return formatElapsed((Number(task.elapsedMs) + extraMs) / 1000);
+                                    })()}
                                   </span>
                                 )}
                                 {hasCreated && (
