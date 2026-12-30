@@ -810,6 +810,14 @@ export async function getTaskDetail(base, taskId) {
   return request(base, `/api/tasks/${encodeURIComponent(taskId)}`);
 }
 
+/** Replace one task's request payload and flag it user-overridden. */
+export async function overrideTaskPayload(base, taskId, payload) {
+  return request(base, `/api/tasks/${encodeURIComponent(taskId)}/payload`, {
+    method: "PUT",
+    body: JSON.stringify({ payload }),
+  });
+}
+
 const GRAPH_EVENT_TYPES = [
   "heartbeat",
   "task.created",

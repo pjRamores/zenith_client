@@ -6439,6 +6439,20 @@ textarea:focus-visible,
   overflow: auto;
 }
 
+.tg-override-input {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
 /* Fullscreen JSON / Markdown viewer & editor overlay. */
 :root {
   --jv-key: #0f4c81;

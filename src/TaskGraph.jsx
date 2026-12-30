@@ -7,6 +7,7 @@ import {
   listSessionTasks,
   listTaskResult,
   openGraphEvents,
+  overrideTaskPayload,
 } from "./api.js";
 import FullscreenViewer from "./FullscreenViewer.jsx";
 
@@ -283,6 +284,10 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   const [fullLoading, setFullLoading] = useState(false);
   const [fullError, setFullError] = useState("");
   const [copiedKey, setCopiedKey] = useState(null);
+  const [overriding, setOverriding] = useState(false);
+  const [overrideText, setOverrideText] = useState("");
+  const [overrideError, setOverrideError] = useState("");
+  const [overrideSaving, setOverrideSaving] = useState(false);
   const [loopName, setLoopName] = useState(null);
   const [collapsedSections, setCollapsedSections] = useState(loadCollapsedSections);
   const [fullScreen, setFullScreen] = useState(null);
@@ -503,6 +508,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                 <div className="tg-section-title">
                   <SectionToggle collapsed={collapsedSections.prompt} onToggle={() => toggleSection("prompt")} label="request payload" />
                   <h4>Request payload</h4>
+                  {detail?.overridden && <span className="badge tg-badge-warn">Overridden</span>}
                 </div>
                 {payload.text && (
                   <div className="tg-section-actions">
@@ -520,11 +526,69 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                     >
                       {copiedKey === "prompt" ? "Copied!" : "Copy"}
                     </button>
+                    {detail?.status !== "PROCESSING" && detail?.status !== "DISPATCHED" && (
+                      <button
+                        type="button"
+                        className="mini tg-copy-btn"
+                        onClick={() => {
+                          setOverrideText(payloadFull || payload.text);
+                          setOverrideError("");
+                          setOverriding(true);
+                        }}
+                      >
+                        Override
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
               {!collapsedSections.prompt && (<>
-              {payload.text ? (
+              {overriding ? (
+                <>
+                  <textarea
+                    className="tg-override-input"
+                    rows={12}
+                    value={overrideText}
+                    onChange={(event) => setOverrideText(event.target.value)}
+                    disabled={overrideSaving}
+                  />
+                  {overrideError && <p className="form-error">{overrideError}</p>}
+                  <div className="tg-section-actions">
+                    <button
+                      type="button"
+                      className="mini tg-copy-btn"
+                      disabled={overrideSaving || !overrideText.trim()}
+                      onClick={() => {
+                        setOverrideSaving(true);
+                        setOverrideError("");
+                        (async () => {
+                          try {
+                            await overrideTaskPayload(apiBase, taskId, overrideText);
+                            const data = await getTaskDetail(apiBase, taskId);
+                            setDetail(data);
+                            setNowMs(Date.now());
+                            setOverriding(false);
+                          } catch (err) {
+                            setOverrideError(errorText(err));
+                          } finally {
+                            setOverrideSaving(false);
+                          }
+                        })();
+                      }}
+                    >
+                      {overrideSaving ? "Saving…" : "Save override"}
+                    </button>
+                    <button
+                      type="button"
+                      className="mini tg-copy-btn"
+                      disabled={overrideSaving}
+                      onClick={() => setOverriding(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </>
+              ) : payload.text ? (
                 <pre className="tg-pre">{payload.text}</pre>
               ) : (
                 <p className="muted">No payload recorded.</p>
