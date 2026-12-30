@@ -31,6 +31,35 @@ function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/* Parses a string only when it holds a JSON object or array. Scalars
+ * ("123", "null") and invalid JSON yield null: no expand affordance. */
+function tryParseJsonObjectOrArray(text) {
+  if (typeof text !== "string") return null;
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) || isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/* Node count with an early exit so huge subtrees stay cheap to measure. */
+const NESTED_AUTO_EXPAND_NODES = 300;
+const NESTED_MAX_DEPTH = 10;
+
+function countNodes(value, budget = NESTED_AUTO_EXPAND_NODES + 1) {
+  if (!Array.isArray(value) && !isPlainObject(value)) return 1;
+  let total = 1;
+  const entries = Array.isArray(value) ? value : Object.values(value);
+  for (const item of entries) {
+    total += countNodes(item, budget);
+    if (total > budget) return total;
+  }
+  return total;
+}
+
 function formatBytes(chars) {
   if (chars < 1024) return `${chars} B`;
   if (chars < 1024 * 1024) return `${(chars / 1024).toFixed(1)} KB`;
@@ -220,6 +249,49 @@ function JsonCopyButton({ value, label }) {
   );
 }
 
+/* Embedded JSON string expanded inline: its own collapse set (paths are
+ * namespaced under `${path}/$json` so they never collide with sibling
+ * state), parent search/copy context passed through. */
+function JsonNestedTree({
+  value,
+  path,
+  depth,
+  isLast,
+  matchedPaths,
+  expandPaths,
+  filtering,
+  autoExpand,
+}) {
+  const [collapsed, setCollapsed] = useState(() =>
+    autoExpand ? new Set() : new Set(collectPaths(value, path, [])),
+  );
+  const toggle = (target) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(target)) next.delete(target);
+      else next.add(target);
+      return next;
+    });
+  };
+  return (
+    <div className="jv-nested">
+      <JsonNode
+        name={null}
+        arrayIndex={null}
+        value={value}
+        path={path}
+        depth={depth}
+        isLast={isLast}
+        collapsed={collapsed}
+        matchedPaths={matchedPaths}
+        expandPaths={expandPaths}
+        filtering={filtering}
+        onToggle={toggle}
+      />
+    </div>
+  );
+}
+
 function JsonNode({
   name,
   arrayIndex,
@@ -233,25 +305,65 @@ function JsonNode({
   filtering,
   onToggle,
 }) {
+  const [nestedOpen, setNestedOpen] = useState(false);
+  const nestedParsed = useMemo(
+    () => (depth < NESTED_MAX_DEPTH && typeof value === "string"
+      ? tryParseJsonObjectOrArray(value)
+      : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [value],
+  );
   const compound = Array.isArray(value) || isPlainObject(value);
   const isMatch = filtering && matchedPaths.has(path);
   const comma = !isLast ? <span className="jv-punct">,</span> : null;
 
   if (!compound) {
+    const nestedCount = nestedParsed == null
+      ? 0
+      : (Array.isArray(nestedParsed) ? nestedParsed.length : Object.keys(nestedParsed).length);
+    const nestedLabel = nestedParsed == null
+      ? null
+      : `${Array.isArray(nestedParsed) ? "[…]" : "{…}"} ${nestedCount}`;
     return (
-      <div className={`jv-row${isMatch ? " is-match" : ""}`}>
-        <span className="jv-toggle-spacer" aria-hidden="true" />
-        {name != null && (
-          <>
-            <span className="jv-key">&quot;{name}&quot;</span>
-            <span className="jv-sep">: </span>
-          </>
+      <>
+        <div className={`jv-row${isMatch ? " is-match" : ""}`}>
+          <span className="jv-toggle-spacer" aria-hidden="true" />
+          {name != null && (
+            <>
+              <span className="jv-key">&quot;{name}&quot;</span>
+              <span className="jv-sep">: </span>
+            </>
+          )}
+          {arrayIndex != null && <span className="jv-index">{arrayIndex}</span>}
+          <JsonScalar value={value} />
+          {nestedParsed != null && (
+            <button
+              type="button"
+              className={`jv-preview-btn${nestedOpen ? " is-open" : ""}`}
+              onClick={() => setNestedOpen((open) => !open)}
+              title={nestedOpen ? "Show as plain string" : "Expand embedded JSON"}
+              aria-expanded={nestedOpen}
+              aria-label={nestedOpen ? "Show as plain string" : "Expand embedded JSON"}
+            >
+              {nestedLabel}
+            </button>
+          )}
+          {comma}
+          <JsonCopyButton value={value} label={name ?? "value"} />
+        </div>
+        {nestedParsed != null && nestedOpen && (
+          <JsonNestedTree
+            value={nestedParsed}
+            path={`${path}/$json`}
+            depth={depth + 1}
+            isLast
+            matchedPaths={matchedPaths}
+            expandPaths={expandPaths}
+            filtering={filtering}
+            autoExpand={countNodes(nestedParsed) <= NESTED_AUTO_EXPAND_NODES}
+          />
         )}
-        {arrayIndex != null && <span className="jv-index">{arrayIndex}</span>}
-        <JsonScalar value={value} />
-        {comma}
-        <JsonCopyButton value={value} label={name ?? "value"} />
-      </div>
+      </>
     );
   }
 

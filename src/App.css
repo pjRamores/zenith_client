@@ -6886,6 +6886,17 @@ textarea:focus-visible,
   color: var(--accent);
 }
 
+.jv-preview-btn.is-open {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.jv-nested {
+  margin-left: 11px;
+  padding-left: 12px;
+  border-left: 1px dashed var(--border);
+}
+
 .jv-string {
   color: var(--jv-string);
   word-break: break-word;
