@@ -374,8 +374,17 @@ function createTextStreamParser(onChunk) {
  * bubble snapshot (`{ plain, groups }`, groups ordered by index) whenever
  * the grouped content changes.
  */
+/** Asks the server to stop one in-flight chat turn; true unless it was already gone. */
+export async function cancelChatTask(base, taskId) {
+  const res = await fetch(
+    `${normalizeBase(base)}/api/chat/stream/${encodeURIComponent(taskId)}`,
+    { method: "DELETE" },
+  );
+  return res.status === 204;
+}
+
 export async function streamChat(base, payload, options = {}) {
-  const { onChunk, onBubbles, signal } = options;
+  const { onChunk, onBubbles, onHeaders, signal } = options;
   const root = normalizeBase(base);
   const res = await fetch(`${root}/api/chat/stream`, {
     method: "POST",
@@ -394,6 +403,11 @@ export async function streamChat(base, payload, options = {}) {
   }
 
   const session = responseSession(res);
+  try {
+    onHeaders?.(session);
+  } catch {
+    // Header listeners must never break the stream setup.
+  }
   const contentType = res.headers.get("content-type") || "";
   if (!contentType.includes("text/event-stream")) {
     const body = await readResponseBody(res);

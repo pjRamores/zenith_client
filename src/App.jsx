@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  cancelChatTask,
   checkHealth,
   createProject,
   createSession,
@@ -909,9 +910,19 @@ function App() {
     return { projectId: pid, sessionId: sid };
   }
 
-  function cancelSend() {
-    const stream = streamsRef.current.get(composerSessionId());
-    stream?.controller.abort();
+  async function cancelSend() {
+    const key = composerSessionId();
+    const stream = streamsRef.current.get(key);
+    // The stop button must kill the run, not just our view of it: disconnects
+    // no longer cancel server-side, so ask for cancellation first and always
+    // close the local stream afterwards.
+    try {
+      if (stream?.taskId) await cancelChatTask(apiBaseRef.current, stream.taskId);
+    } catch {
+      // Fall through to aborting the local stream below.
+    } finally {
+      stream?.controller.abort();
+    }
   }
 
   useEffect(() => () => {
@@ -1036,6 +1047,10 @@ function App() {
       };
       const data = await streamChat(base, payload, {
         signal: controller.signal,
+        onHeaders: (session) => {
+          const tracked = streamsRef.current.get(streamKey);
+          if (tracked) trackStream(streamKey, { ...tracked, taskId: session?.taskId ?? null });
+        },
         onChunk: (chunk) => {
           markFirstData();
           previewText = trimPreview(previewText + chunk);
