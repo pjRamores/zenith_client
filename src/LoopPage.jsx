@@ -4952,11 +4952,41 @@ function QuickInspector({
   onRemoveStep,
 }) {
   const [insertAgentName, setInsertAgentName] = useState("");
+  const [expandedPromptKey, setExpandedPromptKey] = useState(null);
+  const [copiedPromptKey, setCopiedPromptKey] = useState(null);
+  const [fullscreenPrompt, setFullscreenPrompt] = useState(null);
+  const copyTimerRef = useRef(null);
   const agentList = asArray(agents);
   const effectiveInsertAgent =
     insertAgentName && agentList.some((a) => a.name === insertAgentName)
       ? insertAgentName
       : agentList[0]?.name || "";
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  async function copyInstructionPrompt(text, stepKey) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      setCopiedPromptKey(stepKey);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedPromptKey(null), 1500);
+    } catch {
+      // Clipboard unavailable: leave the button unchanged.
+    }
+  }
 
   if (!selectedEdge && swapState?.keys.length === 2 && swapState.first && swapState.second) {
     const { first, second } = swapState;
@@ -5230,8 +5260,10 @@ function QuickInspector({
               {loop.active !== false ? "Active" : "Inactive"}
             </span>
           </div>
-          <p className="muted mono">{loop.name}</p>
-          {loop.description && <p className="inspector-desc">{loop.description}</p>}
+          <p className="muted mono inspector-subline">{loop.name}</p>
+          {loop.description && (
+            <p className="inspector-desc inspector-desc-scroll">{loop.description}</p>
+          )}
           <dl className="inspector-meta">
             <div>
               <dt>Max attempts</dt>
@@ -5315,21 +5347,83 @@ function QuickInspector({
     return `${bits.join(" ")} → ${row.toStepKey}`;
   };
 
+  const promptText = String(step.instructionPrompt || "");
+  const promptChars = promptText.length;
+  const promptLines = promptText ? promptText.split(/\r?\n/).length : 0;
+  const isLongPrompt = promptChars > 220 || promptLines > 5;
+  const isPromptExpanded = expandedPromptKey === step.stepKey;
+  const isPromptCopied = copiedPromptKey === step.stepKey;
+
   return (
     <aside className="loop-inspector" aria-label="Step inspector">
       <div className="loop-inspector-card">
         <div className="card-head">
-          <h3>{stepTitle(step)}</h3>
+          <h3 title={stepTitle(step)}>{stepTitle(step)}</h3>
           <span className={`loop-role role-${roleValue(step.role)}`}>
             {roleLabel(step.role)}
           </span>
         </div>
-        <p className="muted mono">
+        <p className="muted mono inspector-subline" title={`#${step.stepKey} · ${step.agentName}`}>
           #{step.stepKey} · {step.agentName}
         </p>
 
-        {step.instructionPrompt && (
-          <p className="inspector-desc">{step.instructionPrompt}</p>
+        {promptText && (
+          <div className="inspector-section inspector-prompt-section">
+            <div className="inspector-prompt-head">
+              <h4>Instruction prompt</h4>
+              <div className="inspector-prompt-actions">
+                <button
+                  type="button"
+                  className={`mini${isPromptCopied ? " is-copied" : ""}`}
+                  onClick={() => void copyInstructionPrompt(promptText, step.stepKey)}
+                >
+                  {isPromptCopied ? "Copied" : "Copy"}
+                </button>
+                <button
+                  type="button"
+                  className="mini"
+                  onClick={() =>
+                    setFullscreenPrompt({
+                      title: `${step.stepKey} — Instruction prompt`,
+                      text: promptText,
+                    })
+                  }
+                >
+                  Fullscreen
+                </button>
+              </div>
+            </div>
+            <div
+              className={`inspector-prompt-wrap${
+                isLongPrompt && !isPromptExpanded ? " is-clamped" : ""
+              }`}
+            >
+              <div
+                className={`inspector-prompt-body${
+                  isPromptExpanded ? " is-expanded" : ""
+                }`}
+              >
+                {promptText}
+              </div>
+            </div>
+            {isLongPrompt && (
+              <div className="inspector-prompt-foot">
+                <span className="muted tabular">
+                  {promptChars.toLocaleString()} chars · {promptLines}{" "}
+                  {promptLines === 1 ? "line" : "lines"}
+                </span>
+                <button
+                  type="button"
+                  className="inspector-prompt-toggle"
+                  onClick={() =>
+                    setExpandedPromptKey(isPromptExpanded ? null : step.stepKey)
+                  }
+                >
+                  {isPromptExpanded ? "Show less" : "Show more"}
+                </button>
+              </div>
+            )}
+          </div>
         )}
 
         <div className="inspector-section">
@@ -5405,10 +5499,10 @@ function QuickInspector({
               <span className="muted mono">Conditional</span>
               {conditionalRoutes.map((row) => (
                 <div
-                  className="inspector-route-row"
+                  className="inspector-route-row inspector-cond-row"
                   key={`${row.priority ?? 0}`}
                 >
-                  <span className="mono">{routeSummary(row)}</span>
+                  <span className="mono inspector-cond-summary">{routeSummary(row)}</span>
                   <button
                     type="button"
                     className="mini"
@@ -5491,6 +5585,13 @@ function QuickInspector({
           </button>
         </div>
       </div>
+      {fullscreenPrompt && (
+        <FullscreenViewer
+          title={fullscreenPrompt.title}
+          text={fullscreenPrompt.text}
+          onClose={() => setFullscreenPrompt(null)}
+        />
+      )}
     </aside>
   );
 }
