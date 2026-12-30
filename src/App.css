@@ -6891,6 +6891,39 @@ textarea:focus-visible,
   color: var(--accent);
 }
 
+.jv-view-toggle {
+  display: inline-flex;
+  margin-left: 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.jv-view-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.6;
+  padding: 0 7px;
+  cursor: pointer;
+}
+
+.jv-view-btn + .jv-view-btn {
+  border-left: 1px solid var(--border);
+}
+
+.jv-view-btn:hover {
+  color: var(--text-primary);
+}
+
+.jv-view-btn.is-active {
+  background: var(--bg-subtle);
+  color: var(--accent);
+}
+
 .jv-nested {
   margin-left: 11px;
   padding-left: 12px;

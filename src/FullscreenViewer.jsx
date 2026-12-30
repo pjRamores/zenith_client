@@ -10,6 +10,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
  * Minify actions for JSON, Tab indentation, and Ctrl/Cmd+S saving.
  */
 
+const MARKDOWN_HINT = /^(#{1,6}\s+|```|>\s|(\s*[-*+]\s)|(\s*\d+\.\s)|(\|.+\|)\s*$)/m;
+
+/* Shared Markdown heuristic for top-level detection and per-value toggles. */
+function looksLikeMarkdown(text) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) return false;
+  return MARKDOWN_HINT.test(trimmed);
+}
+
 function detectContentKind(text) {
   if (text == null || String(text).trim() === "") return "empty";
   const trimmed = String(text).trim();
@@ -21,7 +30,7 @@ function detectContentKind(text) {
       // Not valid JSON; fall through to Markdown / plain-text detection.
     }
   }
-  if (/^(#{1,6}\s+|```|>\s|(\s*[-*+]\s)|(\s*\d+\.\s)|(\|.+\|)\s*$)/m.test(trimmed)) {
+  if (looksLikeMarkdown(trimmed)) {
     return "markdown";
   }
   return "text";
@@ -48,6 +57,8 @@ function tryParseJsonObjectOrArray(text) {
 /* Node count with an early exit so huge subtrees stay cheap to measure. */
 const NESTED_AUTO_EXPAND_NODES = 300;
 const NESTED_MAX_DEPTH = 10;
+/* Markdown strings longer than this default to raw (toggle stays available). */
+const MD_AUTO_FORMAT_CHARS = 32768;
 
 function countNodes(value, budget = NESTED_AUTO_EXPAND_NODES + 1) {
   if (!Array.isArray(value) && !isPlainObject(value)) return 1;
@@ -305,7 +316,9 @@ function JsonNode({
   filtering,
   onToggle,
 }) {
-  const [nestedOpen, setNestedOpen] = useState(false);
+  /* Embedded formatted values: JSON wins over Markdown when a string is both.
+   * View mode defaults to formatted, except oversized values which default to
+   * raw (toggle always stays available). Plain strings get no toggle. */
   const nestedParsed = useMemo(
     () => (depth < NESTED_MAX_DEPTH && typeof value === "string"
       ? tryParseJsonObjectOrArray(value)
@@ -313,17 +326,29 @@ function JsonNode({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [value],
   );
+  const markdownText = useMemo(
+    () => (nestedParsed == null && depth < NESTED_MAX_DEPTH && typeof value === "string"
+      && looksLikeMarkdown(value) ? value : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [value, nestedParsed],
+  );
+  const [viewMode, setViewMode] = useState(() => {
+    if (nestedParsed != null) {
+      return countNodes(nestedParsed) <= NESTED_AUTO_EXPAND_NODES ? "formatted" : "raw";
+    }
+    if (markdownText != null) {
+      return markdownText.length <= MD_AUTO_FORMAT_CHARS ? "formatted" : "raw";
+    }
+    return "raw";
+  });
   const compound = Array.isArray(value) || isPlainObject(value);
   const isMatch = filtering && matchedPaths.has(path);
   const comma = !isLast ? <span className="jv-punct">,</span> : null;
 
   if (!compound) {
-    const nestedCount = nestedParsed == null
-      ? 0
-      : (Array.isArray(nestedParsed) ? nestedParsed.length : Object.keys(nestedParsed).length);
-    const nestedLabel = nestedParsed == null
-      ? null
-      : `${Array.isArray(nestedParsed) ? "[…]" : "{…}"} ${nestedCount}`;
+    const toggleable = nestedParsed != null || markdownText != null;
+    const showFormatted = toggleable && viewMode === "formatted";
+    const formatLabel = nestedParsed != null ? "JSON" : "MD";
     return (
       <>
         <div className={`jv-row${isMatch ? " is-match" : ""}`}>
@@ -335,23 +360,33 @@ function JsonNode({
             </>
           )}
           {arrayIndex != null && <span className="jv-index">{arrayIndex}</span>}
-          <JsonScalar value={value} />
-          {nestedParsed != null && (
-            <button
-              type="button"
-              className={`jv-preview-btn${nestedOpen ? " is-open" : ""}`}
-              onClick={() => setNestedOpen((open) => !open)}
-              title={nestedOpen ? "Show as plain string" : "Expand embedded JSON"}
-              aria-expanded={nestedOpen}
-              aria-label={nestedOpen ? "Show as plain string" : "Expand embedded JSON"}
-            >
-              {nestedLabel}
-            </button>
+          {(!toggleable || !showFormatted) && <JsonScalar value={value} />}
+          {toggleable && (
+            <span className="jv-view-toggle" role="group" aria-label="String view">
+              <button
+                type="button"
+                className={`jv-view-btn${showFormatted ? " is-active" : ""}`}
+                onClick={() => setViewMode("formatted")}
+                title={`Show as ${formatLabel}`}
+                aria-pressed={showFormatted}
+              >
+                {formatLabel}
+              </button>
+              <button
+                type="button"
+                className={`jv-view-btn${!showFormatted ? " is-active" : ""}`}
+                onClick={() => setViewMode("raw")}
+                title="Show raw string"
+                aria-pressed={!showFormatted}
+              >
+                raw
+              </button>
+            </span>
           )}
           {comma}
           <JsonCopyButton value={value} label={name ?? "value"} />
         </div>
-        {nestedParsed != null && nestedOpen && (
+        {toggleable && showFormatted && nestedParsed != null && (
           <JsonNestedTree
             value={nestedParsed}
             path={`${path}/$json`}
@@ -362,6 +397,11 @@ function JsonNode({
             filtering={filtering}
             autoExpand={countNodes(nestedParsed) <= NESTED_AUTO_EXPAND_NODES}
           />
+        )}
+        {toggleable && showFormatted && markdownText != null && (
+          <div className="jv-nested">
+            <div className="md-doc">{renderMarkdown(markdownText)}</div>
+          </div>
         )}
       </>
     );
