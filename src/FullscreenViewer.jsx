@@ -57,8 +57,120 @@ function tryParseJsonObjectOrArray(text) {
 /* Node count with an early exit so huge subtrees stay cheap to measure. */
 const NESTED_AUTO_EXPAND_NODES = 300;
 const NESTED_MAX_DEPTH = 10;
-/* Markdown strings longer than this default to raw (toggle stays available). */
+/* Markdown and code strings longer than the limit default to raw (toggle stays available). */
 const MD_AUTO_FORMAT_CHARS = 32768;
+
+/* Extension to language, mirroring the backend filename mapping so both sides agree. */
+const CODE_LANGUAGE_BY_EXTENSION = {
+  swift: "swift",
+  py: "python",
+  js: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  jsx: "javascript",
+  ts: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  tsx: "typescript",
+  java: "java",
+  kt: "kotlin",
+  kts: "kotlin",
+  md: "markdown",
+  markdown: "markdown",
+  json: "json",
+  yaml: "yaml",
+  yml: "yaml",
+  xml: "xml",
+  plist: "xml",
+  xib: "xml",
+  storyboard: "xml",
+  sh: "shell",
+  bash: "shell",
+  zsh: "shell",
+  rb: "ruby",
+  go: "go",
+  rs: "rust",
+  c: "c",
+  h: "c",
+  cpp: "cpp",
+  hpp: "cpp",
+  cc: "cpp",
+  cs: "csharp",
+  php: "php",
+  sql: "sql",
+};
+
+function languageFromExtension(filename) {
+  if (typeof filename !== "string") return null;
+  const dot = filename.lastIndexOf(".");
+  if (dot < 0 || dot === filename.length - 1) return null;
+  return CODE_LANGUAGE_BY_EXTENSION[filename.slice(dot + 1).toLowerCase()] ?? null;
+}
+
+/* Explicit language hint from sibling keys ({... language: "swift", content: "..." }). */
+function languageFromHint(parent) {
+  if (parent == null || typeof parent !== "object" || Array.isArray(parent)) return null;
+  if (typeof parent.language === "string" && parent.language.trim()) {
+    const clean = parent.language.trim().toLowerCase().replace(/[^a-z0-9+#-]/g, "").slice(0, 20);
+    if (clean) return clean;
+  }
+  const file = typeof parent.filename === "string"
+    ? parent.filename
+    : (typeof parent.path === "string" ? parent.path : null);
+  return languageFromExtension(file);
+}
+
+/* Conservative code sniffing for hint-less strings: distinctive markers plus
+ * structural shape (balanced braces, semicolon/colon line endings, tag pairs).
+ * Returns { language } ("code" when code-like but unidentifiable), else null. */
+function sniffCodeLanguage(text) {
+  if (typeof text !== "string") return null;
+  const lines = text.split("\n");
+  const first = (lines[0] || "").trim();
+  if (first.startsWith("#!")) {
+    const interpreter = first.slice(2).trim().split(/[/\s]+/).pop().toLowerCase();
+    const mapped = {
+      python: "python", python3: "python", node: "javascript", nodejs: "javascript",
+      sh: "shell", bash: "shell", zsh: "shell", dash: "shell", ruby: "ruby",
+      perl: "perl", php: "php",
+    }[interpreter];
+    return { language: mapped ?? "code" };
+  }
+  const trimmed = text.trim();
+  if (/^<[\w!?][^<>]*>/.test(trimmed)
+    && (/<\/[\w:.-]+\s*>\s*$/.test(trimmed) || /\/>\s*$/.test(trimmed))) {
+    return { language: /^<(!doctype html|html)\b/i.test(trimmed) ? "html" : "xml" };
+  }
+  const hasBraces = text.includes("{") && text.includes("}");
+  let semiLines = 0;
+  let colonLines = 0;
+  for (const line of lines) {
+    if (/;\s*$/.test(line)) semiLines += 1;
+    if (/:\s*$/.test(line)) colonLines += 1;
+  }
+  if (!hasBraces && semiLines < 2 && colonLines < 2) return null;
+  const families = [
+    ["php", [/<\?php/]],
+    ["sql", [/\b(SELECT\s|INSERT\s+INTO|UPDATE\s|DELETE\s+FROM|CREATE\s+TABLE)\b/i]],
+    ["go", [/^package\s+\w+/m]],
+    ["kotlin", [/\bfun\b/]],
+    ["swift", [/\bfunc\b/, /@(main|State|Binding|Published|Environment|Observable)\b/]],
+    ["csharp", [/\bnamespace\b/, /\busing\s+System\b/]],
+    ["java", [/\bpublic\s+class\b/, /\bSystem\.out\b/, /\bimport\s+java\./]],
+    ["cpp", [/\bstd::/, /#include\s*[<"]/]],
+    ["c", [/#include\b/]],
+    ["typescript", [/:\s*(string|number|boolean|void|any)\b/, /\binterface\s+\w+/]],
+    ["javascript", [/=>/, /\bconsole\./, /\brequire\s*\(/, /\bmodule\.exports\b/]],
+    ["python", [/\bdef\s+\w+\s*\(/, /\bif\s+__name__\s*==/, /^ *from\s+\S+\s+import\b/m]],
+    ["ruby", [/^\s*def\b/m, /\bputs\b/, /\battr_accessor\b/]],
+    ["rust", [/\bfn\b/, /\blet\s+mut\b/, /\.unwrap\(\)/]],
+    ["shell", [/^\s*(fi|done|esac)\b/m, /\bexport\s+\w+=/]],
+  ];
+  for (const [language, patterns] of families) {
+    if (patterns.some((pattern) => pattern.test(text))) return { language };
+  }
+  return { language: "code" };
+}
 
 function countNodes(value, budget = NESTED_AUTO_EXPAND_NODES + 1) {
   if (!Array.isArray(value) && !isPlainObject(value)) return 1;
@@ -315,10 +427,12 @@ function JsonNode({
   expandPaths,
   filtering,
   onToggle,
+  parentValue,
 }) {
-  /* Embedded formatted values: JSON wins over Markdown when a string is both.
-   * View mode defaults to formatted, except oversized values which default to
-   * raw (toggle always stays available). Plain strings get no toggle. */
+  /* Embedded formatted values for plain strings, highest precision first:
+   * JSON, then an explicit language hint from sibling keys, then Markdown,
+   * then content sniffing. View mode defaults to formatted, except oversized
+   * values which default to raw (toggle always stays available). */
   const nestedParsed = useMemo(
     () => (depth < NESTED_MAX_DEPTH && typeof value === "string"
       ? tryParseJsonObjectOrArray(value)
@@ -326,18 +440,35 @@ function JsonNode({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [value],
   );
-  const markdownText = useMemo(
-    () => (nestedParsed == null && depth < NESTED_MAX_DEPTH && typeof value === "string"
-      && looksLikeMarkdown(value) ? value : null),
+  const hintedLanguage = useMemo(
+    () => (nestedParsed == null && typeof value === "string"
+      ? languageFromHint(parentValue)
+      : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [value, nestedParsed],
+    [value, nestedParsed, parentValue],
+  );
+  const markdownText = useMemo(
+    () => (nestedParsed == null && hintedLanguage == null && depth < NESTED_MAX_DEPTH
+      && typeof value === "string" && looksLikeMarkdown(value) ? value : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [value, nestedParsed, hintedLanguage],
+  );
+  const codeInfo = useMemo(
+    () => {
+      if (nestedParsed != null || typeof value !== "string") return null;
+      if (hintedLanguage) return { language: hintedLanguage, source: "hint" };
+      if (markdownText != null) return null;
+      return sniffCodeLanguage(value);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [value, nestedParsed, hintedLanguage, markdownText],
   );
   const [viewMode, setViewMode] = useState(() => {
     if (nestedParsed != null) {
       return countNodes(nestedParsed) <= NESTED_AUTO_EXPAND_NODES ? "formatted" : "raw";
     }
-    if (markdownText != null) {
-      return markdownText.length <= MD_AUTO_FORMAT_CHARS ? "formatted" : "raw";
+    if (codeInfo != null || markdownText != null) {
+      return String(value ?? "").length <= MD_AUTO_FORMAT_CHARS ? "formatted" : "raw";
     }
     return "raw";
   });
@@ -346,9 +477,9 @@ function JsonNode({
   const comma = !isLast ? <span className="jv-punct">,</span> : null;
 
   if (!compound) {
-    const toggleable = nestedParsed != null || markdownText != null;
+    const toggleable = nestedParsed != null || markdownText != null || codeInfo != null;
     const showFormatted = toggleable && viewMode === "formatted";
-    const formatLabel = nestedParsed != null ? "JSON" : "MD";
+    const formatLabel = nestedParsed != null ? "JSON" : (codeInfo != null ? codeInfo.language : "MD");
     return (
       <>
         <div className={`jv-row${isMatch ? " is-match" : ""}`}>
@@ -401,6 +532,11 @@ function JsonNode({
         {toggleable && showFormatted && markdownText != null && (
           <div className="jv-nested">
             <div className="md-doc">{renderMarkdown(markdownText)}</div>
+          </div>
+        )}
+        {toggleable && showFormatted && markdownText == null && codeInfo != null && (
+          <div className="jv-nested">
+            <MdCodeBlock language={codeInfo.language} code={value} />
           </div>
         )}
       </>
@@ -496,6 +632,7 @@ function JsonNode({
                 expandPaths={expandPaths}
                 filtering={filtering}
                 onToggle={onToggle}
+                parentValue={value}
               />
             ))}
           </div>
