@@ -64,7 +64,13 @@ function CompareModal({ title, before, after, afterLabel, onClose }) {
           </div>
         </div>
         <div className="fs-body">
-          <LongTextDiff before={before ?? ""} after={after ?? ""} viewMode={viewMode} afterLabel={afterLabel} />
+          <LongTextDiff
+            before={before ?? ""}
+            after={after ?? ""}
+            viewMode={viewMode}
+            afterLabel={afterLabel}
+            toolbar
+          />
         </div>
       </div>
     </div>
@@ -931,6 +937,7 @@ export default function TaskGraph({ apiBase, health }) {
   const [tasksError, setTasksError] = useState("");
   const [taskFilter, setTaskFilter] = useState("all");
   const [selectedTaskId, setSelectedTaskId] = useState(null);
+  const [selectMode, setSelectMode] = useState(false);
   const [checkedTaskIds, setCheckedTaskIds] = useState(() => new Set());
   const [bulkError, setBulkError] = useState("");
   const [bulkNotice, setBulkNotice] = useState("");
@@ -949,6 +956,12 @@ export default function TaskGraph({ apiBase, health }) {
       else next.add(taskId);
       return next;
     });
+  }, []);
+  const toggleSelectMode = useCallback(() => {
+    setSelectMode((prev) => !prev);
+    setCheckedTaskIds(new Set());
+    setBulkError("");
+    setBulkNotice("");
   }, []);
   const [expandedPairs, setExpandedPairs] = useState(() => new Set());
   const togglePairExpanded = useCallback((pairKey) => {
@@ -1031,6 +1044,7 @@ export default function TaskGraph({ apiBase, health }) {
         const data = await listSessionTasks(apiBase, sessionId, SESSION_TASK_LIMIT);
         setSessionTasks(asArray(data?.tasks ?? data));
         setTasksError("");
+        setSelectMode(false);
         setCheckedTaskIds(new Set());
         setBulkError("");
         setBulkNotice("");
@@ -2654,6 +2668,15 @@ export default function TaskGraph({ apiBase, health }) {
                     {opt.label}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className={`tg-filter-btn${selectMode ? " is-active" : ""}`}
+                  aria-pressed={selectMode}
+                  title={selectMode ? "Hide bulk-select checkboxes" : "Show bulk-select checkboxes"}
+                  onClick={() => toggleSelectMode()}
+                >
+                  Select
+                </button>
               </div>
 
               {tasksLoading && <p className="muted">Loading tasks…</p>}
@@ -2701,21 +2724,23 @@ export default function TaskGraph({ apiBase, health }) {
                   const hasStats = hasTokens || hasElapsed || hasCreated;
                   const checkable = ACTIONABLE_STATUSES.includes(task.status);
                   return (
-                    <li key={task.taskId} className="tg-task-select-row">
-                      <input
-                        type="checkbox"
-                        className="tg-task-check"
-                        aria-label={`Select task ${task.taskId}`}
-                        title={
-                          checkable
-                            ? "Select for bulk delete"
-                            : `Only terminal tasks can be deleted (status ${task.status || "unknown"})`
-                        }
-                        checked={checkedTaskIds.has(task.taskId)}
-                        disabled={!checkable}
-                        onChange={() => toggleChecked(task.taskId)}
-                        onClick={(event) => event.stopPropagation()}
-                      />
+                    <li key={task.taskId} className={selectMode ? "tg-task-select-row" : undefined}>
+                      {selectMode && (
+                        <input
+                          type="checkbox"
+                          className="tg-task-check"
+                          aria-label={`Select task ${task.taskId}`}
+                          title={
+                            checkable
+                              ? "Select for bulk delete"
+                              : `Only terminal tasks can be deleted (status ${task.status || "unknown"})`
+                          }
+                          checked={checkedTaskIds.has(task.taskId)}
+                          disabled={!checkable}
+                          onChange={() => toggleChecked(task.taskId)}
+                          onClick={(event) => event.stopPropagation()}
+                        />
+                      )}
                       <button
                         type="button"
                         className={`tg-task-row${isSelected ? " is-selected" : ""}${isLastOpened ? " is-last-opened" : ""}`}

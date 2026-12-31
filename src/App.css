@@ -4759,6 +4759,30 @@ textarea:focus-visible,
   color: var(--text-muted);
 }
 
+.diff-nav {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 6px 0;
+  margin-bottom: 8px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.is-current-diff {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
+.audit-hunk,
+.audit-split-hunk-row {
+  scroll-margin-top: 56px;
+}
+
 .project-form .form-row {
   display: flex;
   flex-direction: column;

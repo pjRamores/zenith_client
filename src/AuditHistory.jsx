@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { listAuditEntries } from "./api.js";
 import {
@@ -36,13 +36,72 @@ function FieldValue({ value }) {
   return <code className="audit-value">{JSON.stringify(value)}</code>;
 }
 
-export function LongTextDiff({ before, after, viewMode, afterLabel = "After" }) {
+/**
+ * Groups consecutive changed units into navigable difference blocks. Returns the block index per unit
+ * (-1 for unchanged) plus the total block count, so inline hunks and side-by-side rows agree.
+ */
+function changeBlockIndexes(isChanged) {
+  const indexes = new Array(isChanged.length).fill(-1);
+  let current = -1;
+  let count = 0;
+  for (let index = 0; index < isChanged.length; index += 1) {
+    if (!isChanged[index]) {
+      current = -1;
+      continue;
+    }
+    if (current === -1) current = count++;
+    indexes[index] = current;
+  }
+  return { indexes, count };
+}
+
+export function LongTextDiff({ before, after, viewMode, afterLabel = "After", toolbar = false }) {
   const { hunks, truncated } = lineDiff(before ?? "", after ?? "");
+  const { indexes: hunkBlocks, count: blockCount } = changeBlockIndexes(
+    hunks.map((hunk) => hunk.type !== " "),
+  );
+  const [activeBlock, setActiveBlock] = useState(0);
+  const blockRefs = useRef(new Map());
+  // Derived, not reset by effect: a new comparison clamps a stale index instead of cascading a render.
+  const safeActive = blockCount === 0 ? 0 : Math.min(activeBlock, blockCount - 1);
+
+  const goToBlock = (index) => {
+    if (blockCount === 0) return;
+    const next = ((index % blockCount) + blockCount) % blockCount;
+    setActiveBlock(next);
+    const target = blockRefs.current.get(next);
+    if (target) target.scrollIntoView({ block: "start" });
+  };
+  const blockRef = (block) => (element) => {
+    if (element) blockRefs.current.set(block, element);
+    else blockRefs.current.delete(block);
+  };
+  const navLabel =
+    blockCount === 0 ? "No differences" : blockCount === 1 ? "1 difference" : `${blockCount} differences`;
 
   if (viewMode === "side-by-side") {
     const rows = pairLineDiffHunks(hunks);
+    const { indexes: rowBlocks } = changeBlockIndexes(rows.map((row) => row.type === "change"));
     return (
       <div className="audit-split-hunks">
+        {toolbar && (
+          <div className="diff-nav">
+            <span className="muted">{navLabel}</span>
+            {blockCount > 0 && (
+              <>
+                <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive - 1)}>
+                  ‹ Prev
+                </button>
+                <span className="muted tabular">
+                  {safeActive + 1} / {blockCount}
+                </span>
+                <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive + 1)}>
+                  Next ›
+                </button>
+              </>
+            )}
+          </div>
+        )}
         {truncated && (
           <p className="muted audit-truncated-note">
             Long text truncated for diffing; showing the first part.
@@ -62,8 +121,16 @@ export function LongTextDiff({ before, after, viewMode, afterLabel = "After" }) 
                   ? "add"
                   : "empty"
                 : "same";
+            const block = rowBlocks[index];
+            const firstOfBlock = toolbar && block !== -1 && (index === 0 || rowBlocks[index - 1] !== block);
+            const current = toolbar && block !== -1 && block === safeActive;
             return (
-              <div key={index} className="audit-split-hunk-row" role="row">
+              <div
+                key={index}
+                ref={firstOfBlock ? blockRef(block) : undefined}
+                className={`audit-split-hunk-row${current ? " is-current-diff" : ""}`}
+                role="row"
+              >
                 <div
                   className={`audit-split-hunk-cell audit-split-hunk-${leftState}`}
                   role="cell"
@@ -110,20 +177,47 @@ export function LongTextDiff({ before, after, viewMode, afterLabel = "After" }) 
 
   return (
     <div className="audit-hunks">
+      {toolbar && (
+        <div className="diff-nav">
+          <span className="muted">{navLabel}</span>
+          {blockCount > 0 && (
+            <>
+              <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive - 1)}>
+                ‹ Prev
+              </button>
+              <span className="muted tabular">
+                {safeActive + 1} / {blockCount}
+              </span>
+              <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive + 1)}>
+                Next ›
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {truncated && (
         <p className="muted">Long text truncated for diffing; showing the first part.</p>
       )}
-      {hunks.map((hunk, index) => (
-        <div key={`${hunk.type}-${index}`} className={`audit-hunk audit-hunk-${hunk.type.trim() || "same"}`}>
-          {hunk.type === "-" ? (
-            <del>{hunk.text === "" ? " " : hunk.text}</del>
-          ) : hunk.type === "+" ? (
-            <ins>{hunk.text === "" ? " " : hunk.text}</ins>
-          ) : (
-            <span>{hunk.text === "" ? " " : hunk.text}</span>
-          )}
-        </div>
-      ))}
+      {hunks.map((hunk, index) => {
+        const block = hunkBlocks[index];
+        const firstOfBlock = toolbar && block !== -1 && (index === 0 || hunkBlocks[index - 1] !== block);
+        const current = toolbar && block !== -1 && block === safeActive;
+        return (
+          <div
+            key={`${hunk.type}-${index}`}
+            ref={firstOfBlock ? blockRef(block) : undefined}
+            className={`audit-hunk audit-hunk-${hunk.type.trim() || "same"}${current ? " is-current-diff" : ""}`}
+          >
+            {hunk.type === "-" ? (
+              <del>{hunk.text === "" ? " " : hunk.text}</del>
+            ) : hunk.type === "+" ? (
+              <ins>{hunk.text === "" ? " " : hunk.text}</ins>
+            ) : (
+              <span>{hunk.text === "" ? " " : hunk.text}</span>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
