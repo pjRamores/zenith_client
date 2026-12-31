@@ -344,6 +344,8 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   const [history, setHistory] = useState(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyTick, setHistoryTick] = useState(0);
   const [compareVersion, setCompareVersion] = useState(null);
   const closeCompare = useCallback(() => setCompareVersion(null), []);
   const [loopName, setLoopName] = useState(null);
@@ -378,6 +380,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
       setDetail(data);
       setNowMs(Date.now());
       setFullScreen(null);
+      setHistoryTick((tick) => tick + 1);
     },
     [apiBase, taskId],
   );
@@ -428,6 +431,36 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
       cancelled = true;
     };
   }, [apiBase, taskId]);
+
+  // History availability drives the button state, so versions load with the task —
+  // never from a previous task's stale state. The list itself stays hidden until asked.
+  // Task switches also clear the list visibility, the compare pane, and any error.
+  const historyTaskRef = useRef(taskId);
+  useEffect(() => {
+    let cancelled = false;
+    if (historyTaskRef.current !== taskId) {
+      historyTaskRef.current = taskId;
+      setHistory(null);
+      setHistoryError("");
+      setShowHistory(false);
+      setCompareVersion(null);
+    }
+    setHistoryLoading(true);
+    (async () => {
+      try {
+        const versions = await listPayloadVersions(apiBase, taskId);
+        if (!cancelled) setHistory(asArray(versions));
+      } catch (err) {
+        if (!cancelled) setHistoryError(errorText(err));
+      } finally {
+        if (!cancelled) setHistoryLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiBase, taskId, historyTick]);
 
   const copyField = useCallback(async (text, key) => {
     try {
@@ -600,23 +633,19 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                     <button
                       type="button"
                       className="mini tg-copy-btn"
-                      disabled={historyLoading}
-                      onClick={() => {
-                        setHistoryError("");
-                        setHistoryLoading(true);
-                        (async () => {
-                          try {
-                            const versions = await listPayloadVersions(apiBase, taskId);
-                            setHistory(asArray(versions));
-                          } catch (err) {
-                            setHistoryError(errorText(err));
-                          } finally {
-                            setHistoryLoading(false);
-                          }
-                        })();
-                      }}
+                      disabled={historyLoading || !history?.length}
+                      title={
+                        historyLoading
+                          ? undefined
+                          : !history?.length
+                            ? "No archived versions yet"
+                            : showHistory
+                              ? "Hide version history"
+                              : "Show version history"
+                      }
+                      onClick={() => setShowHistory((visible) => !visible)}
                     >
-                      {historyLoading ? "Loading…" : history ? `History (${history.length})` : "History"}
+                      {historyLoading ? "Loading…" : `History (${history?.length ?? 0})`}
                     </button>
                   </div>
                 )}
@@ -629,7 +658,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
               )}
               </>)}
               {historyError && <p className="form-error">{historyError}</p>}
-              {history && history.length > 0 && (
+              {showHistory && history && history.length > 0 && (
                 <div className="tg-history">
                   {history.map((version) => (
                     <div key={version.version} className="tg-history-row">
