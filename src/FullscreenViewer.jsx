@@ -1138,6 +1138,7 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
   const modalRef = useRef(null);
   const [linkedPath, setLinkedPath] = useState(null);
   const [activeLine, setActiveLine] = useState(null);
+  const pendingAnchorRef = useRef(null);
 
   const sourceText = String(text ?? "");
   const activeText = editing ? draft : sourceText;
@@ -1172,8 +1173,43 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
   const isDirty = editing && draft !== sourceText;
   const canSplitPreview = effectiveKind === "json" || effectiveKind === "markdown";
 
+  /* Where the user was looking before switching to edit: tree row path or raw
+   * line index. Read from the still-mounted view DOM, applied after edit mounts. */
+  function captureViewAnchor() {
+    const root = modalRef.current;
+    if (!root) return null;
+    const scroller = root.querySelector(".jv-scroll");
+    if (scroller) {
+      const top = scroller.getBoundingClientRect().top;
+      const bottom = top + scroller.clientHeight;
+      const rows = scroller.querySelectorAll("[data-jv-path]");
+      for (const element of rows) {
+        const rect = element.getBoundingClientRect();
+        if (rect.bottom > top + 4 && rect.top < bottom) {
+          const path = element.getAttribute("data-jv-path");
+          if (path) return { type: "path", path };
+        }
+      }
+      return null;
+    }
+    const code = root.querySelector(".fs-code-view");
+    if (code) {
+      const body = root.querySelector(".fs-body");
+      const viewport = (body ?? code).getBoundingClientRect();
+      const lines = code.querySelectorAll(".fs-code-line");
+      for (let index = 0; index < lines.length; index += 1) {
+        const rect = lines[index].getBoundingClientRect();
+        if (rect.bottom > viewport.top + 4 && rect.top < viewport.bottom) {
+          return { type: "line", line: index };
+        }
+      }
+    }
+    return null;
+  }
+
   function startEdit() {
     setSaveError("");
+    pendingAnchorRef.current = captureViewAnchor();
     const initial = kind === "json" && parsedSource !== null
       ? JSON.stringify(parsedSource, null, 2)
       : sourceText;
@@ -1201,22 +1237,13 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
     setLinkedPath(indexPath ? treePathForIndexPath(indexPath) : null);
   }
 
-  function handlePreviewSelect(treePath) {
-    if (!syncJson) return;
-    // Nested formatted strings live in a reparsed document with their own line
-    // numbers: map the click back to the host string's own source line.
-    const marker = treePath.indexOf("/$json");
-    const hostPath = (marker < 0 ? treePath : treePath.slice(0, marker)) || "";
-    if (!hostPath) return;
-    const indexPath = indexPathForTreePath(hostPath);
-    const keyPath = indexPath ? keyPathForIndexPath(draftJson.data, indexPath) : null;
-    const line = keyPath ? lineForKeyPath(draft, keyPath) : null;
-    if (line == null) return;
+  function focusEditorLine(line, treePath) {
     const ta = modalRef.current?.querySelector("textarea.fs-edit");
-    if (!ta) return;
+    if (!ta) return false;
     const lines = String(draft).split("\n");
+    if (!Number.isInteger(line) || line < 0 || line >= lines.length) return false;
     let start = 0;
-    for (let index = 0; index < line && index < lines.length; index += 1) {
+    for (let index = 0; index < line; index += 1) {
       start += lines[index].length + 1;
     }
     const end = Math.min(ta.value.length, start + (lines[line] ?? "").length);
@@ -1236,8 +1263,52 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
       if (document.activeElement === ta) scrollToLine();
     });
     setActiveLine(line);
-    setLinkedPath(hostPath);
+    setLinkedPath(treePath ?? null);
+    return true;
   }
+
+  function handlePreviewSelect(treePath) {
+    if (!syncJson) return;
+    // Nested formatted strings live in a reparsed document with their own line
+    // numbers: map the click back to the host string's own source line.
+    const marker = treePath.indexOf("/$json");
+    const hostPath = (marker < 0 ? treePath : treePath.slice(0, marker)) || "";
+    if (!hostPath) return;
+    const indexPath = indexPathForTreePath(hostPath);
+    const keyPath = indexPath ? keyPathForIndexPath(draftJson.data, indexPath) : null;
+    const line = keyPath ? lineForKeyPath(draft, keyPath) : null;
+    if (line == null) return;
+    focusEditorLine(line, hostPath);
+  }
+
+  /* After switching to edit, land the editor where the user was looking. */
+  useEffect(() => {
+    if (!editing) return;
+    const anchor = pendingAnchorRef.current;
+    pendingAnchorRef.current = null;
+    if (!anchor) return;
+    const canLink = draftKind === "json" && draftJson?.ok === true;
+    if (anchor.type === "path" && canLink) {
+      const indexPath = indexPathForTreePath(anchor.path);
+      const keyPath = indexPath ? keyPathForIndexPath(draftJson.data, indexPath) : null;
+      const line = keyPath ? lineForKeyPath(draft, keyPath) : null;
+      if (line == null) return;
+      const linked = treePathForIndexPath(indexPath);
+      focusEditorLine(line, linked);
+      return;
+    }
+    if (anchor.type === "line") {
+      const line = Math.min(anchor.line, String(draft).split("\n").length - 1);
+      let linked = null;
+      if (canLink) {
+        const keyPath = keyPathAtLine(draft, line);
+        const indexPath = keyPath ? indexPathForKeyPath(draftJson.data, keyPath) : null;
+        linked = indexPath ? treePathForIndexPath(indexPath) : null;
+      }
+      focusEditorLine(line, linked);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing]);
 
   async function saveEdit() {
     if (saving || !isDirty) return;
