@@ -10,6 +10,7 @@ import {
   overrideTaskPayload,
 } from "./api.js";
 import FullscreenViewer from "./FullscreenViewer.jsx";
+import { LongTextDiff } from "./AuditHistory.jsx";
 
 const SNAPSHOT_LIMIT = 20;
 const SESSION_TASK_LIMIT = 50;
@@ -288,6 +289,11 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   const [overrideText, setOverrideText] = useState("");
   const [overrideError, setOverrideError] = useState("");
   const [overrideSaving, setOverrideSaving] = useState(false);
+  const [history, setHistory] = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [compareVersion, setCompareVersion] = useState(null);
+  const [compareViewMode, setCompareViewMode] = useState("side-by-side");
   const [loopName, setLoopName] = useState(null);
   const [collapsedSections, setCollapsedSections] = useState(loadCollapsedSections);
   const [fullScreen, setFullScreen] = useState(null);
@@ -539,6 +545,27 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                         Override
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="mini tg-copy-btn"
+                      disabled={historyLoading}
+                      onClick={() => {
+                        setHistoryError("");
+                        setHistoryLoading(true);
+                        (async () => {
+                          try {
+                            const versions = await listPayloadVersions(apiBase, taskId);
+                            setHistory(asArray(versions));
+                          } catch (err) {
+                            setHistoryError(errorText(err));
+                          } finally {
+                            setHistoryLoading(false);
+                          }
+                        })();
+                      }}
+                    >
+                      {historyLoading ? "Loading…" : history ? `History (${history.length})` : "History"}
+                    </button>
                   </div>
                 )}
               </div>
@@ -592,6 +619,67 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                 <pre className="tg-pre">{payload.text}</pre>
               ) : (
                 <p className="muted">No payload recorded.</p>
+              )}
+              {historyError && <p className="form-error">{historyError}</p>}
+              {history && history.length > 0 && (
+                <div className="tg-history">
+                  {history.map((version) => (
+                    <div key={version.version} className="tg-history-row">
+                      <span className="muted">
+                        v{version.version} · {displayDateTime(version.createdAt)} · {version.size} chars
+                      </span>
+                      <div className="tg-section-actions">
+                        <button
+                          type="button"
+                          className="mini tg-copy-btn"
+                          onClick={() => setFullScreen({
+                            title: `Request payload v${version.version}`,
+                            text: version.payload,
+                            taskId,
+                          })}
+                        >
+                          View
+                        </button>
+                        <button
+                          type="button"
+                          className="mini tg-copy-btn"
+                          onClick={() => setCompareVersion(version)}
+                        >
+                          Compare
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {compareVersion && (
+                <div className="tg-compare">
+                  <div className="tg-compare-head">
+                    <strong>v{compareVersion.version} vs current</strong>
+                    <div className="tg-section-actions">
+                      <button
+                        type="button"
+                        className="mini tg-copy-btn"
+                        onClick={() => setCompareViewMode((mode) => (mode === "side-by-side" ? "inline" : "side-by-side"))}
+                      >
+                        {compareViewMode === "side-by-side" ? "Inline" : "Side by side"}
+                      </button>
+                      <button
+                        type="button"
+                        className="mini tg-copy-btn"
+                        onClick={() => setCompareVersion(null)}
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                  <LongTextDiff
+                    before={compareVersion.payload}
+                    after={payloadFull || payload.text}
+                    viewMode={compareViewMode}
+                    afterLabel="Current"
+                  />
+                </div>
               )}
               </>)}
             </section>

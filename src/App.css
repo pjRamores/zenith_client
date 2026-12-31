@@ -6453,6 +6453,32 @@ textarea:focus-visible,
   color: var(--text-primary);
 }
 
+.tg-history {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tg-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tg-compare {
+  margin-top: 12px;
+}
+
+.tg-compare-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 /* Fullscreen JSON / Markdown viewer & editor overlay. */
 :root {
   --jv-key: #0f4c81;

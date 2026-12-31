@@ -818,6 +818,11 @@ export async function overrideTaskPayload(base, taskId, payload) {
   });
 }
 
+/** Archived request payloads for one task, newest first. */
+export async function listPayloadVersions(base, taskId) {
+  return request(base, `/api/tasks/${encodeURIComponent(taskId)}/payload-versions`);
+}
+
 const GRAPH_EVENT_TYPES = [
   "heartbeat",
   "task.created",

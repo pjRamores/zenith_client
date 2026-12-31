@@ -36,7 +36,7 @@ function FieldValue({ value }) {
   return <code className="audit-value">{JSON.stringify(value)}</code>;
 }
 
-function LongTextDiff({ before, after, viewMode, afterLabel = "After" }) {
+export function LongTextDiff({ before, after, viewMode, afterLabel = "After" }) {
   const { hunks, truncated } = lineDiff(before ?? "", after ?? "");
 
   if (viewMode === "side-by-side") {
