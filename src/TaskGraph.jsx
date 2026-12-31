@@ -316,6 +316,19 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   }, []);
 
   const isRunning = detail != null && (detail.status === "DISPATCHED" || detail.status === "PROCESSING");
+  const canOverride =
+    detail != null && detail.status !== "PROCESSING" && detail.status !== "DISPATCHED";
+
+  const savePayloadOverride = useCallback(
+    async (draft) => {
+      await overrideTaskPayload(apiBase, taskId, draft);
+      const data = await getTaskDetail(apiBase, taskId);
+      setDetail(data);
+      setNowMs(Date.now());
+      setFullScreen(null);
+    },
+    [apiBase, taskId],
+  );
   useEffect(() => {
     if (!isRunning || detail.elapsedMs == null) return undefined;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -532,7 +545,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                     >
                       {copiedKey === "prompt" ? "Copied!" : "Copy"}
                     </button>
-                    {detail?.status !== "PROCESSING" && detail?.status !== "DISPATCHED" && (
+                    {canOverride && (
                       <button
                         type="button"
                         className="mini tg-copy-btn"
@@ -584,7 +597,16 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                     <button
                       type="button"
                       className="mini tg-copy-btn"
-                      disabled={overrideSaving || !overrideText.trim()}
+                      disabled={
+                        overrideSaving ||
+                        !overrideText.trim() ||
+                        overrideText === (payloadFull || payload.text)
+                      }
+                      title={
+                        overrideText === (payloadFull || payload.text)
+                          ? "Edit the payload to enable Save"
+                          : undefined
+                      }
                       onClick={() => {
                         setOverrideSaving(true);
                         setOverrideError("");
@@ -778,6 +800,9 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
             title={fullScreen.title}
             text={fullScreen.text}
             onClose={() => setFullScreen(null)}
+            onSave={
+              fullScreen.title === "Request payload" && canOverride ? savePayloadOverride : undefined
+            }
           />
         )}
       </div>

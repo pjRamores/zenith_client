@@ -1028,6 +1028,7 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [copied, setCopied] = useState(false);
   const [viewMode, setViewMode] = useState("rendered"); // "rendered" | "raw"
   const [editMode, setEditMode] = useState("split"); // "write" | "split" | "preview"
@@ -1067,6 +1068,7 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
   const canSplitPreview = effectiveKind === "json" || effectiveKind === "markdown";
 
   function startEdit() {
+    setSaveError("");
     const initial = kind === "json" && parsedSource !== null
       ? JSON.stringify(parsedSource, null, 2)
       : sourceText;
@@ -1081,10 +1083,14 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
   }
 
   async function saveEdit() {
-    if (saving) return;
+    if (saving || !isDirty) return;
     setSaving(true);
+    setSaveError("");
     try {
       await onSave(draft);
+    } catch (err) {
+      setSaveError(err?.message || String(err));
+      return;
     } finally {
       setSaving(false);
     }
@@ -1236,6 +1242,11 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
 
             {editing ? (
               <>
+                {saveError && (
+                  <span className="form-error" role="alert">
+                    {saveError}
+                  </span>
+                )}
                 <button
                   type="button"
                   className="mini"
@@ -1248,7 +1259,8 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
                   type="button"
                   className="mini is-primary"
                   onClick={saveEdit}
-                  disabled={saving}
+                  disabled={saving || !isDirty}
+                  title={!isDirty ? "Edit the content to enable Save" : undefined}
                 >
                   {saving ? "Saving…" : "Save"}
                 </button>
