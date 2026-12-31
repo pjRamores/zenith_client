@@ -6120,6 +6120,43 @@ textarea:focus-visible,
   border-color: var(--warn-border);
 }
 
+.tg-detail-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.tg-check {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.tg-bulk-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.tg-task-select-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.tg-task-select-row > .tg-task-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.tg-task-check {
+  margin-top: 10px;
+  flex-shrink: 0;
+}
+
 .tg-task-list {
   list-style: none;
   margin: 0;

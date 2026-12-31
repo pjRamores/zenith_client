@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  bulkDeleteTasks,
+  deleteTask,
   getGraphSnapshot,
   getTaskDetail,
   listGraphProjectSessions,
@@ -9,6 +11,7 @@ import {
   listTaskResult,
   openGraphEvents,
   overrideTaskPayload,
+  resubmitTask,
 } from "./api.js";
 import FullscreenViewer from "./FullscreenViewer.jsx";
 import { LongTextDiff } from "./AuditHistory.jsx";
@@ -155,6 +158,9 @@ function isTerminal(status) {
     String(status || "").toUpperCase(),
   );
 }
+
+/** Ledger statuses the server lets resubmit/delete target; mirrors TERMINAL_STATUSES. */
+const ACTIONABLE_STATUSES = ["COMPLETED", "FAILED", "INTERRUPTED"];
 function projectHasActiveConnector(project) {
   return asArray(project?.runningTasks).some(
     (task) => statusCategory(task.status || "PROCESSING") === "active",
@@ -332,11 +338,15 @@ function SectionToggle({ collapsed, onToggle, label }) {
   );
 }
 
-function TaskDetailDrawer({ apiBase, taskId, onClose }) {
+function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
   const [detail, setDetail] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [resubmitTest, setResubmitTest] = useState(false);
+  const [acting, setActing] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [actionNotice, setActionNotice] = useState("");
   const [fullResult, setFullResult] = useState(null);
   const [fullLoading, setFullLoading] = useState(false);
   const [fullError, setFullError] = useState("");
@@ -384,6 +394,55 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
     },
     [apiBase, taskId],
   );
+
+  // Resubmit and delete only target settled rows: live rows are still driving the loop,
+  // and deleted rows are already gone (the server enforces the same rule).
+  const actionBlockReason =
+    detail == null
+      ? ""
+      : detail.deleted
+        ? "Task is deleted"
+        : ACTIONABLE_STATUSES.includes(detail.status)
+          ? ""
+          : `Only terminal tasks can be changed (status ${detail.status || "unknown"})`;
+  const canAct = detail != null && actionBlockReason === "";
+
+  const doResubmit = useCallback(async () => {
+    setActing(true);
+    setActionError("");
+    setActionNotice("");
+    try {
+      const res = await resubmitTask(apiBase, taskId, resubmitTest);
+      const cloneId = res?.taskId || "unknown";
+      if (resubmitTest) {
+        setActionNotice(`Test run started as ${cloneId}; the original is untouched.`);
+      } else {
+        const data = await getTaskDetail(apiBase, taskId);
+        setDetail(data);
+        setNowMs(Date.now());
+        setActionNotice(`Resubmitted as ${cloneId}; this row is now deleted.`);
+      }
+      if (onChanged) onChanged();
+    } catch (err) {
+      setActionError(errorText(err));
+    } finally {
+      setActing(false);
+    }
+  }, [apiBase, taskId, resubmitTest, onChanged]);
+
+  const doDelete = useCallback(async () => {
+    setActing(true);
+    setActionError("");
+    setActionNotice("");
+    try {
+      await deleteTask(apiBase, taskId);
+      if (onChanged) onChanged();
+      onClose();
+    } catch (err) {
+      setActionError(errorText(err));
+      setActing(false);
+    }
+  }, [apiBase, taskId, onChanged, onClose]);
   useEffect(() => {
     if (!isRunning || detail.elapsedMs == null) return undefined;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -535,6 +594,8 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
             {detail?.status && (
               <span className={statusBadge(detail.status)}>{detail.status}</span>
             )}
+            {detail?.test && <span className="badge badge-muted">Test</span>}
+            {detail?.deleted && <span className="badge badge-off">Deleted</span>}
             <button type="button" className="mini" onClick={onClose}>
               Close
             </button>
@@ -544,6 +605,37 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
         {error && <p className="error">{error}</p>}
         {detail && (
           <div className="tg-detail">
+            <div className="tg-detail-actions">
+              <label className="tg-check" title="Run the model call only; no tools, files, or follow-ups">
+                <input
+                  type="checkbox"
+                  checked={resubmitTest}
+                  disabled={!canAct || acting}
+                  onChange={(event) => setResubmitTest(event.target.checked)}
+                />
+                Test run
+              </label>
+              <button
+                type="button"
+                className="mini"
+                disabled={!canAct || acting}
+                title={actionBlockReason || "Re-run this task as a fresh clone"}
+                onClick={() => void doResubmit()}
+              >
+                {acting ? "Working…" : "Resubmit"}
+              </button>
+              <button
+                type="button"
+                className="mini"
+                disabled={!canAct || acting}
+                title={actionBlockReason || "Soft-delete this task"}
+                onClick={() => void doDelete()}
+              >
+                Delete
+              </button>
+            </div>
+            {actionError && <p className="error">{actionError}</p>}
+            {actionNotice && <p className="muted">{actionNotice}</p>}
             <section>
               <div className="tg-section-head">
                 <div className="tg-section-title">
@@ -839,11 +931,24 @@ export default function TaskGraph({ apiBase, health }) {
   const [tasksError, setTasksError] = useState("");
   const [taskFilter, setTaskFilter] = useState("all");
   const [selectedTaskId, setSelectedTaskId] = useState(null);
+  const [checkedTaskIds, setCheckedTaskIds] = useState(() => new Set());
+  const [bulkError, setBulkError] = useState("");
+  const [bulkNotice, setBulkNotice] = useState("");
+  const [bulkActing, setBulkActing] = useState(false);
   const [lastOpenedTaskId, setLastOpenedTaskId] = useState(null);
   const openTask = useCallback((taskId) => {
     if (!taskId) return;
     setSelectedTaskId(taskId);
     setLastOpenedTaskId(taskId);
+  }, []);
+  const toggleChecked = useCallback((taskId) => {
+    if (!taskId) return;
+    setCheckedTaskIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
   }, []);
   const [expandedPairs, setExpandedPairs] = useState(() => new Set());
   const togglePairExpanded = useCallback((pairKey) => {
@@ -926,6 +1031,9 @@ export default function TaskGraph({ apiBase, health }) {
         const data = await listSessionTasks(apiBase, sessionId, SESSION_TASK_LIMIT);
         setSessionTasks(asArray(data?.tasks ?? data));
         setTasksError("");
+        setCheckedTaskIds(new Set());
+        setBulkError("");
+        setBulkNotice("");
       } catch (err) {
         setTasksError(errorText(err));
       } finally {
@@ -934,6 +1042,23 @@ export default function TaskGraph({ apiBase, health }) {
     },
     [apiBase],
   );
+  const doBulkDelete = useCallback(async () => {
+    if (checkedTaskIds.size === 0 || bulkActing) return;
+    setBulkActing(true);
+    setBulkError("");
+    setBulkNotice("");
+    try {
+      const deleted = await bulkDeleteTasks(apiBase, [...checkedTaskIds]);
+      const count = Array.isArray(deleted) ? deleted.length : checkedTaskIds.size;
+      setCheckedTaskIds(new Set());
+      setBulkNotice(`Deleted ${count} task${count === 1 ? "" : "s"}.`);
+      if (drillSession?.id) await fetchSessionTasks(drillSession.id);
+    } catch (err) {
+      setBulkError(errorText(err));
+    } finally {
+      setBulkActing(false);
+    }
+  }, [apiBase, checkedTaskIds, bulkActing, drillSession, fetchSessionTasks]);
 
   const openSession = useCallback(
     (project, session) => {
@@ -2533,6 +2658,30 @@ export default function TaskGraph({ apiBase, health }) {
 
               {tasksLoading && <p className="muted">Loading tasks…</p>}
               {tasksError && <p className="error">{tasksError}</p>}
+              {checkedTaskIds.size > 0 && (
+                <div className="tg-bulk-bar">
+                  <span className="muted">
+                    {checkedTaskIds.size} selected
+                  </span>
+                  <button
+                    type="button"
+                    className="mini"
+                    disabled={bulkActing}
+                    onClick={() => void doBulkDelete()}
+                  >
+                    {bulkActing ? "Deleting…" : "Delete selected"}
+                  </button>
+                  <button
+                    type="button"
+                    className="mini tg-copy-btn"
+                    onClick={() => setCheckedTaskIds(new Set())}
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+              {bulkError && <p className="error">{bulkError}</p>}
+              {bulkNotice && <p className="muted">{bulkNotice}</p>}
               {!tasksLoading && sessionTasks.length === 0 && (
                 <p className="muted">No tasks in this session yet.</p>
               )}
@@ -2550,8 +2699,23 @@ export default function TaskGraph({ apiBase, health }) {
                   const hasHierarchy = task.topicTier != null || task.continuationDepth != null;
                   const hasMeta = isSelected || isLastOpened || Boolean(task.model) || hasHierarchy;
                   const hasStats = hasTokens || hasElapsed || hasCreated;
+                  const checkable = ACTIONABLE_STATUSES.includes(task.status);
                   return (
-                    <li key={task.taskId}>
+                    <li key={task.taskId} className="tg-task-select-row">
+                      <input
+                        type="checkbox"
+                        className="tg-task-check"
+                        aria-label={`Select task ${task.taskId}`}
+                        title={
+                          checkable
+                            ? "Select for bulk delete"
+                            : `Only terminal tasks can be deleted (status ${task.status || "unknown"})`
+                        }
+                        checked={checkedTaskIds.has(task.taskId)}
+                        disabled={!checkable}
+                        onChange={() => toggleChecked(task.taskId)}
+                        onClick={(event) => event.stopPropagation()}
+                      />
                       <button
                         type="button"
                         className={`tg-task-row${isSelected ? " is-selected" : ""}${isLastOpened ? " is-last-opened" : ""}`}
@@ -2801,6 +2965,9 @@ export default function TaskGraph({ apiBase, health }) {
           apiBase={apiBase}
           taskId={selectedTaskId}
           onClose={() => setSelectedTaskId(null)}
+          onChanged={() => {
+            if (drillSession?.id) void fetchSessionTasks(drillSession.id);
+          }}
         />
       )}
     </div>

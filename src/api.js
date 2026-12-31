@@ -823,6 +823,29 @@ export async function listPayloadVersions(base, taskId) {
   return request(base, `/api/tasks/${encodeURIComponent(taskId)}/payload-versions`);
 }
 
+/** Re-run one terminal task as a fresh clone; `test` runs the model call only. */
+export async function resubmitTask(base, taskId, test = false) {
+  return request(base, `/api/tasks/${encodeURIComponent(taskId)}/resubmit`, {
+    method: "POST",
+    body: JSON.stringify({ test }),
+  });
+}
+
+/** Soft-delete one terminal task. */
+export async function deleteTask(base, taskId) {
+  return request(base, `/api/tasks/${encodeURIComponent(taskId)}`, {
+    method: "DELETE",
+  });
+}
+
+/** Soft-delete several terminal tasks at once; the response lists the hidden ids. */
+export async function bulkDeleteTasks(base, taskIds) {
+  return request(base, "/api/tasks/bulk-delete", {
+    method: "POST",
+    body: JSON.stringify(taskIds),
+  });
+}
+
 const GRAPH_EVENT_TYPES = [
   "heartbeat",
   "task.created",
