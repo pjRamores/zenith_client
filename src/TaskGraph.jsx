@@ -4,6 +4,7 @@ import {
   getTaskDetail,
   listGraphProjectSessions,
   listLoops,
+  listPayloadVersions,
   listSessionTasks,
   listTaskResult,
   openGraphEvents,
