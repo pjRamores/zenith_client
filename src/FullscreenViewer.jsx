@@ -1,4 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  indexPathForKeyPath,
+  indexPathForTreePath,
+  keyPathAtLine,
+  keyPathForIndexPath,
+  lineForKeyPath,
+  treePathForIndexPath,
+} from "./jsonPathSync.js";
 
 /**
  * Shared fullscreen viewer & editor for JSON, Markdown, and plain text fields
@@ -428,7 +436,12 @@ function JsonNode({
   filtering,
   onToggle,
   parentValue,
+  highlightPath,
+  onSelectPath,
 }) {
+  const linked = highlightPath != null && highlightPath !== "" && path === highlightPath;
+  const linkable = typeof onSelectPath === "function" && path !== "";
+  const selectPath = linkable ? () => onSelectPath(path) : undefined;
   /* Embedded formatted values for plain strings, highest precision first:
    * JSON, then an explicit language hint from sibling keys, then Markdown,
    * then content sniffing. View mode defaults to formatted, except oversized
@@ -482,15 +495,26 @@ function JsonNode({
     const formatLabel = nestedParsed != null ? "JSON" : (codeInfo != null ? codeInfo.language : "MD");
     return (
       <>
-        <div className={`jv-row${isMatch ? " is-match" : ""}`}>
+        <div
+          className={`jv-row${isMatch ? " is-match" : ""}${linked ? " is-linked" : ""}`}
+          data-jv-path={path}
+        >
           <span className="jv-toggle-spacer" aria-hidden="true" />
           {name != null && (
             <>
-              <span className="jv-key">&quot;{name}&quot;</span>
+              <span
+                className={`jv-key${linkable ? " is-linkable" : ""}`}
+                onClick={selectPath}
+              >&quot;{name}&quot;</span>
               <span className="jv-sep">: </span>
             </>
           )}
-          {arrayIndex != null && <span className="jv-index">{arrayIndex}</span>}
+          {arrayIndex != null && (
+            <span
+              className={`jv-index${linkable ? " is-linkable" : ""}`}
+              onClick={selectPath}
+            >{arrayIndex}</span>
+          )}
           {(!toggleable || !showFormatted) && <JsonScalar value={value} />}
           {toggleable && (
             <span className="jv-view-toggle" role="group" aria-label="String view">
@@ -559,15 +583,26 @@ function JsonNode({
 
   if (entries.length === 0) {
     return (
-      <div className={`jv-row${isMatch ? " is-match" : ""}`}>
+      <div
+        className={`jv-row${isMatch ? " is-match" : ""}${linked ? " is-linked" : ""}`}
+        data-jv-path={path}
+      >
         <span className="jv-toggle-spacer" aria-hidden="true" />
         {name != null && (
           <>
-            <span className="jv-key">&quot;{name}&quot;</span>
+            <span
+              className={`jv-key${linkable ? " is-linkable" : ""}`}
+              onClick={selectPath}
+            >&quot;{name}&quot;</span>
             <span className="jv-sep">: </span>
           </>
         )}
-        {arrayIndex != null && <span className="jv-index">{arrayIndex}</span>}
+        {arrayIndex != null && (
+          <span
+            className={`jv-index${linkable ? " is-linkable" : ""}`}
+            onClick={selectPath}
+          >{arrayIndex}</span>
+        )}
         <span className="jv-punct">{openBrace}{closeBrace}</span>
         {comma}
       </div>
@@ -576,7 +611,10 @@ function JsonNode({
 
   return (
     <div className="jv-node">
-      <div className={`jv-row is-branch${isMatch ? " is-match" : ""}`}>
+      <div
+        className={`jv-row is-branch${isMatch ? " is-match" : ""}${linked ? " is-linked" : ""}`}
+        data-jv-path={path}
+      >
         <button
           type="button"
           className={`jv-toggle${isCollapsed ? " is-collapsed" : ""}`}
@@ -590,11 +628,19 @@ function JsonNode({
         </button>
         {name != null && (
           <>
-            <span className="jv-key">&quot;{name}&quot;</span>
+            <span
+              className={`jv-key${linkable ? " is-linkable" : ""}`}
+              onClick={selectPath}
+            >&quot;{name}&quot;</span>
             <span className="jv-sep">: </span>
           </>
         )}
-        {arrayIndex != null && <span className="jv-index">{arrayIndex}</span>}
+        {arrayIndex != null && (
+          <span
+            className={`jv-index${linkable ? " is-linkable" : ""}`}
+            onClick={selectPath}
+          >{arrayIndex}</span>
+        )}
         <span className="jv-punct">{openBrace}</span>
         {isCollapsed ? (
           <button
@@ -633,6 +679,8 @@ function JsonNode({
                 filtering={filtering}
                 onToggle={onToggle}
                 parentValue={value}
+                highlightPath={highlightPath}
+                onSelectPath={onSelectPath}
               />
             ))}
           </div>
@@ -647,10 +695,31 @@ function JsonNode({
   );
 }
 
-function JsonTree({ data, compact = false }) {
+function JsonTree({ data, compact = false, highlightPath, onSelectPath }) {
   const [collapsed, setCollapsed] = useState(() => new Set());
   const [query, setQuery] = useState("");
   const trimmedQuery = query.trim();
+  const scrollRef = useRef(null);
+
+  useEffect(() => {
+    if (!highlightPath) return;
+    setCollapsed((prev) => {
+      const parts = highlightPath.split("/").filter((part) => part !== "");
+      const ancestors = [""];
+      for (let index = 0; index < parts.length - 1; index += 1) {
+        ancestors.push(`/${parts.slice(0, index + 1).join("/")}`);
+      }
+      if (!ancestors.some((ancestor) => prev.has(ancestor))) return prev;
+      const next = new Set(prev);
+      ancestors.forEach((ancestor) => next.delete(ancestor));
+      return next;
+    });
+    const rows = scrollRef.current?.querySelectorAll("[data-jv-path]");
+    const row = rows
+      ? Array.from(rows).find((element) => element.getAttribute("data-jv-path") === highlightPath)
+      : null;
+    row?.scrollIntoView({ block: "nearest" });
+  }, [highlightPath]);
 
   const { matchedPaths, expandPaths } = useMemo(() => {
     const matched = new Set();
@@ -705,7 +774,7 @@ function JsonTree({ data, compact = false }) {
           </button>
         </div>
       </div>
-      <div className="jv-scroll">
+      <div className="jv-scroll" ref={scrollRef}>
         <JsonNode
           name={null}
           arrayIndex={null}
@@ -718,6 +787,8 @@ function JsonTree({ data, compact = false }) {
           expandPaths={expandPaths}
           filtering={Boolean(trimmedQuery)}
           onToggle={toggle}
+          highlightPath={highlightPath}
+          onSelectPath={onSelectPath}
         />
       </div>
     </div>
@@ -953,14 +1024,22 @@ function renderMarkdown(text) {
   return blocks;
 }
 
-/* Line-numbered monospace editor with synchronized scroll gutter & Tab/Shift+Tab indent. */
-function CodeEditorPane({ value, onChange, onSaveShortcut, placeholder }) {
+/* Line-numbered monospace editor with synchronized scroll gutter & Tab/Shift+Tab indent.
+ * Optional cursor-link props: onCursorActivity reports the 0-based caret line on
+ * selection, click, and key movement; activeLine highlights that gutter row. */
+function CodeEditorPane({ value, onChange, onSaveShortcut, placeholder, activeLine, onCursorActivity }) {
   const gutterRef = useRef(null);
   const taRef = useRef(null);
   const lineCount = useMemo(() => Math.max(1, String(value ?? "").split("\n").length), [value]);
 
   function handleScroll(event) {
     if (gutterRef.current) gutterRef.current.scrollTop = event.target.scrollTop;
+  }
+
+  function reportCursor(event) {
+    if (typeof onCursorActivity !== "function") return;
+    const caret = event.target.selectionStart ?? 0;
+    onCursorActivity(String(value ?? "").slice(0, caret).split("\n").length - 1);
   }
 
   function handleKeyDown(event) {
@@ -1003,7 +1082,7 @@ function CodeEditorPane({ value, onChange, onSaveShortcut, placeholder }) {
     <div className="fs-editor-shell">
       <div ref={gutterRef} className="fs-editor-gutter" aria-hidden="true">
         {Array.from({ length: lineCount }, (_, idx) => (
-          <div key={idx} className="fs-gutter-line">
+          <div key={idx} className={`fs-gutter-line${idx === activeLine ? " is-active" : ""}`}>
             {idx + 1}
           </div>
         ))}
@@ -1014,6 +1093,9 @@ function CodeEditorPane({ value, onChange, onSaveShortcut, placeholder }) {
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onScroll={handleScroll}
+        onSelect={reportCursor}
+        onClick={reportCursor}
+        onKeyUp={reportCursor}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
         spellCheck={false}
@@ -1033,6 +1115,9 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
   const [viewMode, setViewMode] = useState("rendered"); // "rendered" | "raw"
   const [editMode, setEditMode] = useState("split"); // "write" | "split" | "preview"
   const copyTimerRef = useRef(null);
+  const modalRef = useRef(null);
+  const [linkedPath, setLinkedPath] = useState(null);
+  const [activeLine, setActiveLine] = useState(null);
 
   const sourceText = String(text ?? "");
   const activeText = editing ? draft : sourceText;
@@ -1080,6 +1165,44 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
   function cancelEdit() {
     setEditing(false);
     setSaving(false);
+    setLinkedPath(null);
+    setActiveLine(null);
+  }
+
+  /* Split-view scroll sync for JSON: the editor caret and the tree stay on the same value. */
+  const syncJson =
+    editing && canSplitPreview && draftKind === "json" && draftJson?.ok === true;
+
+  function handleEditorCursor(line) {
+    if (!syncJson) return;
+    setActiveLine(line);
+    const keyPath = keyPathAtLine(draft, line);
+    const indexPath = keyPath ? indexPathForKeyPath(draftJson.data, keyPath) : null;
+    setLinkedPath(indexPath ? treePathForIndexPath(indexPath) : null);
+  }
+
+  function handlePreviewSelect(treePath) {
+    if (!syncJson) return;
+    const indexPath = indexPathForTreePath(treePath);
+    const keyPath = indexPath ? keyPathForIndexPath(draftJson.data, indexPath) : null;
+    const line = keyPath ? lineForKeyPath(draft, keyPath) : null;
+    if (line == null) return;
+    const ta = modalRef.current?.querySelector("textarea.fs-edit");
+    if (!ta) return;
+    const lines = String(draft).split("\n");
+    let start = 0;
+    for (let index = 0; index < line && index < lines.length; index += 1) {
+      start += lines[index].length + 1;
+    }
+    ta.focus({ preventScroll: true });
+    ta.selectionStart = start;
+    ta.selectionEnd = Math.min(ta.value.length, start + (lines[line] ?? "").length);
+    const lineHeight = parseFloat(window.getComputedStyle(ta).lineHeight) || 0;
+    if (lineHeight > 0) {
+      ta.scrollTop = Math.max(0, line * lineHeight - ta.clientHeight / 2);
+    }
+    setActiveLine(line);
+    setLinkedPath(treePath);
   }
 
   async function saveEdit() {
@@ -1144,7 +1267,7 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="fs-modal">
+      <div className="fs-modal" ref={modalRef}>
         <div className="fs-head">
           <div className="fs-title-wrap">
             <h3 title={title || "Full screen"}>{title || "Full screen"}</h3>
@@ -1288,6 +1411,8 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
                     value={draft}
                     onChange={setDraft}
                     onSaveShortcut={saveEdit}
+                    activeLine={syncJson ? activeLine : null}
+                    onCursorActivity={syncJson ? handleEditorCursor : undefined}
                     placeholder={
                       draftKind === "json"
                         ? '{\n  "key": "value"\n}'
@@ -1300,7 +1425,12 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
                 <div className="fs-pane fs-pane-preview">
                   {draftKind === "json" ? (
                     draftJson?.ok ? (
-                      <JsonTree data={draftJson.data} compact={editMode === "split"} />
+                      <JsonTree
+                        data={draftJson.data}
+                        compact={editMode === "split"}
+                        highlightPath={syncJson ? linkedPath : undefined}
+                        onSelectPath={syncJson ? handlePreviewSelect : undefined}
+                      />
                     ) : (
                       <div className="fs-json-error" role="alert">
                         <strong>JSON syntax error</strong>

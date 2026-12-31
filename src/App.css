@@ -6740,6 +6740,12 @@ textarea:focus-visible,
   height: 1.65em;
 }
 
+.fs-gutter-line.is-active {
+  background: color-mix(in srgb, var(--info) 22%, transparent);
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
 .fs-edit {
   flex: 1;
   min-width: 0;
@@ -7033,6 +7039,17 @@ textarea:focus-visible,
 .jv-key {
   color: var(--jv-key);
   font-weight: 600;
+}
+
+.jv-key.is-linkable,
+.jv-index.is-linkable {
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.jv-row.is-linked {
+  background: color-mix(in srgb, var(--info) 16%, transparent);
 }
 
 .jv-index {
