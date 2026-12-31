@@ -6439,20 +6439,6 @@ textarea:focus-visible,
   overflow: auto;
 }
 
-.tg-override-input {
-  width: 100%;
-  min-height: 220px;
-  resize: vertical;
-  background: var(--bg-inset);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  padding: 12px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-primary);
-}
-
 .tg-history {
   margin-top: 8px;
   display: flex;
