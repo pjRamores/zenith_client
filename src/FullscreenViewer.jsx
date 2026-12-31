@@ -701,6 +701,21 @@ function JsonNode({
   );
 }
 
+/* Centers a row in its scroll container with plain scrollTop math: deterministic
+ * under backdrop-filter and entry animations, where scrollIntoView misbehaves. */
+function scrollRowIntoView(scroller, row) {
+  if (!scroller || !row) return;
+  const apply = () => {
+    const scrollerRect = scroller.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    scroller.scrollTop = Math.max(0,
+      scroller.scrollTop + (rowRect.top - scrollerRect.top)
+        - Math.max(0, (scroller.clientHeight - rowRect.height) / 2));
+  };
+  apply();
+  requestAnimationFrame(apply);
+}
+
 function JsonTree({ data, compact = false, highlightPath, onSelectPath }) {
   const [collapsed, setCollapsed] = useState(() => new Set());
   const [query, setQuery] = useState("");
@@ -737,7 +752,7 @@ function JsonTree({ data, compact = false, highlightPath, onSelectPath }) {
       ? Array.from(rows).find((element) => element.getAttribute("data-jv-path") === highlightPath)
       : null;
     if (!row) return;
-    row.scrollIntoView({ block: "nearest" });
+    scrollRowIntoView(scrollRef.current, row);
     scrolledRef.current = highlightPath;
   }, [highlightPath, collapsed]);
 
@@ -1219,10 +1234,9 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
   }
 
   function cancelEdit() {
+    // Keep the linked position: returning to view restores the scroll there.
     setEditing(false);
     setSaving(false);
-    setLinkedPath(null);
-    setActiveLine(null);
   }
 
   /* Split-view scroll sync for JSON: the editor caret and the tree stay on the same value. */
@@ -1281,9 +1295,30 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
     focusEditorLine(line, hostPath);
   }
 
-  /* After switching to edit, land the editor where the user was looking. */
+  /* After switching to edit, land the editor where the user was looking. After
+   * switching back to view, restore the raw-code scroll the same way (the tree
+   * view restores itself through highlightPath). */
   useEffect(() => {
-    if (!editing) return;
+    if (!editing) {
+      if (activeLine == null) return;
+      const code = modalRef.current?.querySelector(".fs-code-view");
+      const rows = code?.querySelectorAll(".fs-code-line");
+      const row = rows != null && activeLine < rows.length ? rows[activeLine] : null;
+      if (!row) return;
+      let scroller = row.parentElement;
+      while (scroller && scroller !== modalRef.current) {
+        const style = window.getComputedStyle(scroller);
+        if (/(auto|scroll)/.test(style.overflowY || "")
+          && scroller.scrollHeight > scroller.clientHeight + 1) {
+          break;
+        }
+        scroller = scroller.parentElement;
+      }
+      if (scroller && scroller !== modalRef.current) {
+        scrollRowIntoView(scroller, row);
+      }
+      return;
+    }
     const anchor = pendingAnchorRef.current;
     pendingAnchorRef.current = null;
     if (!anchor) return;
@@ -1555,7 +1590,7 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
               {kind === "json" && parsedSource !== null && (
                 viewMode === "raw"
                   ? <LineNumberedCode text={rawPrettyJson} highlightJson />
-                  : <JsonTree data={parsedSource} />
+                  : <JsonTree data={parsedSource} highlightPath={linkedPath} />
               )}
               {kind === "markdown" && (
                 viewMode === "raw"
