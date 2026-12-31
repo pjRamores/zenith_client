@@ -730,7 +730,12 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
             text={fullScreen.text}
             onClose={() => setFullScreen(null)}
             onSave={
-              fullScreen.title === "Request payload" && canOverride ? savePayloadOverride : undefined
+              // Overriding versions the prior payload: with no prior text there is
+              // nothing to version, so no Edit affordance is offered.
+              fullScreen.title === "Request payload" && canOverride
+              && String(payloadFull || "").trim() !== ""
+                ? savePayloadOverride
+                : undefined
             }
           />
         )}
