@@ -2719,9 +2719,16 @@ export default function TaskGraph({ apiBase, health }) {
                   const hasElapsed = task.elapsedMs != null && !Number.isNaN(Number(task.elapsedMs));
                   const hasTokens = Boolean(task.tokenUsage);
                   const hasCreated = Boolean(task.createdAt);
+                  // PROCESSING rows tick live from the last ledger stamp even before the first
+                  // turn lands (elapsedMs stays null until then), so they always show elapsed.
+                  const isProcessing = task.status === "PROCESSING";
+                  const processingStamp = isProcessing && task.updatedAt
+                    ? new Date(task.updatedAt).getTime()
+                    : NaN;
+                  const showElapsed = hasElapsed || !Number.isNaN(processingStamp);
                   const hasHierarchy = task.topicTier != null || task.continuationDepth != null;
                   const hasMeta = isSelected || isLastOpened || Boolean(task.model) || hasHierarchy;
-                  const hasStats = hasTokens || hasElapsed || hasCreated;
+                  const hasStats = hasTokens || showElapsed || hasCreated;
                   const checkable = ACTIONABLE_STATUSES.includes(task.status);
                   return (
                     <li key={task.taskId} className={selectMode ? "tg-task-select-row" : undefined}>
@@ -2787,19 +2794,19 @@ export default function TaskGraph({ apiBase, health }) {
                                 </span>
                               </div>
                             )}
-                            {(hasElapsed || hasCreated) && (
+                            {(showElapsed || hasCreated) && (
                               <div className="tg-task-row-foot tabular">
-                                {hasElapsed && (
+                                {showElapsed && (
                                   <span className="tg-task-elapsed">
                                     {(() => {
-                                      // PROCESSING rows keep ticking from the last ledger stamp; other rows
+                                      // PROCESSING rows keep ticking from the last ledger stamp on top of
+                                      // the stored total (zero before the first turn lands); settled rows
                                       // show the stored total.
-                                      let extraMs = 0;
-                                      if (task.status === "PROCESSING" && task.updatedAt) {
-                                        const updatedMs = new Date(task.updatedAt).getTime();
-                                        if (!Number.isNaN(updatedMs)) extraMs = Math.max(0, nowMs - updatedMs);
-                                      }
-                                      return formatElapsed((Number(task.elapsedMs) + extraMs) / 1000);
+                                      const base = hasElapsed ? Number(task.elapsedMs) : 0;
+                                      const extra = Number.isNaN(processingStamp)
+                                        ? 0
+                                        : Math.max(0, nowMs - processingStamp);
+                                      return formatElapsed((base + extra) / 1000);
                                     })()}
                                   </span>
                                 )}
