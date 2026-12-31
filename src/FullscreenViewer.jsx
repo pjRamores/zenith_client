@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   indexPathForKeyPath,
   indexPathForTreePath,
@@ -392,6 +392,8 @@ function JsonNestedTree({
   expandPaths,
   filtering,
   autoExpand,
+  highlightPath,
+  onSelectPath,
 }) {
   const [collapsed, setCollapsed] = useState(() =>
     autoExpand ? new Set() : new Set(collectPaths(value, path, [])),
@@ -418,6 +420,8 @@ function JsonNestedTree({
         expandPaths={expandPaths}
         filtering={filtering}
         onToggle={toggle}
+        highlightPath={highlightPath}
+        onSelectPath={onSelectPath}
       />
     </div>
   );
@@ -551,6 +555,8 @@ function JsonNode({
             expandPaths={expandPaths}
             filtering={filtering}
             autoExpand={countNodes(nestedParsed) <= NESTED_AUTO_EXPAND_NODES}
+            highlightPath={highlightPath}
+            onSelectPath={onSelectPath}
           />
         )}
         {toggleable && showFormatted && markdownText != null && (
@@ -714,12 +720,26 @@ function JsonTree({ data, compact = false, highlightPath, onSelectPath }) {
       ancestors.forEach((ancestor) => next.delete(ancestor));
       return next;
     });
+  }, [highlightPath]);
+
+  /* Runs after every expansion commit, so the row exists even when the
+   * highlight just forced collapsed ancestors open. Manual collapse toggles
+   * never yank the scroll back: only a fresh highlight seeks. */
+  const scrolledRef = useRef(null);
+  useLayoutEffect(() => {
+    if (!highlightPath) {
+      scrolledRef.current = null;
+      return;
+    }
+    if (scrolledRef.current === highlightPath) return;
     const rows = scrollRef.current?.querySelectorAll("[data-jv-path]");
     const row = rows
       ? Array.from(rows).find((element) => element.getAttribute("data-jv-path") === highlightPath)
       : null;
-    row?.scrollIntoView({ block: "nearest" });
-  }, [highlightPath]);
+    if (!row) return;
+    row.scrollIntoView({ block: "nearest" });
+    scrolledRef.current = highlightPath;
+  }, [highlightPath, collapsed]);
 
   const { matchedPaths, expandPaths } = useMemo(() => {
     const matched = new Set();
@@ -1183,7 +1203,12 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
 
   function handlePreviewSelect(treePath) {
     if (!syncJson) return;
-    const indexPath = indexPathForTreePath(treePath);
+    // Nested formatted strings live in a reparsed document with their own line
+    // numbers: map the click back to the host string's own source line.
+    const marker = treePath.indexOf("/$json");
+    const hostPath = (marker < 0 ? treePath : treePath.slice(0, marker)) || "";
+    if (!hostPath) return;
+    const indexPath = indexPathForTreePath(hostPath);
     const keyPath = indexPath ? keyPathForIndexPath(draftJson.data, indexPath) : null;
     const line = keyPath ? lineForKeyPath(draft, keyPath) : null;
     if (line == null) return;
@@ -1194,15 +1219,24 @@ export default function FullscreenViewer({ title, text, onClose, onSave }) {
     for (let index = 0; index < line && index < lines.length; index += 1) {
       start += lines[index].length + 1;
     }
-    ta.focus({ preventScroll: true });
-    ta.selectionStart = start;
-    ta.selectionEnd = Math.min(ta.value.length, start + (lines[line] ?? "").length);
-    const lineHeight = parseFloat(window.getComputedStyle(ta).lineHeight) || 0;
-    if (lineHeight > 0) {
-      ta.scrollTop = Math.max(0, line * lineHeight - ta.clientHeight / 2);
-    }
+    const end = Math.min(ta.value.length, start + (lines[line] ?? "").length);
+    const scrollToLine = () => {
+      ta.focus({ preventScroll: true });
+      ta.selectionStart = start;
+      ta.selectionEnd = end;
+      const lineHeight = parseFloat(window.getComputedStyle(ta).lineHeight) || 0;
+      if (lineHeight > 0) {
+        ta.scrollTop = Math.max(0, line * lineHeight - ta.clientHeight / 2);
+      }
+    };
+    scrollToLine();
+    // A second pass after paint covers late layout (fonts, wrapping): the
+    // selection is already exact, this only guarantees visibility.
+    requestAnimationFrame(() => {
+      if (document.activeElement === ta) scrollToLine();
+    });
     setActiveLine(line);
-    setLinkedPath(treePath);
+    setLinkedPath(hostPath);
   }
 
   async function saveEdit() {
