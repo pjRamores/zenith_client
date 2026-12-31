@@ -13,6 +13,61 @@ import {
 import FullscreenViewer from "./FullscreenViewer.jsx";
 import { LongTextDiff } from "./AuditHistory.jsx";
 
+/** Fullscreen textual diff, mirroring the fullscreen viewer shell (backdrop + Esc handling). */
+function CompareModal({ title, before, after, afterLabel, onClose }) {
+  const [viewMode, setViewMode] = useState("side-by-side");
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
+  return (
+    <div
+      className="fs-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="fs-modal" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="fs-head">
+          <div className="fs-title-wrap">
+            <h3>{title}</h3>
+          </div>
+          <div className="fs-actions">
+            <div className="fs-segmented" role="group" aria-label="Diff layout">
+              <button
+                type="button"
+                className={viewMode === "side-by-side" ? "is-active" : ""}
+                onClick={() => setViewMode("side-by-side")}
+              >
+                Side by side
+              </button>
+              <button
+                type="button"
+                className={viewMode === "inline" ? "is-active" : ""}
+                onClick={() => setViewMode("inline")}
+              >
+                Inline
+              </button>
+            </div>
+            <button type="button" className="mini" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </div>
+        <div className="fs-body">
+          <LongTextDiff before={before ?? ""} after={after ?? ""} viewMode={viewMode} afterLabel={afterLabel} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const SNAPSHOT_LIMIT = 20;
 const SESSION_TASK_LIMIT = 50;
 const POLL_MS = 12000;
@@ -290,7 +345,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [compareVersion, setCompareVersion] = useState(null);
-  const [compareViewMode, setCompareViewMode] = useState("side-by-side");
+  const closeCompare = useCallback(() => setCompareVersion(null), []);
   const [loopName, setLoopName] = useState(null);
   const [collapsedSections, setCollapsedSections] = useState(loadCollapsedSections);
   const [fullScreen, setFullScreen] = useState(null);
@@ -572,6 +627,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
               ) : (
                 <p className="muted">No payload recorded.</p>
               )}
+              </>)}
               {historyError && <p className="form-error">{historyError}</p>}
               {history && history.length > 0 && (
                 <div className="tg-history">
@@ -604,36 +660,6 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                   ))}
                 </div>
               )}
-              {compareVersion && (
-                <div className="tg-compare">
-                  <div className="tg-compare-head">
-                    <strong>v{compareVersion.version} vs current</strong>
-                    <div className="tg-section-actions">
-                      <button
-                        type="button"
-                        className="mini tg-copy-btn"
-                        onClick={() => setCompareViewMode((mode) => (mode === "side-by-side" ? "inline" : "side-by-side"))}
-                      >
-                        {compareViewMode === "side-by-side" ? "Inline" : "Side by side"}
-                      </button>
-                      <button
-                        type="button"
-                        className="mini tg-copy-btn"
-                        onClick={() => setCompareVersion(null)}
-                      >
-                        Close
-                      </button>
-                    </div>
-                  </div>
-                  <LongTextDiff
-                    before={compareVersion.payload}
-                    after={payloadFull || payload.text}
-                    viewMode={compareViewMode}
-                    afterLabel="Current"
-                  />
-                </div>
-              )}
-              </>)}
             </section>
             <section>
               <div className="tg-section-head">
@@ -738,6 +764,15 @@ function TaskDetailDrawer({ apiBase, taskId, onClose }) {
                 ? savePayloadOverride
                 : undefined
             }
+          />
+        )}
+        {compareVersion && (
+          <CompareModal
+            title={`Request payload v${compareVersion.version} vs current`}
+            before={compareVersion.payload}
+            after={payloadFull || payload.text}
+            afterLabel="Current"
+            onClose={closeCompare}
           />
         )}
       </div>
