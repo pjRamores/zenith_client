@@ -78,35 +78,39 @@ export function LongTextDiff({ before, after, viewMode, afterLabel = "After", to
   };
   const navLabel =
     blockCount === 0 ? "No differences" : blockCount === 1 ? "1 difference" : `${blockCount} differences`;
+  // Rendered outside the bordered diff boxes: those carry overflow (hidden/auto) which would trap
+  // sticky positioning, so the nav lives as their sibling to stick to the scrolling view instead.
+  const nav = toolbar ? (
+    <div className="diff-nav">
+      <span className="muted">{navLabel}</span>
+      {blockCount > 0 && (
+        <>
+          <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive - 1)}>
+            ‹ Prev
+          </button>
+          <span className="muted tabular">
+            {safeActive + 1} / {blockCount}
+          </span>
+          <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive + 1)}>
+            Next ›
+          </button>
+        </>
+      )}
+    </div>
+  ) : null;
 
   if (viewMode === "side-by-side") {
     const rows = pairLineDiffHunks(hunks);
     const { indexes: rowBlocks } = changeBlockIndexes(rows.map((row) => row.type === "change"));
     return (
-      <div className="audit-split-hunks">
-        {toolbar && (
-          <div className="diff-nav">
-            <span className="muted">{navLabel}</span>
-            {blockCount > 0 && (
-              <>
-                <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive - 1)}>
-                  ‹ Prev
-                </button>
-                <span className="muted tabular">
-                  {safeActive + 1} / {blockCount}
-                </span>
-                <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive + 1)}>
-                  Next ›
-                </button>
-              </>
-            )}
-          </div>
-        )}
-        {truncated && (
-          <p className="muted audit-truncated-note">
-            Long text truncated for diffing; showing the first part.
-          </p>
-        )}
+      <>
+        {nav}
+        <div className="audit-split-hunks">
+          {truncated && (
+            <p className="muted audit-truncated-note">
+              Long text truncated for diffing; showing the first part.
+            </p>
+          )}
         <div className="audit-split-hunk-grid" role="table" aria-label="Side-by-side text comparison">
           {rows.map((row, index) => {
             const leftState =
@@ -171,33 +175,18 @@ export function LongTextDiff({ before, after, viewMode, afterLabel = "After", to
             );
           })}
         </div>
-      </div>
+        </div>
+      </>
     );
   }
 
   return (
-    <div className="audit-hunks">
-      {toolbar && (
-        <div className="diff-nav">
-          <span className="muted">{navLabel}</span>
-          {blockCount > 0 && (
-            <>
-              <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive - 1)}>
-                ‹ Prev
-              </button>
-              <span className="muted tabular">
-                {safeActive + 1} / {blockCount}
-              </span>
-              <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive + 1)}>
-                Next ›
-              </button>
-            </>
-          )}
-        </div>
-      )}
-      {truncated && (
-        <p className="muted">Long text truncated for diffing; showing the first part.</p>
-      )}
+    <>
+      {nav}
+      <div className="audit-hunks">
+        {truncated && (
+          <p className="muted">Long text truncated for diffing; showing the first part.</p>
+        )}
       {hunks.map((hunk, index) => {
         const block = hunkBlocks[index];
         const firstOfBlock = toolbar && block !== -1 && (index === 0 || hunkBlocks[index - 1] !== block);
@@ -218,7 +207,8 @@ export function LongTextDiff({ before, after, viewMode, afterLabel = "After", to
           </div>
         );
       })}
-    </div>
+      </div>
+    </>
   );
 }
 
