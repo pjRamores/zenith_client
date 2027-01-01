@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { listAuditEntries } from "./api.js";
 import {
   diffSnapshots,
+  inlineTokenDiff,
   isLongText,
   isTruncated,
   lineDiff,
@@ -55,12 +56,138 @@ function changeBlockIndexes(isChanged) {
   return { indexes, count };
 }
 
-export function LongTextDiff({ before, after, viewMode, afterLabel = "After", toolbar = false }) {
-  const { hunks, truncated } = lineDiff(before ?? "", after ?? "");
-  const { indexes: hunkBlocks, count: blockCount } = changeBlockIndexes(
-    hunks.map((hunk) => hunk.type !== " "),
+const DIFF_CONTEXT_LINES = 3;
+
+function numberInlineHunks(hunks) {
+  let leftLine = 1;
+  let rightLine = 1;
+  return hunks.map((hunk) => {
+    if (hunk.type === "-") {
+      return { ...hunk, leftLine: leftLine++, rightLine: null };
+    }
+    if (hunk.type === "+") {
+      return { ...hunk, leftLine: null, rightLine: rightLine++ };
+    }
+    return { ...hunk, leftLine: leftLine++, rightLine: rightLine++ };
+  });
+}
+
+function attachInlineTokens(numberedHunks) {
+  const result = numberedHunks.map((entry) => ({ ...entry, segments: null }));
+  let idx = 0;
+  while (idx < result.length) {
+    if (result[idx].type === " ") {
+      idx += 1;
+      continue;
+    }
+    const dels = [];
+    const adds = [];
+    while (idx < result.length && result[idx].type !== " ") {
+      if (result[idx].type === "-") dels.push(idx);
+      else adds.push(idx);
+      idx += 1;
+    }
+    const pairCount = Math.min(dels.length, adds.length);
+    for (let k = 0; k < pairCount; k += 1) {
+      const tokens = inlineTokenDiff(result[dels[k]].text, result[adds[k]].text);
+      if (tokens) {
+        result[dels[k]].segments = tokens.left;
+        result[adds[k]].segments = tokens.right;
+      }
+    }
+  }
+  return result;
+}
+
+function foldItems(items, isChanged, context = DIFF_CONTEXT_LINES) {
+  const keep = new Array(items.length).fill(false);
+  for (let i = 0; i < items.length; i += 1) {
+    if (!isChanged(items[i])) continue;
+    const from = Math.max(0, i - context);
+    const to = Math.min(items.length - 1, i + context);
+    for (let j = from; j <= to; j += 1) keep[j] = true;
+  }
+  const out = [];
+  let hiddenCount = 0;
+  let i = 0;
+  while (i < items.length) {
+    if (keep[i]) {
+      out.push({ kind: "item", item: items[i], index: i });
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < items.length && !keep[j]) j += 1;
+    const run = j - i;
+    if (run >= 3) {
+      out.push({ kind: "fold", count: run, key: `fold-${i}` });
+      hiddenCount += run;
+    } else {
+      for (let k = i; k < j; k += 1) {
+        out.push({ kind: "item", item: items[k], index: k });
+      }
+    }
+    i = j;
+  }
+  return { entries: out, hiddenCount };
+}
+
+function renderTokenSegments(segments, fallbackText, kind) {
+  if (!segments) {
+    return fallbackText === "" ? " " : fallbackText;
+  }
+  const cls = kind === "del" ? "diff-tok-del" : "diff-tok-add";
+  return segments.map((seg, idx) =>
+    seg.changed ? (
+      <mark key={idx} className={cls}>
+        {seg.text === "" ? " " : seg.text}
+      </mark>
+    ) : (
+      <span key={idx}>{seg.text}</span>
+    ),
   );
+}
+
+export function LongTextDiff({
+  before,
+  after,
+  viewMode,
+  beforeLabel = "Before",
+  afterLabel = "After",
+  toolbar = false,
+  fullBleed = false,
+}) {
+  const { hunks, truncated } = useMemo(
+    () => lineDiff(before ?? "", after ?? ""),
+    [before, after],
+  );
+  const stats = useMemo(() => {
+    let added = 0;
+    let removed = 0;
+    for (const hunk of hunks) {
+      if (hunk.type === "+") added += 1;
+      else if (hunk.type === "-") removed += 1;
+    }
+    return { added, removed };
+  }, [hunks]);
+
+  const inlineLines = useMemo(
+    () => attachInlineTokens(numberInlineHunks(hunks)),
+    [hunks],
+  );
+  const splitRows = useMemo(() => pairLineDiffHunks(hunks), [hunks]);
+
+  const { indexes: hunkBlocks, count: blockCount } = useMemo(
+    () => changeBlockIndexes(hunks.map((hunk) => hunk.type !== " ")),
+    [hunks],
+  );
+  const { indexes: rowBlocks } = useMemo(
+    () => changeBlockIndexes(splitRows.map((row) => row.type === "change")),
+    [splitRows],
+  );
+
   const [activeBlock, setActiveBlock] = useState(0);
+  const [changesOnly, setChangesOnly] = useState(false);
   const blockRefs = useRef(new Map());
   // Derived, not reset by effect: a new comparison clamps a stale index instead of cascading a render.
   const safeActive = blockCount === 0 ? 0 : Math.min(activeBlock, blockCount - 1);
@@ -70,145 +197,291 @@ export function LongTextDiff({ before, after, viewMode, afterLabel = "After", to
     const next = ((index % blockCount) + blockCount) % blockCount;
     setActiveBlock(next);
     const target = blockRefs.current.get(next);
-    if (target) target.scrollIntoView({ block: "start" });
+    if (target) target.scrollIntoView({ block: "center", behavior: "smooth" });
   };
   const blockRef = (block) => (element) => {
     if (element) blockRefs.current.set(block, element);
     else blockRefs.current.delete(block);
   };
+
+  const splitFolded = useMemo(
+    () => foldItems(splitRows, (row) => row.type === "change"),
+    [splitRows],
+  );
+  const inlineFolded = useMemo(
+    () => foldItems(inlineLines, (hunk) => hunk.type !== " "),
+    [inlineLines],
+  );
+  const foldableCount =
+    viewMode === "side-by-side" ? splitFolded.hiddenCount : inlineFolded.hiddenCount;
+  const effectiveChangesOnly = changesOnly && foldableCount > 0 && blockCount > 0;
+
   const navLabel =
-    blockCount === 0 ? "No differences" : blockCount === 1 ? "1 difference" : `${blockCount} differences`;
-  // Rendered outside the bordered diff boxes: those carry overflow (hidden/auto) which would trap
-  // sticky positioning, so the nav lives as their sibling to stick to the scrolling view instead.
+    blockCount === 0
+      ? "No differences"
+      : blockCount === 1
+        ? "1 difference"
+        : `${blockCount} differences`;
+
   const nav = toolbar ? (
     <div className="diff-nav">
-      <span className="muted">{navLabel}</span>
-      {blockCount > 0 && (
-        <>
-          <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive - 1)}>
-            ‹ Prev
-          </button>
-          <span className="muted tabular">
-            {safeActive + 1} / {blockCount}
+      <div className="diff-nav-left">
+        <span className="diff-nav-count">{navLabel}</span>
+        {(stats.added > 0 || stats.removed > 0) && (
+          <span className="diff-stats tabular" aria-label={`${stats.added} additions, ${stats.removed} deletions`}>
+            {stats.added > 0 && <span className="diff-stat-add">+{stats.added}</span>}
+            {stats.removed > 0 && <span className="diff-stat-del">−{stats.removed}</span>}
           </span>
-          <button type="button" className="mini" disabled={blockCount < 2} onClick={() => goToBlock(safeActive + 1)}>
-            Next ›
+        )}
+      </div>
+      <div className="diff-nav-right">
+        {blockCount > 0 && foldableCount > 0 && (
+          <button
+            type="button"
+            className={`mini diff-fold-toggle${effectiveChangesOnly ? " is-active" : ""}`}
+            aria-pressed={effectiveChangesOnly}
+            onClick={() => setChangesOnly((prev) => !prev)}
+          >
+            {effectiveChangesOnly ? "Show all lines" : "Changes only"}
           </button>
-        </>
-      )}
+        )}
+        {blockCount > 0 && (
+          <div className="diff-stepper" role="group" aria-label="Navigate differences">
+            <button
+              type="button"
+              className="mini diff-step-btn"
+              disabled={blockCount < 2}
+              onClick={() => goToBlock(safeActive - 1)}
+              title="Previous difference"
+            >
+              ‹ Prev
+            </button>
+            <span className="diff-step-pos tabular">
+              {safeActive + 1} / {blockCount}
+            </span>
+            <button
+              type="button"
+              className="mini diff-step-btn"
+              disabled={blockCount < 2}
+              onClick={() => goToBlock(safeActive + 1)}
+              title="Next difference"
+            >
+              Next ›
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   ) : null;
 
   if (viewMode === "side-by-side") {
-    const rows = pairLineDiffHunks(hunks);
-    const { indexes: rowBlocks } = changeBlockIndexes(rows.map((row) => row.type === "change"));
+    const displayEntries = effectiveChangesOnly
+      ? splitFolded.entries
+      : splitRows.map((item, index) => ({ kind: "item", item, index }));
     return (
-      <>
+      <div className={`diff-viewer${fullBleed ? " is-full-bleed" : ""}`}>
         {nav}
-        <div className="audit-split-hunks">
+        {toolbar && (
+          <div className="diff-split-cols" aria-hidden="true">
+            <div className="diff-split-col">
+              <span className="diff-col-dot is-del" />
+              <span>{beforeLabel}</span>
+            </div>
+            <div className="diff-split-col">
+              <span className="diff-col-dot is-add" />
+              <span>{afterLabel}</span>
+            </div>
+          </div>
+        )}
+        <div className={`audit-split-hunks${fullBleed ? " is-full-bleed" : ""}`}>
           {truncated && (
             <p className="muted audit-truncated-note">
               Long text truncated for diffing; showing the first part.
             </p>
           )}
-        <div className="audit-split-hunk-grid" role="table" aria-label="Side-by-side text comparison">
-          {rows.map((row, index) => {
-            const leftState =
-              row.type === "change"
-                ? row.leftText !== null
-                  ? "del"
-                  : "empty"
-                : "same";
-            const rightState =
-              row.type === "change"
-                ? row.rightText !== null
-                  ? "add"
-                  : "empty"
-                : "same";
-            const block = rowBlocks[index];
-            const firstOfBlock = toolbar && block !== -1 && (index === 0 || rowBlocks[index - 1] !== block);
+          <div className="audit-split-hunk-grid" role="table" aria-label="Side-by-side text comparison">
+            {displayEntries.map((entry) => {
+              if (entry.kind === "fold") {
+                return (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    className="diff-fold-row"
+                    onClick={() => setChangesOnly(false)}
+                    title="Expand all unchanged lines"
+                  >
+                    <span className="diff-fold-label tabular">
+                      ⋯ {entry.count} unchanged {entry.count === 1 ? "line" : "lines"} — click to expand
+                    </span>
+                  </button>
+                );
+              }
+              const row = entry.item;
+              const index = entry.index;
+              const leftState =
+                row.type === "change"
+                  ? row.leftText !== null
+                    ? "del"
+                    : "empty"
+                  : "same";
+              const rightState =
+                row.type === "change"
+                  ? row.rightText !== null
+                    ? "add"
+                    : "empty"
+                  : "same";
+              const tokens =
+                leftState === "del" && rightState === "add"
+                  ? inlineTokenDiff(row.leftText, row.rightText)
+                  : null;
+              const block = rowBlocks[index];
+              const isFirstOfBlock = block !== -1 && (index === 0 || rowBlocks[index - 1] !== block);
+              const isLastOfBlock =
+                block !== -1 && (index === splitRows.length - 1 || rowBlocks[index + 1] !== block);
+              const current = toolbar && block !== -1 && block === safeActive;
+              const rowClass = [
+                "audit-split-hunk-row",
+                current ? "is-current-diff" : "",
+                current && isFirstOfBlock ? "is-diff-start" : "",
+                current && isLastOfBlock ? "is-diff-end" : "",
+              ]
+                .filter(Boolean)
+                .join(" ");
+              return (
+                <div
+                  key={index}
+                  ref={toolbar && isFirstOfBlock ? blockRef(block) : undefined}
+                  className={rowClass}
+                  role="row"
+                >
+                  <div
+                    className={`audit-split-hunk-cell audit-split-hunk-${leftState}`}
+                    role="cell"
+                    aria-label={`${beforeLabel} line ${row.leftLine ?? "empty"}`}
+                  >
+                    <span className="audit-line-num tabular" aria-hidden="true">
+                      {row.leftLine ?? ""}
+                    </span>
+                    <span className="diff-gutter-sign" aria-hidden="true">
+                      {leftState === "del" ? "−" : ""}
+                    </span>
+                    <span className="audit-line-code">
+                      {leftState === "del" ? (
+                        <del>{renderTokenSegments(tokens?.left, row.leftText, "del")}</del>
+                      ) : leftState === "empty" ? (
+                        <span className="audit-missing" aria-hidden="true" />
+                      ) : (
+                        <span>{row.leftText === "" ? " " : row.leftText}</span>
+                      )}
+                    </span>
+                  </div>
+                  <div
+                    className={`audit-split-hunk-cell audit-split-hunk-${rightState}`}
+                    role="cell"
+                    aria-label={`${afterLabel} line ${row.rightLine ?? "empty"}`}
+                  >
+                    <span className="audit-line-num tabular" aria-hidden="true">
+                      {row.rightLine ?? ""}
+                    </span>
+                    <span className="diff-gutter-sign" aria-hidden="true">
+                      {rightState === "add" ? "+" : ""}
+                    </span>
+                    <span className="audit-line-code">
+                      {rightState === "add" ? (
+                        <ins>{renderTokenSegments(tokens?.right, row.rightText, "add")}</ins>
+                      ) : rightState === "empty" ? (
+                        <span className="audit-missing" aria-hidden="true" />
+                      ) : (
+                        <span>{row.rightText === "" ? " " : row.rightText}</span>
+                      )}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const displayInline = effectiveChangesOnly
+    ? inlineFolded.entries
+    : inlineLines.map((item, index) => ({ kind: "item", item, index }));
+
+  return (
+    <div className={`diff-viewer${fullBleed ? " is-full-bleed" : ""}`}>
+      {nav}
+      <div className={`audit-hunks${fullBleed ? " is-full-bleed" : ""}`}>
+        {truncated && (
+          <p className="muted audit-truncated-note">
+            Long text truncated for diffing; showing the first part.
+          </p>
+        )}
+        <div className="audit-hunk-grid">
+          {displayInline.map((entry) => {
+            if (entry.kind === "fold") {
+              return (
+                <button
+                  key={entry.key}
+                  type="button"
+                  className="diff-fold-row"
+                  onClick={() => setChangesOnly(false)}
+                  title="Expand all unchanged lines"
+                >
+                  <span className="diff-fold-label tabular">
+                    ⋯ {entry.count} unchanged {entry.count === 1 ? "line" : "lines"} — click to expand
+                  </span>
+                </button>
+              );
+            }
+            const hunk = entry.item;
+            const index = entry.index;
+            const state = hunk.type === "-" ? "del" : hunk.type === "+" ? "add" : "same";
+            const block = hunkBlocks[index];
+            const isFirstOfBlock = block !== -1 && (index === 0 || hunkBlocks[index - 1] !== block);
+            const isLastOfBlock =
+              block !== -1 && (index === hunks.length - 1 || hunkBlocks[index + 1] !== block);
             const current = toolbar && block !== -1 && block === safeActive;
+            const rowClass = [
+              "audit-hunk",
+              `audit-hunk-${state}`,
+              current ? "is-current-diff" : "",
+              current && isFirstOfBlock ? "is-diff-start" : "",
+              current && isLastOfBlock ? "is-diff-end" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
             return (
               <div
-                key={index}
-                ref={firstOfBlock ? blockRef(block) : undefined}
-                className={`audit-split-hunk-row${current ? " is-current-diff" : ""}`}
-                role="row"
+                key={`${hunk.type}-${index}`}
+                ref={toolbar && isFirstOfBlock ? blockRef(block) : undefined}
+                className={rowClass}
               >
-                <div
-                  className={`audit-split-hunk-cell audit-split-hunk-${leftState}`}
-                  role="cell"
-                  aria-label={`Before line ${row.leftLine ?? "empty"}`}
-                >
-                  <span className="audit-line-num tabular" aria-hidden="true">
-                    {row.leftLine ?? ""}
-                  </span>
-                  <span className="audit-line-code">
-                    {leftState === "del" ? (
-                      <del>{row.leftText === "" ? " " : row.leftText}</del>
-                    ) : leftState === "empty" ? (
-                      <span className="audit-missing" aria-hidden="true" />
-                    ) : (
-                      <span>{row.leftText === "" ? " " : row.leftText}</span>
-                    )}
-                  </span>
-                </div>
-                <div
-                  className={`audit-split-hunk-cell audit-split-hunk-${rightState}`}
-                  role="cell"
-                  aria-label={`${afterLabel} line ${row.rightLine ?? "empty"}`}
-                >
-                  <span className="audit-line-num tabular" aria-hidden="true">
-                    {row.rightLine ?? ""}
-                  </span>
-                  <span className="audit-line-code">
-                    {rightState === "add" ? (
-                      <ins>{row.rightText === "" ? " " : row.rightText}</ins>
-                    ) : rightState === "empty" ? (
-                      <span className="audit-missing" aria-hidden="true" />
-                    ) : (
-                      <span>{row.rightText === "" ? " " : row.rightText}</span>
-                    )}
-                  </span>
-                </div>
+                <span className="audit-line-num tabular" aria-hidden="true">
+                  {hunk.leftLine ?? ""}
+                </span>
+                <span className="audit-line-num tabular" aria-hidden="true">
+                  {hunk.rightLine ?? ""}
+                </span>
+                <span className="diff-gutter-sign" aria-hidden="true">
+                  {hunk.type === "-" ? "−" : hunk.type === "+" ? "+" : ""}
+                </span>
+                <span className="audit-line-code">
+                  {state === "del" ? (
+                    <del>{renderTokenSegments(hunk.segments, hunk.text, "del")}</del>
+                  ) : state === "add" ? (
+                    <ins>{renderTokenSegments(hunk.segments, hunk.text, "add")}</ins>
+                  ) : (
+                    <span>{hunk.text === "" ? " " : hunk.text}</span>
+                  )}
+                </span>
               </div>
             );
           })}
         </div>
-        </div>
-      </>
-    );
-  }
-
-  return (
-    <>
-      {nav}
-      <div className="audit-hunks">
-        {truncated && (
-          <p className="muted">Long text truncated for diffing; showing the first part.</p>
-        )}
-      {hunks.map((hunk, index) => {
-        const block = hunkBlocks[index];
-        const firstOfBlock = toolbar && block !== -1 && (index === 0 || hunkBlocks[index - 1] !== block);
-        const current = toolbar && block !== -1 && block === safeActive;
-        return (
-          <div
-            key={`${hunk.type}-${index}`}
-            ref={firstOfBlock ? blockRef(block) : undefined}
-            className={`audit-hunk audit-hunk-${hunk.type.trim() || "same"}${current ? " is-current-diff" : ""}`}
-          >
-            {hunk.type === "-" ? (
-              <del>{hunk.text === "" ? " " : hunk.text}</del>
-            ) : hunk.type === "+" ? (
-              <ins>{hunk.text === "" ? " " : hunk.text}</ins>
-            ) : (
-              <span>{hunk.text === "" ? " " : hunk.text}</span>
-            )}
-          </div>
-        );
-      })}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -289,7 +562,7 @@ function FieldRow({ field, showUnchanged, viewMode, afterLabel = "After" }) {
     <div className={`audit-field audit-field-${field.status}`}>
       <div className="audit-field-head">
         <code>{field.key}</code>
-        <span className="muted">{field.status}</span>
+        <span className="audit-field-status">{field.status}</span>
         {(beforeTruncated || afterTruncated) && <span className="muted">(truncated)</span>}
       </div>
       {field.status === "added" && (
@@ -311,11 +584,11 @@ function FieldRow({ field, showUnchanged, viewMode, afterLabel = "After" }) {
           <LongTextDiff before={field.before} after={field.after} viewMode="inline" />
         ) : (
           <div className="audit-field-body audit-change">
-            <del>
+            <del className="audit-change-chip is-del">
               <FieldValue value={field.before} />
             </del>
-            <span aria-hidden="true">→</span>
-            <ins>
+            <span className="audit-change-arrow" aria-hidden="true">→</span>
+            <ins className="audit-change-chip is-add">
               <FieldValue value={field.after} />
             </ins>
           </div>

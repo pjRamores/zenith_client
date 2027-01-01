@@ -17,7 +17,7 @@ import FullscreenViewer from "./FullscreenViewer.jsx";
 import { LongTextDiff } from "./AuditHistory.jsx";
 
 /** Fullscreen textual diff, mirroring the fullscreen viewer shell (backdrop + Esc handling). */
-function CompareModal({ title, before, after, afterLabel, onClose }) {
+function CompareModal({ title, before, after, beforeLabel = "Before", afterLabel, onClose }) {
   const [viewMode, setViewMode] = useState("side-by-side");
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -63,13 +63,15 @@ function CompareModal({ title, before, after, afterLabel, onClose }) {
             </button>
           </div>
         </div>
-        <div className="fs-body">
+        <div className="fs-body fs-body-diff">
           <LongTextDiff
             before={before ?? ""}
             after={after ?? ""}
             viewMode={viewMode}
+            beforeLabel={beforeLabel}
             afterLabel={afterLabel}
             toolbar
+            fullBleed
           />
         </div>
       </div>
@@ -350,7 +352,8 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [resubmitTest, setResubmitTest] = useState(false);
-  const [acting, setActing] = useState(false);
+  const [actingKind, setActingKind] = useState(null);
+  const acting = actingKind !== null;
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
   const [fullResult, setFullResult] = useState(null);
@@ -414,7 +417,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
   const canAct = detail != null && actionBlockReason === "";
 
   const doResubmit = useCallback(async () => {
-    setActing(true);
+    setActingKind("resubmit");
     setActionError("");
     setActionNotice("");
     try {
@@ -432,12 +435,12 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
     } catch (err) {
       setActionError(errorText(err));
     } finally {
-      setActing(false);
+      setActingKind(null);
     }
   }, [apiBase, taskId, resubmitTest, onChanged]);
 
   const doDelete = useCallback(async () => {
-    setActing(true);
+    setActingKind("delete");
     setActionError("");
     setActionNotice("");
     try {
@@ -446,7 +449,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
       onClose();
     } catch (err) {
       setActionError(errorText(err));
-      setActing(false);
+      setActingKind(null);
     }
   }, [apiBase, taskId, onChanged, onClose]);
   useEffect(() => {
@@ -611,37 +614,119 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
         {error && <p className="error">{error}</p>}
         {detail && (
           <div className="tg-detail">
-            <div className="tg-detail-actions">
-              <label className="tg-check" title="Run the model call only; no tools, files, or follow-ups">
-                <input
-                  type="checkbox"
-                  checked={resubmitTest}
+            <div className={`tg-detail-actions${!canAct ? " is-disabled" : ""}`}>
+              <div className="tg-detail-actions-row">
+                <div className="tg-resubmit-group">
+                  <div className="tg-resubmit-mode" role="group" aria-label="Resubmit mode">
+                    <button
+                      type="button"
+                      className={`tg-resubmit-mode-btn${!resubmitTest ? " is-active" : ""}`}
+                      aria-pressed={!resubmitTest}
+                      disabled={!canAct || acting}
+                      onClick={() => setResubmitTest(false)}
+                    >
+                      Full rerun
+                    </button>
+                    <button
+                      type="button"
+                      className={`tg-resubmit-mode-btn${resubmitTest ? " is-active" : ""}`}
+                      aria-pressed={resubmitTest}
+                      disabled={!canAct || acting}
+                      title="Run the model call only; no tools, files, or follow-ups"
+                      onClick={() => setResubmitTest(true)}
+                    >
+                      Test run
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className={`tg-resubmit-btn${resubmitTest ? " is-test" : ""}`}
+                    disabled={!canAct || acting}
+                    title={
+                      actionBlockReason ||
+                      (resubmitTest
+                        ? "Run the model call only without modifying this task"
+                        : "Re-run this task as a fresh clone")
+                    }
+                    onClick={() => void doResubmit()}
+                  >
+                    <svg
+                      viewBox="0 0 16 16"
+                      width="13"
+                      height="13"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      {resubmitTest ? (
+                        <>
+                          <path d="M6 2.5h4" />
+                          <path d="M6.75 2.5v3.6L3.6 11.8a1.25 1.25 0 0 0 1.1 1.85h6.6a1.25 1.25 0 0 0 1.1-1.85L9.25 6.1V2.5" />
+                        </>
+                      ) : (
+                        <>
+                          <path d="M13 8a5 5 0 1 1-1.46-3.54" />
+                          <path d="M13 2.75v2.75h-2.75" />
+                        </>
+                      )}
+                    </svg>
+                    <span>
+                      {actingKind === "resubmit"
+                        ? resubmitTest
+                          ? "Starting…"
+                          : "Resubmitting…"
+                        : resubmitTest
+                          ? "Run test"
+                          : "Resubmit"}
+                    </span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="mini danger tg-detail-delete-btn"
                   disabled={!canAct || acting}
-                  onChange={(event) => setResubmitTest(event.target.checked)}
-                />
-                Test run
-              </label>
-              <button
-                type="button"
-                className="mini"
-                disabled={!canAct || acting}
-                title={actionBlockReason || "Re-run this task as a fresh clone"}
-                onClick={() => void doResubmit()}
-              >
-                {acting ? "Working…" : "Resubmit"}
-              </button>
-              <button
-                type="button"
-                className="mini"
-                disabled={!canAct || acting}
-                title={actionBlockReason || "Soft-delete this task"}
-                onClick={() => void doDelete()}
-              >
-                Delete
-              </button>
+                  title={actionBlockReason || "Soft-delete this task"}
+                  onClick={() => void doDelete()}
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    width="12"
+                    height="12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 4.5h10" />
+                    <path d="M6 4.5V3.25a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 .75.75V4.5" />
+                    <path d="M4.5 4.5l.6 8.2a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.2" />
+                  </svg>
+                  <span>{actingKind === "delete" ? "Deleting…" : "Delete"}</span>
+                </button>
+              </div>
+              <p className="tg-action-caption">
+                {!canAct && actionBlockReason
+                  ? actionBlockReason
+                  : resubmitTest
+                    ? "Runs the model call only — no tools, files, or follow-ups. This task stays intact."
+                    : "Creates a fresh clone and marks this task row as deleted."}
+              </p>
             </div>
-            {actionError && <p className="error">{actionError}</p>}
-            {actionNotice && <p className="muted">{actionNotice}</p>}
+            {actionError && (
+              <p className="tg-bulk-feedback is-error tg-action-feedback" role="alert">
+                {actionError}
+              </p>
+            )}
+            {actionNotice && (
+              <p className="tg-bulk-feedback is-ok tg-action-feedback" role="status">
+                {actionNotice}
+              </p>
+            )}
             <section>
               <div className="tg-section-head">
                 <div className="tg-section-title">
@@ -730,7 +815,8 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
                     </button>
                     <button
                       type="button"
-                      className="mini tg-copy-btn"
+                      className={`mini tg-copy-btn tg-history-toggle${showHistory ? " is-active" : ""}`}
+                      aria-expanded={showHistory}
                       disabled={historyLoading || !history?.length}
                       title={
                         historyLoading
@@ -743,7 +829,37 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
                       }
                       onClick={() => setShowHistory((visible) => !visible)}
                     >
-                      {historyLoading ? "Loading…" : `History (${history?.length ?? 0})`}
+                      <svg
+                        viewBox="0 0 16 16"
+                        width="12"
+                        height="12"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="8" cy="8" r="5.75" />
+                        <path d="M8 4.75V8l2.25 1.5" />
+                      </svg>
+                      <span>{historyLoading ? "Loading…" : `History (${history?.length ?? 0})`}</span>
+                      {!historyLoading && Boolean(history?.length) && (
+                        <svg
+                          className="tg-history-caret"
+                          viewBox="0 0 12 12"
+                          width="10"
+                          height="10"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M3 4.5L6 7.5L9 4.5" />
+                        </svg>
+                      )}
                     </button>
                   </div>
                 )}
@@ -755,38 +871,110 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
                 <p className="muted">No payload recorded.</p>
               )}
               </>)}
-              {historyError && <p className="form-error">{historyError}</p>}
-              {showHistory && history && history.length > 0 && (
-                <div className="tg-history">
-                  {history.map((version) => (
-                    <div key={version.version} className="tg-history-row">
-                      <span className="muted">
-                        v{version.version} · {displayDateTime(version.createdAt)} · {version.size} chars
-                      </span>
-                      <div className="tg-section-actions">
-                        <button
-                          type="button"
-                          className="mini tg-copy-btn"
-                          onClick={() => setFullScreen({
-                            title: `Request payload v${version.version}`,
-                            text: version.payload,
-                            taskId,
-                          })}
-                        >
-                          View
-                        </button>
-                        <button
-                          type="button"
-                          className="mini tg-copy-btn"
-                          onClick={() => setCompareVersion(version)}
-                        >
-                          Compare
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+              {historyError && (
+                <p className="tg-bulk-feedback is-error tg-history-error" role="alert">
+                  {historyError}
+                </p>
               )}
+              {showHistory && history && history.length > 0 && (() => {
+                const currentLen = String(payloadFull || payload.text || "").length;
+                return (
+                  <div className="tg-history" role="region" aria-label="Request payload version history">
+                    <div className="tg-history-head">
+                      <div className="tg-history-head-title">
+                        <span>Version history</span>
+                        <span className="tg-history-count tabular">
+                          {history.length} archived
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="mini tg-copy-btn tg-history-close"
+                        onClick={() => setShowHistory(false)}
+                      >
+                        Hide
+                      </button>
+                    </div>
+                    <ul className="tg-history-list">
+                      {history.map((version, idx) => {
+                        const isLatest = idx === 0;
+                        const isComparing = compareVersion?.version === version.version;
+                        const versionSize = Number(version.size ?? String(version.payload ?? "").length);
+                        const hasValidSize = !Number.isNaN(versionSize);
+                        const delta = hasValidSize && currentLen > 0 ? currentLen - versionSize : null;
+                        const histCopyKey = `hist-${version.version}`;
+                        const isCopied = copiedKey === histCopyKey;
+                        return (
+                          <li
+                            key={version.version}
+                            className={`tg-history-row${isLatest ? " is-latest" : ""}${isComparing ? " is-comparing" : ""}`}
+                          >
+                            <div className="tg-history-main">
+                              <span className="tg-history-ver mono tabular">
+                                v{version.version}
+                              </span>
+                              <div className="tg-history-meta">
+                                <div className="tg-history-when tabular">
+                                  <span>{displayDateTime(version.createdAt)}</span>
+                                  {isLatest && (
+                                    <span className="tg-history-tag">Latest archive</span>
+                                  )}
+                                </div>
+                                <div className="tg-history-stats tabular">
+                                  {hasValidSize && (
+                                    <span>{versionSize.toLocaleString()} chars</span>
+                                  )}
+                                  {delta !== null && (
+                                    <span
+                                      className={`tg-history-delta${
+                                        delta > 0 ? " is-pos" : delta < 0 ? " is-neg" : ""
+                                      }`}
+                                      title="Size change from this version to current payload"
+                                    >
+                                      {delta === 0
+                                        ? "same size"
+                                        : delta > 0
+                                          ? `+${delta.toLocaleString()} now`
+                                          : `${delta.toLocaleString()} now`}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="tg-history-actions">
+                              <button
+                                type="button"
+                                className="mini tg-copy-btn"
+                                onClick={() => setFullScreen({
+                                  title: `Request payload v${version.version}`,
+                                  text: version.payload,
+                                  taskId,
+                                })}
+                              >
+                                View
+                              </button>
+                              <button
+                                type="button"
+                                className={`mini tg-copy-btn${isCopied ? " is-copied" : ""}`}
+                                onClick={() => void copyField(version.payload, histCopyKey)}
+                              >
+                                {isCopied ? "Copied!" : "Copy"}
+                              </button>
+                              <button
+                                type="button"
+                                className={`mini tg-copy-btn tg-history-compare-btn${isComparing ? " is-active" : ""}`}
+                                onClick={() => setCompareVersion(version)}
+                              >
+                                Compare
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                );
+              })()}
             </section>
             <section>
               <div className="tg-section-head">
@@ -898,6 +1086,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
             title={`Request payload v${compareVersion.version} vs current`}
             before={compareVersion.payload}
             after={payloadFull || payload.text}
+            beforeLabel={`v${compareVersion.version}`}
             afterLabel="Current"
             onClose={closeCompare}
           />
@@ -2651,60 +2840,133 @@ export default function TaskGraph({ apiBase, health }) {
                 </div>
               </div>
 
-              <div className="tg-filter-bar" role="group" aria-label="Filter session tasks">
-                {[
-                  { id: "all", label: "All" },
-                  { id: "active", label: "Active" },
-                  { id: "done", label: "Done" },
-                  { id: "failed", label: "Failed" },
-                ].map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className={`tg-filter-btn${taskFilter === opt.id ? " is-active" : ""}`}
-                    aria-pressed={taskFilter === opt.id}
-                    onClick={() => setTaskFilter(opt.id)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              <div className="tg-list-controls">
+                <div className="tg-filter-bar" role="group" aria-label="Filter session tasks">
+                  {[
+                    { id: "all", label: "All" },
+                    { id: "active", label: "Active" },
+                    { id: "done", label: "Done" },
+                    { id: "failed", label: "Failed" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`tg-filter-btn${taskFilter === opt.id ? " is-active" : ""}`}
+                      aria-pressed={taskFilter === opt.id}
+                      onClick={() => setTaskFilter(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
-                  className={`tg-filter-btn${selectMode ? " is-active" : ""}`}
+                  className={`tg-select-toggle${selectMode ? " is-active" : ""}`}
                   aria-pressed={selectMode}
-                  title={selectMode ? "Hide bulk-select checkboxes" : "Show bulk-select checkboxes"}
+                  title={selectMode ? "Exit bulk-select mode" : "Select terminal tasks for bulk delete"}
                   onClick={() => toggleSelectMode()}
                 >
-                  Select
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    {selectMode ? (
+                      <path d="M4 4l8 8M12 4l-8 8" />
+                    ) : (
+                      <>
+                        <rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.5" />
+                        <path d="M5.25 8.1l2 2 3.75-4" />
+                      </>
+                    )}
+                  </svg>
+                  <span>{selectMode ? "Done" : "Select"}</span>
                 </button>
               </div>
 
               {tasksLoading && <p className="muted">Loading tasks…</p>}
               {tasksError && <p className="error">{tasksError}</p>}
-              {checkedTaskIds.size > 0 && (
-                <div className="tg-bulk-bar">
-                  <span className="muted">
-                    {checkedTaskIds.size} selected
-                  </span>
-                  <button
-                    type="button"
-                    className="mini"
-                    disabled={bulkActing}
-                    onClick={() => void doBulkDelete()}
-                  >
-                    {bulkActing ? "Deleting…" : "Delete selected"}
-                  </button>
-                  <button
-                    type="button"
-                    className="mini tg-copy-btn"
-                    onClick={() => setCheckedTaskIds(new Set())}
-                  >
-                    Clear
-                  </button>
-                </div>
-              )}
-              {bulkError && <p className="error">{bulkError}</p>}
-              {bulkNotice && <p className="muted">{bulkNotice}</p>}
+              {(selectMode || checkedTaskIds.size > 0) && (() => {
+                const visibleRows = filteredSessionTasks.slice(0, SESSION_TASK_LIMIT);
+                const checkableIds = visibleRows
+                  .filter((t) => ACTIONABLE_STATUSES.includes(t.status))
+                  .map((t) => t.taskId);
+                const checkedInView = checkableIds.filter((id) => checkedTaskIds.has(id)).length;
+                const allVisibleChecked = checkableIds.length > 0 && checkedInView === checkableIds.length;
+                const someVisibleChecked = checkedInView > 0 && !allVisibleChecked;
+                const toggleAllVisible = () => {
+                  setCheckedTaskIds((prev) => {
+                    const next = new Set(prev);
+                    if (allVisibleChecked) {
+                      for (const id of checkableIds) next.delete(id);
+                    } else {
+                      for (const id of checkableIds) next.add(id);
+                    }
+                    return next;
+                  });
+                };
+                return (
+                  <div className="tg-bulk-bar" role="region" aria-label="Bulk task selection">
+                    <div className="tg-bulk-bar-top">
+                      <label
+                        className={`tg-bulk-all-label${checkableIds.length === 0 ? " is-disabled" : ""}`}
+                        title={
+                          checkableIds.length === 0
+                            ? "No completed, failed, or interrupted tasks in the current view"
+                            : allVisibleChecked
+                              ? "Deselect all eligible tasks"
+                              : "Select all eligible tasks"
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          className="tg-task-check"
+                          checked={allVisibleChecked}
+                          disabled={checkableIds.length === 0}
+                          ref={(el) => {
+                            if (el) el.indeterminate = someVisibleChecked;
+                          }}
+                          onChange={toggleAllVisible}
+                        />
+                        <span className="tg-bulk-count tabular">
+                          {checkedTaskIds.size > 0
+                            ? `${checkedTaskIds.size} selected`
+                            : checkableIds.length > 0
+                              ? `Select all (${checkableIds.length})`
+                              : "0 eligible"}
+                        </span>
+                      </label>
+                      <div className="tg-bulk-actions">
+                        {checkedTaskIds.size > 0 && (
+                          <button
+                            type="button"
+                            className="mini tg-bulk-clear-btn"
+                            disabled={bulkActing}
+                            onClick={() => setCheckedTaskIds(new Set())}
+                          >
+                            Clear
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="mini danger tg-bulk-delete-btn"
+                          disabled={bulkActing || checkedTaskIds.size === 0}
+                          onClick={() => void doBulkDelete()}
+                        >
+                          {bulkActing
+                            ? "Deleting…"
+                            : checkedTaskIds.size > 0
+                              ? `Delete (${checkedTaskIds.size})`
+                              : "Delete"}
+                        </button>
+                      </div>
+                    </div>
+                    {checkableIds.length === 0 && visibleRows.length > 0 && (
+                      <p className="tg-bulk-hint">
+                        Only completed, failed, or interrupted tasks can be selected.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
+              {bulkError && <p className="tg-bulk-feedback is-error" role="alert">{bulkError}</p>}
+              {bulkNotice && <p className="tg-bulk-feedback is-ok" role="status">{bulkNotice}</p>}
               {!tasksLoading && sessionTasks.length === 0 && (
                 <p className="muted">No tasks in this session yet.</p>
               )}
@@ -2730,23 +2992,39 @@ export default function TaskGraph({ apiBase, health }) {
                   const hasMeta = isSelected || isLastOpened || Boolean(task.model) || hasHierarchy;
                   const hasStats = hasTokens || showElapsed || hasCreated;
                   const checkable = ACTIONABLE_STATUSES.includes(task.status);
+                  const isChecked = checkedTaskIds.has(task.taskId);
+                  const selectRowClasses = [
+                    "tg-task-select-row",
+                    isChecked ? "is-checked" : "",
+                    isSelected ? "is-selected" : "",
+                    isLastOpened ? "is-last-opened" : "",
+                    !checkable ? "is-uncheckable" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
                   return (
-                    <li key={task.taskId} className={selectMode ? "tg-task-select-row" : undefined}>
+                    <li key={task.taskId} className={selectMode ? selectRowClasses : undefined}>
                       {selectMode && (
-                        <input
-                          type="checkbox"
-                          className="tg-task-check"
-                          aria-label={`Select task ${task.taskId}`}
+                        <label
+                          className={`tg-task-check-wrap${!checkable ? " is-disabled" : ""}`}
                           title={
                             checkable
-                              ? "Select for bulk delete"
+                              ? isChecked
+                                ? "Deselect task"
+                                : "Select for bulk delete"
                               : `Only terminal tasks can be deleted (status ${task.status || "unknown"})`
                           }
-                          checked={checkedTaskIds.has(task.taskId)}
-                          disabled={!checkable}
-                          onChange={() => toggleChecked(task.taskId)}
                           onClick={(event) => event.stopPropagation()}
-                        />
+                        >
+                          <input
+                            type="checkbox"
+                            className="tg-task-check"
+                            aria-label={`Select task ${task.taskId}`}
+                            checked={isChecked}
+                            disabled={!checkable}
+                            onChange={() => toggleChecked(task.taskId)}
+                          />
+                        </label>
                       )}
                       <button
                         type="button"

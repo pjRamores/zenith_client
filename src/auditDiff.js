@@ -245,3 +245,107 @@ export function pairLineDiffHunks(hunks) {
   return rows;
 }
 
+const MAX_INLINE_DIFF_CHARS = 600;
+const MAX_INLINE_DIFF_TOKENS = 160;
+
+/** Split a line into readable tokens (words, whitespace, punctuation) for intra-line highlights. */
+function tokenizeLine(text) {
+  return String(text ?? "").match(/(\s+|[\p{L}\p{N}_]+|.)/gu) || [];
+}
+
+/**
+ * Compute token-level highlights for a paired before/after line replacement.
+ * Returns null if the line is too large or identical so callers fall back to plain line tinting.
+ */
+export function inlineTokenDiff(beforeText, afterText) {
+  const leftRaw = String(beforeText ?? "");
+  const rightRaw = String(afterText ?? "");
+  if (!leftRaw && !rightRaw) return null;
+  if (leftRaw === rightRaw) return null;
+  if (leftRaw.length > MAX_INLINE_DIFF_CHARS || rightRaw.length > MAX_INLINE_DIFF_CHARS) {
+    return null;
+  }
+
+  const leftTokens = tokenizeLine(leftRaw);
+  const rightTokens = tokenizeLine(rightRaw);
+  if (leftTokens.length > MAX_INLINE_DIFF_TOKENS || rightTokens.length > MAX_INLINE_DIFF_TOKENS) {
+    return null;
+  }
+
+  // Trim shared prefix/suffix to keep the LCS table tiny.
+  let prefix = 0;
+  const minLen = Math.min(leftTokens.length, rightTokens.length);
+  while (prefix < minLen && leftTokens[prefix] === rightTokens[prefix]) prefix += 1;
+
+  let leftEnd = leftTokens.length;
+  let rightEnd = rightTokens.length;
+  while (leftEnd > prefix && rightEnd > prefix && leftTokens[leftEnd - 1] === rightTokens[rightEnd - 1]) {
+    leftEnd -= 1;
+    rightEnd -= 1;
+  }
+
+  const a = leftTokens.slice(prefix, leftEnd);
+  const b = rightTokens.slice(prefix, rightEnd);
+  const n = a.length;
+  const m = b.length;
+
+  const leftChanged = new Array(leftTokens.length).fill(false);
+  const rightChanged = new Array(rightTokens.length).fill(false);
+
+  if (n > 0 && m > 0) {
+    const stride = m + 1;
+    const dp = new Uint16Array((n + 1) * stride);
+    for (let i = n - 1; i >= 0; i -= 1) {
+      for (let j = m - 1; j >= 0; j -= 1) {
+        dp[i * stride + j] = a[i] === b[j]
+          ? dp[(i + 1) * stride + j + 1] + 1
+          : Math.max(dp[(i + 1) * stride + j], dp[i * stride + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) {
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+        leftChanged[prefix + i] = true;
+        i += 1;
+      } else {
+        rightChanged[prefix + j] = true;
+        j += 1;
+      }
+    }
+    while (i < n) {
+      leftChanged[prefix + i] = true;
+      i += 1;
+    }
+    while (j < m) {
+      rightChanged[prefix + j] = true;
+      j += 1;
+    }
+  } else {
+    for (let i = prefix; i < leftEnd; i += 1) leftChanged[i] = true;
+    for (let j = prefix; j < rightEnd; j += 1) rightChanged[j] = true;
+  }
+
+  // Merge adjacent tokens sharing the same changed state into compact spans.
+  const coalesce = (tokens, flags) => {
+    const out = [];
+    for (let k = 0; k < tokens.length; k += 1) {
+      const changed = flags[k];
+      if (out.length > 0 && out[out.length - 1].changed === changed) {
+        out[out.length - 1].text += tokens[k];
+      } else {
+        out.push({ text: tokens[k], changed });
+      }
+    }
+    return out;
+  };
+
+  return {
+    left: coalesce(leftTokens, leftChanged),
+    right: coalesce(rightTokens, rightChanged),
+  };
+}
+
