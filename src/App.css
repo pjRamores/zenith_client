@@ -6585,6 +6585,12 @@ textarea:focus-visible,
   border-color: var(--warn-border);
 }
 
+.tg-badge-paused {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
 .tg-detail-actions {
   display: flex;
   flex-direction: column;

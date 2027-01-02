@@ -831,6 +831,20 @@ export async function resubmitTask(base, taskId, test = false) {
   });
 }
 
+/** Park one live task: the server stops its run and holds the row until resumed. */
+export async function pauseTask(base, taskId) {
+  return request(base, `/api/tasks/${encodeURIComponent(taskId)}/pause`, {
+    method: "POST",
+  });
+}
+
+/** Resume one paused task in place; the response carries the same task id. */
+export async function resumeTask(base, taskId) {
+  return request(base, `/api/tasks/${encodeURIComponent(taskId)}/resume`, {
+    method: "POST",
+  });
+}
+
 /** Soft-delete one terminal task. */
 export async function deleteTask(base, taskId) {
   return request(base, `/api/tasks/${encodeURIComponent(taskId)}`, {

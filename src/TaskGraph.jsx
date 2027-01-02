@@ -11,6 +11,8 @@ import {
   listTaskResult,
   openGraphEvents,
   overrideTaskPayload,
+  pauseTask,
+  resumeTask,
   resubmitTask,
 } from "./api.js";
 import FullscreenViewer from "./FullscreenViewer.jsx";
@@ -206,23 +208,26 @@ function findActiveSession(sessions, project, preferredSessionId = null) {
 
 /**
  * Merges one task.created/task.updated event into a snapshot without refetching: upserts the task into
- * runningTasks or queuedTasks by status (preserving fields the event doesn't carry, like createdAt) or drops
- * it from both when terminal — terminal tasks live on in the settled list instead. Unknown projects and null
- * snapshots are left for the next fetch.
+ * runningTasks, queuedTasks, or pausedTasks by status (preserving fields the event doesn't carry, like
+ * createdAt) or drops it from all three when terminal — terminal tasks live on in the settled list instead.
+ * Unknown projects and null snapshots are left for the next fetch.
  */
 function mergeTaskEvent(prev, data) {
   if (!prev || !data || !data.taskId || !data.projectId) return prev;
   const terminal = isTerminal(data.status);
   const status = String(data.status || "PROCESSING").toUpperCase();
   const queued = !terminal && status === "PENDING";
+  const parked = !terminal && status === "PAUSED";
   const nowIso = new Date().toISOString();
   let changed = false;
   const projects = asArray(prev.projects).map((project) => {
     if (project.id !== data.projectId) return project;
     const existing = asArray(project.runningTasks).find((task) => task.taskId === data.taskId)
-      ?? asArray(project.queuedTasks).find((task) => task.taskId === data.taskId);
+      ?? asArray(project.queuedTasks).find((task) => task.taskId === data.taskId)
+      ?? asArray(project.pausedTasks).find((task) => task.taskId === data.taskId);
     const tasks = asArray(project.runningTasks).filter((task) => task.taskId !== data.taskId);
     const queuedTasks = asArray(project.queuedTasks).filter((task) => task.taskId !== data.taskId);
+    const pausedTasks = asArray(project.pausedTasks).filter((task) => task.taskId !== data.taskId);
     if (!terminal) {
       const entry = {
         taskId: data.taskId,
@@ -234,6 +239,7 @@ function mergeTaskEvent(prev, data) {
         createdAt: data.createdAt ?? existing?.createdAt ?? null,
       };
       if (queued) queuedTasks.unshift(entry);
+      else if (parked) pausedTasks.unshift(entry);
       else tasks.unshift(entry);
     } else if (!existing && !data.account) {
       return project;
@@ -244,6 +250,7 @@ function mergeTaskEvent(prev, data) {
       ...project,
       runningTasks: tasks,
       queuedTasks,
+      pausedTasks,
       lastActiveAt: nextLastActive,
     };
   });
@@ -416,6 +423,29 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
           : `Only terminal tasks can be changed (status ${detail.status || "unknown"})`;
   const canAct = detail != null && actionBlockReason === "";
 
+  // Pause parks a live row; resume replays a parked one with the same task id.
+  const PAUSABLE_STATUSES = ["PENDING", "DISPATCHED", "PROCESSING"];
+  const pauseBlockReason =
+    detail == null
+      ? ""
+      : detail.deleted
+        ? "Task is deleted"
+        : detail.status === "PAUSED"
+          ? "Task is already paused"
+          : PAUSABLE_STATUSES.includes(detail.status)
+            ? ""
+            : `Only live tasks can be paused (status ${detail.status || "unknown"})`;
+  const canPause = detail != null && pauseBlockReason === "";
+  const resumeBlockReason =
+    detail == null
+      ? ""
+      : detail.deleted
+        ? "Task is deleted"
+        : detail.status === "PAUSED"
+          ? ""
+          : `Only paused tasks can be resumed (status ${detail.status || "unknown"})`;
+  const canResume = detail != null && resumeBlockReason === "";
+
   const doResubmit = useCallback(async () => {
     setActingKind("resubmit");
     setActionError("");
@@ -452,6 +482,44 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
       setActingKind(null);
     }
   }, [apiBase, taskId, onChanged, onClose]);
+
+  const refreshDetail = useCallback(async () => {
+    const data = await getTaskDetail(apiBase, taskId);
+    setDetail(data);
+    setNowMs(Date.now());
+  }, [apiBase, taskId]);
+
+  const doPause = useCallback(async () => {
+    setActingKind("pause");
+    setActionError("");
+    setActionNotice("");
+    try {
+      await pauseTask(apiBase, taskId);
+      await refreshDetail();
+      setActionNotice("Task paused; it stays parked until resumed.");
+      if (onChanged) onChanged();
+    } catch (err) {
+      setActionError(errorText(err));
+    } finally {
+      setActingKind(null);
+    }
+  }, [apiBase, taskId, onChanged, refreshDetail]);
+
+  const doResume = useCallback(async () => {
+    setActingKind("resume");
+    setActionError("");
+    setActionNotice("");
+    try {
+      const res = await resumeTask(apiBase, taskId);
+      await refreshDetail();
+      setActionNotice(`Task resumed with the same task id (${res?.taskId || taskId}).`);
+      if (onChanged) onChanged();
+    } catch (err) {
+      setActionError(errorText(err));
+    } finally {
+      setActingKind(null);
+    }
+  }, [apiBase, taskId, onChanged, refreshDetail]);
   useEffect(() => {
     if (!isRunning || detail.elapsedMs == null) return undefined;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -600,9 +668,12 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
             </div>
           </div>
           <div className="audit-drawer-actions">
-            {detail?.status && (
-              <span className={statusBadge(detail.status)}>{detail.status}</span>
-            )}
+            {detail?.status
+              && (detail.status === "PAUSED" ? (
+                <span className="badge tg-badge-paused">Paused</span>
+              ) : (
+                <span className={statusBadge(detail.status)}>{detail.status}</span>
+              ))}
             {detail?.test && <span className="badge badge-muted">Test</span>}
             {detail?.deleted && <span className="badge badge-off">Deleted</span>}
             <button type="button" className="mini" onClick={onClose}>
@@ -707,6 +778,26 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
                     <path d="M4.5 4.5l.6 8.2a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.2" />
                   </svg>
                   <span>{actingKind === "delete" ? "Deleting…" : "Delete"}</span>
+                </button>
+              </div>
+              <div className="tg-detail-actions-row">
+                <button
+                  type="button"
+                  className="mini"
+                  disabled={!canPause || acting}
+                  title={pauseBlockReason || "Park this live task; resume it later with the same task id"}
+                  onClick={() => void doPause()}
+                >
+                  <span>{actingKind === "pause" ? "Pausing…" : "Pause"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="mini"
+                  disabled={!canResume || acting}
+                  title={resumeBlockReason || "Replay this parked task with the same task id"}
+                  onClick={() => void doResume()}
+                >
+                  <span>{actingKind === "resume" ? "Resuming…" : "Resume"}</span>
                 </button>
               </div>
               <p className="tg-action-caption">
@@ -2637,6 +2728,7 @@ export default function TaskGraph({ apiBase, health }) {
                   const highlighted = !hasFocusFilter || focusedProjectIds.has(box.project.id);
                   const runningCount = asArray(box.project.runningTasks).length;
                   const queuedCount = asArray(box.project.queuedTasks).length;
+                  const pausedCount = asArray(box.project.pausedTasks).length;
                   const dispatchedCount = asArray(box.project.runningTasks).filter(
                     (task) => task.status === "DISPATCHED",
                   ).length;
@@ -2648,6 +2740,7 @@ export default function TaskGraph({ apiBase, health }) {
                   const subParts = [`${runningCount} running`];
                   if (queuedCount > 0) subParts.push(`${queuedCount} queued`);
                   if (dispatchedCount > 0) subParts.push(`${dispatchedCount} dispatched`);
+                  if (pausedCount > 0) subParts.push(`${pausedCount} paused`);
                   subParts.push(longest ?? "—", lastActive);
                   return (
                     <g
@@ -2656,7 +2749,7 @@ export default function TaskGraph({ apiBase, health }) {
                       tabIndex={0}
                       role="button"
                       aria-pressed={selected}
-                      aria-label={`Project ${box.project.name}, ${runningCount} running${queuedCount > 0 ? `, ${queuedCount} queued` : ""}${dispatchedCount > 0 ? `, ${dispatchedCount} dispatched` : ""}`}
+                      aria-label={`Project ${box.project.name}, ${runningCount} running${queuedCount > 0 ? `, ${queuedCount} queued` : ""}${dispatchedCount > 0 ? `, ${dispatchedCount} dispatched` : ""}${pausedCount > 0 ? `, ${pausedCount} paused` : ""}`}
                       onClick={() => selectProject(box.project.id)}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
