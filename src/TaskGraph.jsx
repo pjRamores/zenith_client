@@ -685,7 +685,7 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
         {error && <p className="error">{error}</p>}
         {detail && (
           <div className="tg-detail">
-            <div className={`tg-detail-actions${!canAct ? " is-disabled" : ""}`}>
+            <div className={`tg-detail-actions${!canAct && !canPause && !canResume ? " is-disabled" : ""}${detail.status === "PAUSED" ? " is-paused" : ""}`}>
               <div className="tg-detail-actions-row">
                 <div className="tg-resubmit-group">
                   <div className="tg-resubmit-mode" role="group" aria-label="Resubmit mode">
@@ -780,26 +780,6 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
                   <span>{actingKind === "delete" ? "Deleting…" : "Delete"}</span>
                 </button>
               </div>
-              <div className="tg-detail-actions-row">
-                <button
-                  type="button"
-                  className="mini"
-                  disabled={!canPause || acting}
-                  title={pauseBlockReason || "Park this live task; resume it later with the same task id"}
-                  onClick={() => void doPause()}
-                >
-                  <span>{actingKind === "pause" ? "Pausing…" : "Pause"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="mini"
-                  disabled={!canResume || acting}
-                  title={resumeBlockReason || "Replay this parked task with the same task id"}
-                  onClick={() => void doResume()}
-                >
-                  <span>{actingKind === "resume" ? "Resuming…" : "Resume"}</span>
-                </button>
-              </div>
               <p className="tg-action-caption">
                 {!canAct && actionBlockReason
                   ? actionBlockReason
@@ -807,6 +787,67 @@ function TaskDetailDrawer({ apiBase, taskId, onClose, onChanged }) {
                     ? "Runs the model call only — no tools, files, or follow-ups. This task stays intact."
                     : "Creates a fresh clone and marks this task row as deleted."}
               </p>
+              <div className="tg-lifecycle-row">
+                <div className="tg-lifecycle-meta">
+                  <div className="tg-lifecycle-title">
+                    <span
+                      className={`tg-lifecycle-dot${
+                        canPause ? " is-live" : canResume ? " is-paused" : ""
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>Execution</span>
+                  </div>
+                  <p className="tg-lifecycle-caption">
+                    {detail.deleted
+                      ? "Deleted tasks cannot be paused or resumed."
+                      : canResume
+                        ? "Parked — resume replays this task with the same ID."
+                        : canPause
+                          ? "Live — pause parks execution until you resume it."
+                          : `Inactive — only live or paused tasks can be controlled (${detail.status || "unknown"}).`}
+                  </p>
+                </div>
+                <div className="tg-lifecycle-buttons" role="group" aria-label="Execution controls">
+                  <button
+                    type="button"
+                    className={`tg-lifecycle-btn is-pause${canPause ? " is-ready" : ""}`}
+                    disabled={!canPause || acting}
+                    title={pauseBlockReason || "Park this live task; resume it later with the same task id"}
+                    onClick={() => void doPause()}
+                  >
+                    <svg
+                      viewBox="0 0 16 16"
+                      width="12"
+                      height="12"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <rect x="3.5" y="2.75" width="3.2" height="10.5" rx="0.9" />
+                      <rect x="9.3" y="2.75" width="3.2" height="10.5" rx="0.9" />
+                    </svg>
+                    <span>{actingKind === "pause" ? "Pausing…" : "Pause"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`tg-lifecycle-btn is-resume${canResume ? " is-ready" : ""}`}
+                    disabled={!canResume || acting}
+                    title={resumeBlockReason || "Replay this parked task with the same task id"}
+                    onClick={() => void doResume()}
+                  >
+                    <svg
+                      viewBox="0 0 16 16"
+                      width="12"
+                      height="12"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <path d="M4.25 3.1a.85.85 0 0 1 1.3-.72l7.4 4.9a.85.85 0 0 1 0 1.44l-7.4 4.9a.85.85 0 0 1-1.3-.72V3.1z" />
+                    </svg>
+                    <span>{actingKind === "resume" ? "Resuming…" : "Resume"}</span>
+                  </button>
+                </div>
+              </div>
             </div>
             {actionError && (
               <p className="tg-bulk-feedback is-error tg-action-feedback" role="alert">
